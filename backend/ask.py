@@ -17,8 +17,9 @@ import httpx
 logger = logging.getLogger("flipcraft.ask")
 
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-# First model that answers wins. A missing model (404) or a busy one (429/5xx) falls through.
-MODELS = [m for m in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"] if m]
+# First model that answers wins: gemini-3.5-flash-lite is Google's fastest general model (Dec 2026).
+# A missing model (404) or a busy one (429/5xx) falls through to the next.
+MODELS = [m for m in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"] if m]
 
 STOP = set("""a an the of and or to in on for is are was were be been being what how why when which who whom whose
 does do did can could should would will shall may might must about with by from at as into than then there this that

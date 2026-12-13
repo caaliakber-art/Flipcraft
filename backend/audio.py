@@ -14,8 +14,8 @@ import httpx
 logger = logging.getLogger("flipcraft.audio")
 
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-TEXT_MODELS = [m for m in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"] if m]
-TTS_MODELS = [m for m in [os.environ.get("GEMINI_TTS_MODEL", "").strip(), "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"] if m]
+TEXT_MODELS = [m for m in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"] if m]
+TTS_MODELS = [m for m in [os.environ.get("GEMINI_TTS_MODEL", "").strip(), "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"] if m]
 VOICE = os.environ.get("GEMINI_TTS_VOICE", "Charon")  # "informative"
 RATE = 24000  # Gemini TTS returns 16-bit mono PCM at 24 kHz
 
