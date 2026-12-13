@@ -15,7 +15,7 @@ logger = logging.getLogger("flipcraft.audio")
 
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TEXT_MODELS = [m for m in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"] if m]
-TTS_MODELS = [m for m in [os.environ.get("GEMINI_TTS_MODEL", "").strip(), "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"] if m]
+TTS_MODELS = [m for m in [os.environ.get("GEMINI_TTS_MODEL", "").strip(), "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"] if m]
 VOICE = os.environ.get("GEMINI_TTS_VOICE", "Charon")  # "informative"
 RATE = 24000  # Gemini TTS returns 16-bit mono PCM at 24 kHz
 
@@ -103,10 +103,7 @@ async def speak(text: str, client: httpx.AsyncClient) -> bytes:
                     last = f"{model}: bad answer {e}"
                     continue
             last = f"{model}: {r.status_code} {r.text[:160]}"
-            if r.status_code == 404:
-                continue  # model not offered on this key; try the next
-            if r.status_code == 429:
-                break
+            # 404, 429 or any other error: try the next voice model before waiting.
         await asyncio.sleep(25 + attempt * 15)
     raise AudioError("The voice service is busy or unavailable. " + last[:200])
 
