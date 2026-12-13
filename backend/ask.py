@@ -91,7 +91,7 @@ def issue_pages(pages: List[dict], fids: List[str], question: str, index: dict, 
     otherwise its best-matching pages."""
     own = sorted((p for p in pages if p["flipbook_id"] in fids), key=lambda p: (fids.index(p["flipbook_id"]), p["page"]))
     if SUMMARY.search(question) or len(_words(question)) <= 3:
-        return own[:14]
+        return own[:12]
     sub = {"docs": [d for d in index["docs"] if d[0]["flipbook_id"] in fids], "df": index["df"], "n": index["n"], "avg": index["avg"]}
     hits = retrieve(sub, question, meta, k=8)
     return hits or own[:10]
@@ -141,7 +141,7 @@ def retrieve(index: dict, query: str, meta: dict, *, boost_issue: Optional[str] 
     return out
 
 
-def _excerpt(text: str, query: str, limit: int = 3200) -> str:
+def _excerpt(text: str, query: str, limit: int = 2400) -> str:
     if len(text) <= limit:
         return text
     low = text.lower()
@@ -219,11 +219,18 @@ async def ask(*, question: str, history: List[dict], pages: List[dict], meta: di
         "contents": contents,
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048, "responseMimeType": "application/json", "responseSchema": SCHEMA},
     }
+    gen = body["generationConfig"]
     last = None
     async with httpx.AsyncClient(timeout=40) as client:
         for model in MODELS:
+            # Answers come straight from the pages, so little thinking is needed and less is faster:
+            # "minimal" on Flash-Lite, "low" (the lowest offered) on the larger models.
+            body["generationConfig"] = {**gen, "thinkingConfig": {"thinkingLevel": "minimal" if "lite" in model else "low"}}
             try:
                 r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
+                if r.status_code == 400 and "thinking" in r.text.lower():
+                    body["generationConfig"] = gen  # this model doesn't take a thinking level: ask without one
+                    r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
             except httpx.HTTPError as e:
                 last = AskError(503, "The assistant couldn't be reached. Please try again.")
                 logger.warning("Gemini %s unreachable: %s", model, e)
