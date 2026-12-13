@@ -16,7 +16,9 @@ logger = logging.getLogger("flipcraft.audio")
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TEXT_MODELS = [m for m in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"] if m]
 TTS_MODELS = [m for m in [os.environ.get("GEMINI_TTS_MODEL", "").strip(), "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"] if m]
-VOICE = os.environ.get("GEMINI_TTS_VOICE", "Charon")  # "informative"
+VOICE = os.environ.get("GEMINI_TTS_VOICE", "").strip()  # a fixed voice, if the firm picks one
+FALLBACK_VOICE = "Charon"  # "informative"; used when no Indian English voice is offered
+ACCENT = os.environ.get("GEMINI_TTS_ACCENT", "Indian English").strip()
 RATE = 24000  # Gemini TTS returns 16-bit mono PCM at 24 kHz
 
 
@@ -86,23 +88,47 @@ async def draft_script(pages: List[dict], *, firm: str, short: str, title: str, 
     raise AudioError("The script couldn't be drafted just now. Please try again in a minute." + (f" ({last[:120]})" if last else ""))
 
 
-async def speak(text: str, client: httpx.AsyncClient) -> bytes:
+async def pick_voices(client: httpx.AsyncClient) -> List[str]:
+    """Voices to try, best first: the one set in GEMINI_TTS_VOICE, else an Indian English
+    voice from Google's voice library (en-IN), then Charon as a safe fallback."""
+    if VOICE:
+        return [VOICE]
+    found = []
+    try:
+        r = await client.get("https://generativelanguage.googleapis.com/v1beta/voices", headers={"x-goog-api-key": key()},
+                             params={"language_code": "en-IN", "page_size": 50})
+        if r.status_code == 200:
+            vs = r.json().get("voices", [])
+            # A male voice suits the existing narration; otherwise take the first en-IN voice.
+            vs.sort(key=lambda v: 0 if str(v.get("gender", "")).lower() == "male" else 1)
+            found = [v["id"] for v in vs if v.get("id")][:2]
+        else:
+            logger.info("Voice list %s: %s", r.status_code, r.text[:160])
+    except Exception as e:
+        logger.info("Voice list unavailable: %s", e)
+    return found + [FALLBACK_VOICE]
+
+
+async def speak(text: str, client: httpx.AsyncClient, voices: List[str] = None) -> bytes:
     """One section to raw PCM. Free-tier speech has tight per-minute limits, so a busy
     answer waits and retries rather than failing the whole briefing."""
-    body = {"contents": [{"parts": [{"text": "Read this aloud in a clear, warm, professional voice, at a steady, unhurried pace:\n\n" + text}]}],
-            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}}}
+    accent = f" with a natural {ACCENT} accent" if ACCENT else ""
+    prompt = f"Read this aloud{accent} in a clear, warm, professional voice, at a steady, unhurried pace:\n\n" + text
+    voices = voices or [VOICE or FALLBACK_VOICE]
     last = ""
     for attempt in range(6):
-        for model in TTS_MODELS:
+        for model, voice in [(m, v) for m in TTS_MODELS for v in voices]:
+            body = {"contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
             r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
             if r.status_code == 200:
                 try:
                     part = next(p for p in r.json()["candidates"][0]["content"]["parts"] if p.get("inlineData"))
                     return base64.b64decode(part["inlineData"]["data"])
                 except Exception as e:
-                    last = f"{model}: bad answer {e}"
+                    last = f"{model}/{voice}: bad answer {e}"
                     continue
-            last = f"{model}: {r.status_code} {r.text[:160]}"
+            last = f"{model}/{voice}: {r.status_code} {r.text[:160]}"
             # 404, 429 or any other error: try the next voice model before waiting.
         await asyncio.sleep(25 + attempt * 15)
     raise AudioError("The voice service is busy or unavailable. " + last[:200])
@@ -124,8 +150,9 @@ async def render(sections: List[dict]) -> dict:
     pcm, chapters, t = bytearray(), [], 0.0
     gap = b"\x00\x00" * int(RATE * 0.7)  # a short pause between sections
     async with httpx.AsyncClient(timeout=180) as client:
+        voices = await pick_voices(client)
         for i, s in enumerate(sections):
-            chunk = await speak(s["text"], client)
+            chunk = await speak(s["text"], client, voices)
             chapters.append({"title": s["title"], "page": s.get("page", 0), "start": round(t, 2)})
             pcm += chunk + gap
             t += (len(chunk) + len(gap)) / (2 * RATE)
