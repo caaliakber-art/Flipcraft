@@ -1817,7 +1817,19 @@ async def public_library(slug: str):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
+    asyncio.create_task(warm_ask(slug))  # a reader who opens the library may ask next: have the pages ready
     return await library_view(lib, public=True)
+
+
+async def warm_ask(slug: str) -> None:
+    """Load the library's page text and build the Ask index in the background, so the
+    first question doesn't wait for them."""
+    try:
+        data = await library_pages(slug)
+        if data and "ask_index" not in data:
+            data["ask_index"] = await asyncio.to_thread(ask_mod.build_index, data["pages"])
+    except Exception as e:
+        logger.warning("Ask warm-up for %s failed: %s", slug, e)
 
 
 # Search: page texts for a library are loaded once and kept in memory for a few minutes.
