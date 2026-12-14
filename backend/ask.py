@@ -199,7 +199,7 @@ async def ask(*, question: str, history: List[dict], pages: List[dict], meta: di
     dated = sorted((it for it in meta.values() if it.get("label")), key=lambda it: it.get("date") or "")
     catalogue = ", ".join((f"{it.get('kind')}: {it['label']}" if it.get("special") else it["label"]) for it in dated)
     if not key():
-        raise AskError(503, "Ask isn't switched on yet.")
+        raise AskError(503, "Ask isn't available on this library.")
     src_lines = []
     for i, p in enumerate(pages, 1):
         m = meta.get(p["flipbook_id"], {})
@@ -244,9 +244,9 @@ async def ask(*, question: str, history: List[dict], pages: List[dict], meta: di
                 continue
             logger.warning("Gemini %s returned %s: %s", model, r.status_code, r.text[:300])
             if r.status_code in (400, 401, 403) and "API key" in r.text:
-                raise AskError(503, "Ask isn't set up correctly yet. The site owner needs to check the AI key.")
+                raise AskError(503, "Ask is unavailable just now. Search still works across every issue.")
             if r.status_code == 429:
-                last = AskError(429, "Lots of questions right now. Please try again in a minute.")
+                last = AskError(429, "Ask is busy just now. Please try again in a minute.")
             elif r.status_code == 404:
                 last = AskError(503, "The assistant is unavailable just now.")
             else:
