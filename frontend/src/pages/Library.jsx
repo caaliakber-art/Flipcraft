@@ -121,15 +121,20 @@ const TOPIC_RULES = [
   ["Customs", /customs/i],
   ["Foreign Trade", /foreign trade|\bftp\b/i],
   ["FEMA", /\bfema\b/i],
-  ["Companies Act", /compan(y|ies)/i],
+  ["Corporate Law", /compan(y|ies)|corporate|\bmca\b|\bllp\b/i],
   ["SEBI", /\bsebi\b/i],
 ];
+/* Any other heading becomes its own topic, written one way so that "Labour Laws",
+   "labour law" and "Labour  Law" land in the same group. */
+const singular = (w) => (w.length > 3 && /[^su]s$/i.test(w) && !/(ss|us|is)$/i.test(w) ? w.slice(0, -1) : w);
+const topicLabel = (t) => t.replace(/&/g, " and ").replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/)
+  .map((w, i) => (w === w.toUpperCase() && w.length > 1 ? w : i && /^(and|of|the|on|for|in)$/i.test(w) ? w.toLowerCase() : singular(w.toLowerCase()).replace(/^\w/, (c) => c.toUpperCase()))).join(" ");
 function topicsOf(it) {
   const out = new Set();
   (it.toc || []).forEach((s) => {
     const rule = TOPIC_RULES.find(([, re]) => re.test(s.section));
     if (rule) out.add(rule[0]);
-    else if (/^[A-Za-z]/.test(s.section) && s.section.length < 28) out.add(s.section.replace(/\b\w/g, (c) => c.toUpperCase()));
+    else if (/^[A-Za-z]/.test(s.section) && s.section.length < 28) out.add(topicLabel(s.section));
   });
   if (it.special) out.add("Special editions");
   return [...out];
