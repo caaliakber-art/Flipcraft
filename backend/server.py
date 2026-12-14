@@ -2416,9 +2416,29 @@ app.add_middleware(
 )
 
 
+async def keep_awake() -> None:
+    """Render's free plan puts the API to sleep after 15 minutes without outside requests.
+    The server visits its own public address every 10 minutes, which counts as a visit,
+    so it stays awake without any outside service. One always-on free service fits in
+    Render's 750 free hours a month. Set KEEP_AWAKE=0 to turn it off."""
+    base = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")  # set by Render itself
+    if not base or os.environ.get("KEEP_AWAKE", "1") == "0":
+        return
+    import httpx
+    await asyncio.sleep(60)
+    async with httpx.AsyncClient(timeout=30) as client:
+        while True:
+            try:
+                await client.get(f"{base}/api/health")
+            except Exception as e:
+                logger.info("Keep-awake ping failed: %s", e)
+            await asyncio.sleep(600)
+
+
 @app.on_event("startup")
 async def startup():
     global JWT_SECRET
+    asyncio.create_task(keep_awake())
     if not JWT_SECRET:
         # one stable signing secret per deployment, kept in the database
         doc = await db.settings.find_one({"_id": "jwt_secret"})
