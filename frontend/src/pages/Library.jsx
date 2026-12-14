@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
 import { toast } from "sonner";
 import { FlipBook } from "../components/viewer/FlipBook";
 import { ToolbarButton, ViewerToolbar } from "../components/viewer/ViewerToolbar";
@@ -129,15 +129,50 @@ const TOPIC_RULES = [
 const singular = (w) => (w.length > 3 && /[^su]s$/i.test(w) && !/(ss|us|is)$/i.test(w) ? w.slice(0, -1) : w);
 const topicLabel = (t) => t.replace(/&/g, " and ").replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/)
   .map((w, i) => (w === w.toUpperCase() && w.length > 1 ? w : i && /^(and|of|the|on|for|in)$/i.test(w) ? w.toLowerCase() : singular(w.toLowerCase()).replace(/^\w/, (c) => c.toUpperCase()))).join(" ");
+function sectionTopic(section = "") {
+  const rule = TOPIC_RULES.find(([, re]) => re.test(section));
+  if (rule) return rule[0];
+  return /^[A-Za-z]/.test(section) && section.length < 28 ? topicLabel(section) : null;
+}
 function topicsOf(it) {
   const out = new Set();
-  (it.toc || []).forEach((s) => {
-    const rule = TOPIC_RULES.find(([, re]) => re.test(s.section));
-    if (rule) out.add(rule[0]);
-    else if (/^[A-Za-z]/.test(s.section) && s.section.length < 28) out.add(topicLabel(s.section));
-  });
+  (it.toc || []).forEach((s) => { const t = sectionTopic(s.section); if (t) out.add(t); });
   if (it.special) out.add("Special editions");
   return [...out];
+}
+
+/* ------------------------------------------------------------------ for you
+   What a reader follows: the topics they picked, then the ones they keep coming back to.
+   Everything below reads it from here, so a page with no profile behaves as before. */
+const Mine = createContext({ topics: [], industry: "" });
+const useMine = () => useContext(Mine);
+const isMine = (mine, t) => !!t && mine.topics.some((m) => m.toLowerCase() === t.toLowerCase());
+// The topic of a page: the contents section that starts on it or most recently before it.
+function pageTopic(it, page) {
+  if (page == null) return null;
+  let best = null, at = -1;
+  (it?.toc || []).forEach((s) => s.items.forEach((h) => { if (h.page != null && h.page <= page && h.page > at) { at = h.page; best = s.section; } }));
+  return best == null ? null : sectionTopic(best);
+}
+// A line of text (a date, an audio chapter) about a known topic, else the topic of its page.
+const textTopic = (it, text, page) => TOPIC_RULES.find(([, re]) => re.test(text || ""))?.[0] || pageTopic(it, page);
+/* Updates on the reader's topics from the most recent issues, newest first, taking turns
+   between topics so one busy topic doesn't crowd out the rest. */
+function picksFor(items, mine, max = 8) {
+  if (!mine.topics.length) return [];
+  const recent = items.filter((i) => !undated(i)).slice(0, 4);
+  const byTopic = new Map();
+  recent.forEach((it) => flatHeads(it).forEach((h) => {
+    const t = sectionTopic(h.section);
+    if (h.page == null || !isMine(mine, t)) return;
+    if (!byTopic.has(t)) byTopic.set(t, []);
+    byTopic.get(t).push({ it, ...h, topic: t });
+  }));
+  const order = mine.topics.map((m) => [...byTopic.keys()].find((k) => k.toLowerCase() === m.toLowerCase())).filter(Boolean);
+  const out = [];
+  for (let round = 0; out.length < max && order.some((t) => byTopic.get(t).length > round); round++)
+    order.forEach((t) => { const x = byTopic.get(t)[round]; if (x && out.length < max) out.push(x); });
+  return out;
 }
 
 /* ------------------------------------------------------------------ tilt */
@@ -640,20 +675,50 @@ function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 function AudioBar({ item, autoplay, onChapter, onClose }) {
   const ref = useRef(null);
+  const mine = useMine();
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [list, setList] = useState(false);
   const [len, setLen] = useState(0);
   const a = { ...item.audio, duration: item.audio.duration || len };
-  const chapters = a.chapters || [];
+  const chapters = useMemo(() => item.audio.chapters || [], [item.audio.chapters]);
   const cur = chapters.reduce((k, c, i) => (t >= c.start ? i : k), 0);
+  /* "Your briefing": only the chapters on the reader's topics, with the opening and closing
+     words kept so it still sounds like a briefing. Offered when it is genuinely shorter. */
+  const keep = useMemo(() => {
+    if (!mine.topics.length || chapters.length < 3) return null;
+    const k = chapters.map((c, i) => {
+      const topic = textTopic(item, c.title, c.page);
+      return isMine(mine, topic) || (!topic && (i === 0 || i === chapters.length - 1));
+    });
+    const n = k.filter((x, i) => x && textTopic(item, chapters[i].title, chapters[i].page)).length;
+    return n > 0 && n < chapters.filter((c) => textTopic(item, c.title, c.page)).length ? k : null;
+  }, [mine, chapters, item]);
+  const [just, setJust] = useState(true);
+  const short = !!(keep && just);
+  const endOf = (i) => chapters[i + 1]?.start ?? (a.duration || 0);
+  const yourLen = keep ? chapters.reduce((s, c, i) => s + (keep[i] ? endOf(i) - c.start : 0), 0) : 0;
+  const nextKept = (i) => { for (let j = i; j < chapters.length; j++) if (keep[j]) return j; return -1; };
+  const skip = (el) => {
+    if (!short) return;
+    const i = chapters.reduce((k, c, j) => (el.currentTime >= c.start ? j : k), 0);
+    if (keep[i]) return;
+    const j = nextKept(i);
+    if (j < 0) { el.pause(); el.currentTime = a.duration || el.currentTime; } else el.currentTime = chapters[j].start;
+  };
   useEffect(() => { if (autoplay) ref.current?.play().catch(() => {}); }, [autoplay]);
   const seek = (s) => { if (ref.current) { ref.current.currentTime = s; ref.current.play().catch(() => {}); } };
   return (
     <div className="fixed z-[60] inset-x-0 mx-auto bottom-3 w-[min(640px,calc(100vw-16px))] lib-swap" data-testid="audio-bar">
       {list && (
         <div className="lib-solid rounded-2xl p-2 mb-2 max-h-[45vh] overflow-y-auto lib-scroll">
-          {chapters.map((c, i) => (
+          {keep && (
+            <div className="flex gap-1 p-1 mb-1 rounded-full bg-black/25" role="group" aria-label="Briefing length">
+              <button onClick={() => setJust(true)} aria-pressed={short} className={`flex-1 h-8 rounded-full text-[13px] ${short ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`} data-testid="audio-mine">Your topics, {clock(yourLen)}</button>
+              <button onClick={() => setJust(false)} aria-pressed={!short} className={`flex-1 h-8 rounded-full text-[13px] ${!short ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`} data-testid="audio-full">Full briefing, {clock(a.duration || 0)}</button>
+            </div>
+          )}
+          {chapters.map((c, i) => (short && !keep[i] ? null :
             <button key={i} onClick={() => { seek(c.start); onChapter?.(c.page); }} className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-3 text-[14px] hover:bg-white/10 ${i === cur ? "text-white" : "text-white/70"}`}>
               <span className="lib-cond text-[12px] w-10 shrink-0 text-white/45">{clock(c.start)}</span><span className="flex-1">{c.title}</span><span className="lib-cond text-[12px] text-white/40">p{c.page + 1}</span>
             </button>
@@ -665,12 +730,12 @@ function AudioBar({ item, autoplay, onChapter, onClose }) {
           {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
         </button>
         <button onClick={() => setList((v) => !v)} className="min-w-0 flex-1 text-left" aria-expanded={list} title="Chapters">
-          <span className="block text-[13.5px] truncate">{chapters[cur]?.title || "Audio briefing"}</span>
+          <span className="block text-[13.5px] truncate">{short && <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Your topics</span>}{chapters[cur]?.title || "Audio briefing"}</span>
           <span className="block h-1 mt-1.5 rounded bg-white/10 overflow-hidden"><span className="block h-full bg-[color:var(--mist)]" style={{ width: `${(t / Math.max(a.duration || 1, 1)) * 100}%` }} /></span>
         </button>
         <span className="lib-cond text-[12px] text-white/50 shrink-0 tabular-nums">{clock(t)} / {clock(a.duration || 0)}</span>
         <button onClick={() => { ref.current?.pause(); onClose(); }} className="w-8 h-8 grid place-items-center rounded-full hover:bg-white/10 shrink-0" aria-label="Close player"><X className="w-4 h-4" /></button>
-        <audio ref={ref} src={fileUrl(a.path)} preload="none" onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setLen(e.currentTarget.duration)} onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />
+        <audio ref={ref} src={fileUrl(a.path)} preload="none" onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setLen(e.currentTarget.duration)} onTimeUpdate={(e) => { skip(e.currentTarget); setT(e.currentTarget.currentTime); }} onPlay={(e) => { setPlaying(true); skip(e.currentTarget); }} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />
       </div>
     </div>
   );
@@ -682,9 +747,33 @@ function AudioBar({ item, autoplay, onChapter, onClose }) {
 const READER_KEY = (slug) => `flipcraft_reader_${slug}`;
 function readReader(slug) { try { return JSON.parse(localStorage.getItem(READER_KEY(slug)) || "null"); } catch { return null; } }
 
-function GateDialog({ slug, lib, item, onClose, onDone }) {
+function TopicPicker({ topics, value, onChange }) {
+  return (
+    <div className="flex flex-wrap gap-2" data-testid="topic-picker">
+      {topics.map(([t]) => {
+        const on = value.some((v) => v.toLowerCase() === t.toLowerCase());
+        return <button type="button" key={t} onClick={() => onChange(on ? value.filter((x) => x.toLowerCase() !== t.toLowerCase()) : [...value, t])} aria-pressed={on}
+          className={`h-8 px-3 rounded-full text-[13px] transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "border border-white/15 text-white/80 hover:bg-white/10"}`}>{on && <Check className="inline w-3.5 h-3.5 mr-1 -mt-0.5" />}{t}</button>;
+      })}
+    </div>
+  );
+}
+
+function IndustrySelect({ lib, value, onChange, className }) {
+  if (!lib.industries?.length) return null;
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} className={`${className} appearance-none ${value ? "" : "text-white/35"}`} aria-label="Your sector" data-testid="industry-select">
+      <option value="" className="text-black">Your sector (optional)</option>
+      {lib.industries.map((x) => <option key={x} value={x} className="text-black">{x}</option>)}
+    </select>
+  );
+}
+
+function GateDialog({ slug, lib, item, topics = [], personalise = false, onClose, onDone }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "us";
   const [f, setF] = useState({ name: "", email: "", organisation: "", website: "" });
+  const [industry, setIndustry] = useState("");
+  const [interests, setInterests] = useState([]);
   const [news, setNews] = useState(false);
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -693,7 +782,7 @@ function GateDialog({ slug, lib, item, onClose, onDone }) {
     e.preventDefault();
     setBusy(true);
     try {
-      const { data } = await publicApi.post(`/public/libraries/${slug}/reader`, { ...f, newsletter: news });
+      const { data } = await publicApi.post(`/public/libraries/${slug}/reader`, { ...f, industry, interests, newsletter: news });
       const r = { token: data.token, name: data.name };
       try { localStorage.setItem(READER_KEY(slug), JSON.stringify(r)); if (news) localStorage.setItem(SUB_KEY(slug), "1"); } catch { /* private mode */ }
       onDone(r, news);
@@ -705,6 +794,13 @@ function GateDialog({ slug, lib, item, onClose, onDone }) {
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
       <form onSubmit={submit} className="lib-solid lib-spot relative w-[min(520px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8 space-y-4">
         <button type="button" onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
+        {personalise ? (
+          <div>
+            <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />{lib.title}</p>
+            <h2 className="mt-1 text-[26px] font-light leading-tight tracking-[-0.01em]">Your own edition</h2>
+            <p className="mt-3 text-[14.5px] text-white/65 leading-relaxed">Tell us what you follow. Each visit will open with the updates on your topics, the dates that apply to you, and a shorter audio briefing on just those subjects.</p>
+          </div>
+        ) : (<>
         <div className="flex items-center gap-4">
           {item?.thumb && <img src={fileUrl(item.thumb)} alt="" className="w-14 rounded-[3px] shadow-xl shrink-0" />}
           <div>
@@ -712,18 +808,108 @@ function GateDialog({ slug, lib, item, onClose, onDone }) {
             <h2 className="text-[26px] font-light leading-tight tracking-[-0.01em]">Every past issue, in one place</h2>
           </div>
         </div>
-        <p className="text-[14.5px] text-white/65 leading-relaxed">Add your details to read every past issue of the {lib.title}, search across them, and keep the PDFs for your files. You'll only need to do this once.</p>
+        <p className="text-[14.5px] text-white/65 leading-relaxed">Add your details to read every past issue of the {lib.title}, search across them, and keep the PDFs for your files. You'll only need to do this once.</p></>)}
         <div className="grid sm:grid-cols-2 gap-3">
           <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="gate-name" />
           <input required type="email" value={f.email} onChange={set("email")} placeholder="Work email" autoComplete="email" className={field} data-testid="gate-email" />
         </div>
-        <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
+        <div className="grid sm:grid-cols-2 gap-3">
+          <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
+          <IndustrySelect lib={lib} value={industry} onChange={setIndustry} className={field} />
+        </div>
+        {topics.length > 0 && (
+          <div>
+            <p className="text-[13px] text-white/55 mb-2">{personalise ? "Topics you follow" : "Topics you follow (optional): we'll put these first for you"}</p>
+            <TopicPicker topics={topics} value={interests} onChange={setInterests} />
+          </div>
+        )}
         <input value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
         <label className="flex items-center gap-2.5 text-[14px] text-white/80 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />Send me each new issue as it's published</label>
-        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="gate-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Continue reading</button>
+        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="gate-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{personalise ? "Make it mine" : "Continue reading"}</button>
         <p className="text-[12px] text-white/45 leading-relaxed">{brand} uses your details to keep you informed on the topics you follow, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>
       </form>
     </div>
+  );
+}
+
+/* A known reader changing what comes first for them. */
+function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
+  const [industry, setIndustry] = useState(profile?.industry || "");
+  const [interests, setInterests] = useState(() => [...(profile?.interests || []), ...(profile?.also || []).filter((t) => !(profile?.interests || []).includes(t))]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const first = (profile?.name || "").split(" ")[0];
+  const field = "w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] focus:outline-none focus:border-[color:var(--mist)] transition-colors";
+  // topics already on their profile stay pickable even if the current shelf doesn't list them
+  const all = [...topics, ...interests.filter((t) => !topics.some(([x]) => x.toLowerCase() === t.toLowerCase())).map((t) => [t, 0])];
+  const save = async (e) => {
+    e.preventDefault(); setBusy(true);
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industry, interests }); onSaved(data); onClose(); toast.success("Saved. Your topics now come first."); }
+    catch (err) { toast.error(errMsg(err)); setBusy(false); }
+  };
+  return (
+    <div className="absolute inset-0 z-50 grid place-items-center p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true" aria-label="Your topics" data-testid="prefs-dialog">
+      <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
+      <form onSubmit={save} className="lib-solid lib-spot relative w-[min(520px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8 space-y-5">
+        <button type="button" onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
+        <div>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />Your edition</p>
+          <h2 className="mt-1 text-[26px] font-light leading-tight">{first ? `${first}, what should come first?` : "What should come first?"}</h2>
+          <p className="mt-2 text-[14px] text-white/60 leading-relaxed">Pick the subjects you follow. They lead every visit, in the dates to act on, and in your short audio briefing.</p>
+        </div>
+        <TopicPicker topics={all} value={interests} onChange={setInterests} />
+        <IndustrySelect lib={lib} value={industry} onChange={setIndustry} className={field} />
+        <p className="text-[12.5px] text-white/45 -mt-2">Your sector helps Ask point out what matters for a business like yours.</p>
+        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="prefs-save">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Save my topics</button>
+      </form>
+    </div>
+  );
+}
+
+/* The first thing a known reader sees: this month's updates on their own subjects. */
+function ForYou({ items, profile, onOpen, onTune, compact = false }) {
+  const mine = useMine();
+  const picks = useMemo(() => picksFor(items, mine), [items, mine]);
+  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  if (!mine.topics.length) {
+    return (
+      <section className={`${pad} ${compact ? "pt-4" : "pt-2 pb-8"}`} data-testid="for-you-invite">
+        <button onClick={onTune} className="w-full max-w-3xl text-left rounded-2xl lib-glass px-5 py-4 flex items-center gap-4 hover:bg-white/[0.12] transition-colors">
+          <span className="w-10 h-10 rounded-full bg-white/10 grid place-items-center shrink-0"><Sparkles className="w-[18px] h-[18px] text-[color:var(--mist)]" /></span>
+          <span className="flex-1 min-w-0">
+            <span className="block text-[16px]">Make this your own edition</span>
+            <span className="block text-[13.5px] text-white/60 mt-0.5">Pick the topics you follow, and every visit opens with the updates that matter to you.</span>
+          </span>
+          <span className="hidden sm:inline-flex h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium items-center shrink-0">Choose topics</span>
+        </button>
+      </section>
+    );
+  }
+  const first = (profile?.name || "").split(" ")[0];
+  return (
+    <section className={`${compact ? "pt-4" : "pt-2 pb-8"}`} aria-label="For you" data-testid="for-you">
+      <div className={`${pad} flex items-end justify-between gap-4 mb-3`}>
+        <div className="min-w-0">
+          <p className="lib-cond uppercase tracking-[0.16em] text-[12px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />For you{first ? `, ${first}` : ""}</p>
+          <h2 className={`${compact ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>Your topics: {mine.topics.slice(0, 4).join(", ")}{mine.topics.length > 4 ? ` and ${mine.topics.length - 4} more` : ""}</h2>
+        </div>
+        <button onClick={onTune} className="shrink-0 h-9 px-3.5 rounded-full text-[13.5px] text-white/75 hover:text-white hover:bg-white/10 flex items-center gap-2" data-testid="for-you-edit"><SlidersHorizontal className="w-4 h-4" /><span className="hidden sm:inline">Edit topics</span></button>
+      </div>
+      {picks.length === 0 ? (
+        <p className={`${pad} text-[14.5px] text-white/60`}>Nothing on your topics in the latest issues. Every past issue is below, and Ask can search them all.</p>
+      ) : (
+        <div className={`lib-shelf flex gap-3 overflow-x-auto ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
+          {picks.map((x, i) => (
+            <button key={`${x.it.flipbook_id}-${x.idx}`} onClick={() => onOpen(x.it, x.page)} onMouseEnter={() => prefetch(x.it)}
+              className="shrink-0 w-[248px] sm:w-[280px] text-left rounded-2xl lib-glass p-4 hover:bg-white/[0.12] transition-colors group lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`for-you-${i}`}>
+              <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center">{x.topic}</span>
+              <span className="block mt-3 text-[15px] leading-snug text-white/90 line-clamp-3 min-h-[3.9em] group-hover:text-white">{x.title}</span>
+              <span className="mt-3 flex items-center justify-between lib-cond text-[12.5px] text-white/45"><span>{issueName(x.it)}</span><span className="group-hover:text-white/80">Page {x.page + 1} →</span></span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -734,6 +920,7 @@ function readSubscribed(slug) { try { return localStorage.getItem(SUB_KEY(slug))
 function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClose, onDone }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "us";
   const [f, setF] = useState({ name: "", email: "", organisation: "", phone: "", message: "", website: "" });
+  const [industry, setIndustry] = useState("");
   const [interests, setInterests] = useState([]);
   const [creds, setCreds] = useState(credentials);
   const [state, setState] = useState("form");
@@ -742,10 +929,10 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
     e.preventDefault();
     setState("sending");
     try {
-      await publicApi.post(`/public/libraries/${slug}/subscribe`, { ...f, interests, issue: issue?.flipbook_id || "", wants_credentials: !!(lib.offer_credentials && creds) });
+      const { data } = await publicApi.post(`/public/libraries/${slug}/subscribe`, { ...f, industry, interests, issue: issue?.flipbook_id || "", wants_credentials: !!(lib.offer_credentials && creds) });
       try { localStorage.setItem(SUB_KEY(slug), "1"); } catch { /* private mode */ }
       setState("done");
-      onDone();
+      onDone(data?.token ? { token: data.token, name: data.name } : null);
     } catch (err) { toast.error(errMsg(err)); setState("form"); }
   };
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
@@ -775,17 +962,12 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
               <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation" autoComplete="organization" className={field} />
               <input value={f.phone} onChange={set("phone")} placeholder="Phone (optional)" autoComplete="tel" className={field} />
             </div>
+            <IndustrySelect lib={lib} value={industry} onChange={setIndustry} className={field} />
             <input value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
             {topics.length > 0 && (
               <div>
-                <p className="text-[13px] text-white/55 mb-2">Areas of interest</p>
-                <div className="flex flex-wrap gap-2">
-                  {topics.map(([t]) => {
-                    const on = interests.includes(t);
-                    return <button type="button" key={t} onClick={() => setInterests(on ? interests.filter((x) => x !== t) : [...interests, t])} aria-pressed={on}
-                      className={`h-8 px-3 rounded-full text-[13px] transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "border border-white/15 text-white/80 hover:bg-white/10"}`}>{t}</button>;
-                  })}
-                </div>
+                <p className="text-[13px] text-white/55 mb-2">Areas of interest: we'll put these first when you visit</p>
+                <TopicPicker topics={topics} value={interests} onChange={setInterests} />
               </div>
             )}
             {lib.offer_credentials && (
@@ -1153,9 +1335,13 @@ function MobileBrowse({ items, latest, onOpen, onActive, tagline, pitch, onSubsc
 
 /* Dates the firm has marked as worth acting on, each one a tap away from the calendar. */
 function DatesToAct({ lib, item, slug, compact = false, max = 6 }) {
-  const all = upcoming(item);
+  const mine = useMine();
+  const all = upcoming(item).map((d) => ({ ...d, yours: isMine(mine, textTopic(item, d.title, d.page)) }));
   if (!all.length) return null;
-  const list = all.slice(0, max);
+  // a reader's own dates make the cut first; the list still reads in date order
+  const list = [...all.filter((d) => d.yours), ...all.filter((d) => !d.yours)].slice(0, max).sort((a, b) => a.date.localeCompare(b.date));
+  // the "For you" mark only helps when it sets some dates apart from others
+  const mixed = list.some((d) => d.yours) && list.some((d) => !d.yours);
   const link = `${window.location.origin}/library/${slug}?issue=${item.flipbook_id}`;
   const note = `From ${lib.title}, ${issueName(item)}: ${link}`;
   const file = (n) => `${(lib.title || "dates").replace(/\W+/g, "-")}-${n}.ics`;
@@ -1169,7 +1355,7 @@ function DatesToAct({ lib, item, slug, compact = false, max = 6 }) {
         {list.map((d, i) => (
           <li key={i} className="flex items-start gap-3 text-[13.5px] leading-snug">
             <span className="lib-cond shrink-0 w-[84px] text-white">{fmtDate(d.date)}</span>
-            <span className="flex-1 text-white/75">{d.title}</span>
+            <span className="flex-1 text-white/75">{d.title}{d.yours && mixed && <span className="lib-cond ml-2 inline-flex h-[18px] px-1.5 rounded bg-[color:var(--mist)]/20 text-[11px] text-[color:var(--mist)] align-[1px]" title="On a topic you follow">For you</span>}</span>
             <CalendarMenu events={[{ ...d, note }]} file={file(d.date)} link={link} label="+ Calendar" testid={`cal-${i}`} className="shrink-0 text-[12px] text-[color:var(--mist)] hover:text-white" />
           </li>
         ))}
@@ -1180,12 +1366,20 @@ function DatesToAct({ lib, item, slug, compact = false, max = 6 }) {
 
 /* ------------------------------------------------------------------ reader */
 function IssuePanel({ item, onGo, onStart, onShareHead, lib, slug }) {
+  const mine = useMine();
   const heads = flatHeads(item);
+  const yours = lib ? heads.filter((h) => h.page != null && isMine(mine, sectionTopic(h.section))).slice(0, 2) : [];
   let n = 0;
   return (
     <div className="h-full flex flex-col justify-center px-7 sm:px-10">
       <p className="text-[14px] text-white/55">{item.special ? item.kind : "In this issue"}</p>
       <h2 className="text-[clamp(28px,3.2vw,44px)] font-light leading-[1.05] mt-1">{item.label}</h2>
+      {yours.length > 0 && (
+        <div className="mt-4 rounded-2xl border border-[color:var(--mist)]/25 bg-[color:var(--mist)]/[0.07] p-3.5" data-testid="issue-for-you">
+          <p className="lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)] flex items-center gap-1.5 mb-1.5"><Sparkles className="w-3 h-3" />For you in this issue</p>
+          <ul className="space-y-1">{yours.map((h) => <li key={h.idx}><button onClick={() => onGo(h.page)} className="w-full text-left text-[14px] leading-snug text-white/90 hover:text-white flex gap-2"><span className="flex-1">{h.title}</span><span className="lib-cond text-[12px] text-white/45 pt-0.5">p{h.page + 1}</span></button></li>)}</ul>
+        </div>
+      )}
       {lib && upcoming(item).length > 0 && <div className="mt-4"><DatesToAct lib={lib} item={item} slug={slug} max={3} /></div>}
       {item.toc?.length > 0 ? (
         <div className="mt-5 space-y-5 overflow-y-auto lib-scroll min-h-0 pr-2" style={{ maxHeight: upcoming(item).length ? "44%" : "62%" }}>
@@ -1839,6 +2033,19 @@ export default function Library({ embed = false }) {
   const [channel] = useState(() => channelOf(params.get("via"), embed));
   const [sharedH, setSharedH] = useState(() => { const v = parseInt(params.get("h"), 10); return Number.isFinite(v) ? v : null; });
   const [subscribed, setSubscribed] = useState(() => readSubscribed(slug));
+  const [profile, setProfile] = useState(null);
+  const [tune, setTune] = useState(false); // choosing topics
+  const remember = useCallback((r) => {
+    try { localStorage.setItem(READER_KEY(slug), JSON.stringify(r)); } catch { /* private mode */ }
+    setReaderToken(r.token); setReader(r);
+  }, [slug]);
+  useEffect(() => {
+    if (!reader?.token) { setProfile(null); return; }
+    let live = true;
+    publicApi.get(`/public/libraries/${slug}/me`, { timeout: 70000 }).then((r) => live && setProfile(r.data)).catch(() => live && setProfile(null));
+    return () => { live = false; };
+  }, [reader?.token, slug]);
+  const mine = useMemo(() => ({ industry: profile?.industry || "", topics: profile ? [...new Set([...(profile.interests || []), ...(profile.also || [])])] : [] }), [profile]);
   const hero = useTilt(7);
   const mobile = useIsMobile();
   const focusTimer = useRef(0);
@@ -1852,11 +2059,18 @@ export default function Library({ embed = false }) {
     let live = true, tries = 0;
     const slow = setTimeout(() => live && setWaking(true), 2500);
     const get = () => publicApi.get(`/public/libraries/${slug}`, { timeout: 70000 });
+    // The firm's issue email can carry the reader's address (?e=). If the mailing tool filled
+    // it in, the reader is recognised; if not, the library just opens as usual.
+    const e = params.get("e");
+    if (e) setParams((p) => { p.delete("e"); return p; }, { replace: true });
+    const linked = e && !getReaderToken()
+      ? publicApi.post(`/public/libraries/${slug}/link`, { e }, { timeout: 70000 }).then(({ data }) => { if (data?.token && live) remember({ token: data.token, name: data.name || "" }); }).catch(() => {})
+      : Promise.resolve();
     const attempt = () => get().catch((e) => {
       if (!live || e?.response?.status === 404 || ++tries > 4) throw e;
       return new Promise((r) => setTimeout(r, 4000)).then(attempt);
     });
-    attempt().finally(() => clearTimeout(slow)).then((r) => {
+    Promise.all([attempt(), linked]).then(([r]) => r).finally(() => clearTimeout(slow)).then((r) => {
       if (!live) return;
       r.data.items = r.data.items.map((i) => (undated(i) && !i.special ? { ...i, special: true, kind: i.kind || "Special edition" } : i));
       setLib(r.data);
@@ -2030,6 +2244,7 @@ export default function Library({ embed = false }) {
   const browsing = !open && items.length > 0;
 
   return (
+    <Mine.Provider value={mine}>
     <div className="lib relative h-screen w-full overflow-hidden flex flex-col" data-testid="library-root">
       {backdrop && <div key={backdrop} className="lib-backdrop lib-swap" style={{ backgroundImage: `url(${fileUrl(backdrop)})` }} aria-hidden="true" />}
       <div className="lib-veil" aria-hidden="true" />
@@ -2086,6 +2301,7 @@ export default function Library({ embed = false }) {
             </main>
           ) : !open && mobile ? (
             <main className={`min-h-0 overflow-y-auto lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`}>
+              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} compact />
               <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
               <MobileBrowse items={shown} latest={latest} onOpen={(x, el) => fly(x, el)} onActive={setFocus} tagline={lib.pitch_title}
                 pitch={{ title: lib.pitch_title, text: lib.pitch_text }} onSubscribe={subscribed ? null : () => setSubOpen("subscribe")}
@@ -2136,6 +2352,8 @@ export default function Library({ embed = false }) {
                   </button>
                 </div>
               </section>
+
+              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} />}
 
               {/* topics + shelves */}
               <div ref={shelvesRef} className="scroll-mt-4">
@@ -2226,14 +2444,18 @@ export default function Library({ embed = false }) {
 
       {listen && <AudioBar key={listen.it.flipbook_id} item={listen.it} autoplay={listen.autoplay} onClose={() => setListen(null)}
         onChapter={(p) => { if (open?.flipbook_id === listen.it.flipbook_id) { setStartPage(p); } else openIssue(listen.it, p); }} />}
-      {gate && <GateDialog slug={slug} lib={lib} item={gate.it} onClose={() => setGate(null)} onDone={(r, news) => {
+      {gate && <GateDialog slug={slug} lib={lib} item={gate.it} topics={topics} onClose={() => setGate(null)} onDone={(r, news) => {
         setReaderToken(r.token); setReader(r); if (news) setSubscribed(true);
         const g = gate; setGate(null);
         if (g.then) g.then(r); else setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); if (isWide()) setAskOpen(true); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
       }} />}
-      {subOpen && <SubscribeDialog slug={slug} lib={lib} topics={topics} issue={open} credentials={subOpen === "credentials"} onClose={() => setSubOpen(false)} onDone={() => setSubscribed(true)} />}
+      {subOpen && <SubscribeDialog slug={slug} lib={lib} topics={topics} issue={open} credentials={subOpen === "credentials"} onClose={() => setSubOpen(false)} onDone={(r) => { setSubscribed(true); if (r && !reader) remember(r); }} />}
       <InstallPrompt slug={slug} lib={lib} embed={embed} />
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
+      {tune && (reader
+        ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
+        : <GateDialog slug={slug} lib={lib} topics={topics} personalise onClose={() => setTune(false)} onDone={(r, news) => { remember(r); if (news) setSubscribed(true); setTune(false); }} />)}
     </div>
+    </Mine.Provider>
   );
 }

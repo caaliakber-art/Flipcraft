@@ -21,6 +21,7 @@ import uuid
 import pymupdf as fitz
 from toc import parse_toc
 import ask as ask_mod
+import personal
 from covermask import cover_mask
 from readtext import paragraphs
 import bcrypt
@@ -144,9 +145,11 @@ def optional_owner(authorization: Optional[str]) -> Optional[str]:
 READER_DAYS = 365
 
 
-def make_reader_token(sid: str, lid: str) -> str:
+def make_reader_token(sid: str, lid: str, own: bool = True) -> str:
+    """own is False when the email typed into a form was already on file: whoever typed it
+    can read on, but doesn't get the topics that person's own reading has shown."""
     exp = datetime.now(timezone.utc) + timedelta(days=READER_DAYS)
-    return jwt.encode({"typ": "reader", "sid": sid, "lib": lid, "exp": exp}, JWT_SECRET, algorithm="HS256")
+    return jwt.encode({"typ": "reader", "sid": sid, "lib": lid, "own": own, "exp": exp}, JWT_SECRET, algorithm="HS256")
 
 
 def read_reader(token: Optional[str]) -> Optional[dict]:
@@ -1027,6 +1030,7 @@ class LibraryUpdate(BaseModel):
     pitch_text: Optional[str] = Field(None, max_length=400)
     offer_credentials: Optional[bool] = None
     archive_gate: Optional[bool] = None
+    email_tag: Optional[str] = Field(None, max_length=60)
 
 
 class AddItem(BaseModel):
@@ -1078,6 +1082,8 @@ async def library_view(lib: dict, public: bool) -> dict:
             "offer_credentials": bool(lib.get("offer_credentials")),
             "archive_gate": gate_on(lib), "public_fid": next((i["flipbook_id"] for i in items if i["shelf"] == "monthly" and i["status"] == "ready"), None),
             "ask_ai": bool(plan.get("ai_search") and ask_mod.key()),
+            "industries": personal.INDUSTRIES,
+            **({} if public else {"email_tag": lib.get("email_tag", "")}),
             "shelves": [{"id": k, "name": n, "count": sum(1 for i in items if i["shelf"] == k)} for k, n in SHELVES]}
 
 
@@ -1125,6 +1131,8 @@ async def update_library(lid: str, body: LibraryUpdate, ohash: str = Depends(req
         changes["offer_credentials"] = body.offer_credentials
     if body.archive_gate is not None:
         changes["archive_gate"] = body.archive_gate
+    if body.email_tag is not None:
+        changes["email_tag"] = body.email_tag.strip()
     if body.items is not None:
         mine = {b["id"] async for b in db.flipbooks.find({"id": {"$in": [i.flipbook_id for i in body.items]}, "owner_hash": ohash}, {"_id": 0, "id": 1})}
         changes["items"] = [i.model_dump() for i in body.items if i.flipbook_id in mine]
@@ -1771,11 +1779,14 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
             insert.pop("status", None)
     elif body.newsletter:
         doc["newsletter"] = True
-    interests = [i.strip()[:60] for i in body.interests if i.strip()]
+    interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
     if interests:
         upd["$addToSet"] = {"interests": {"$each": interests}}
     await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
-    return {"ok": True}
+    sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
+    # A subscriber is remembered on this device like an archive reader, so the library can
+    # put their topics first from the next visit.
+    return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": body.name.strip()}
 
 
 @api.get("/libraries/{lid}/subscribers")
@@ -1787,9 +1798,18 @@ async def list_subscribers(lid: str, ohash: str = Depends(require_owner)):
     async for r in db.readlog.find({"library_id": lid}, {"_id": 0}):
         reads.setdefault(r["sid"], []).append({"flipbook_id": r["flipbook_id"], "label": labels.get(r["flipbook_id"], "Removed issue"),
                                                "opens": r.get("opens", 0), "downloads": r.get("downloads", 0), "seconds": round(r.get("seconds", 0)), "last": r.get("last")})
+    scores = await learned_scores(lib, [s_["id"] for s_ in subs])
+    questions: Dict[str, list] = {}
+    async for q in db.asks.find({"library_id": lid, "sid": {"$exists": True}}, {"_id": 0, "sid": 1, "question": 1, "created_at": 1}).sort("created_at", -1):
+        questions.setdefault(q["sid"], []).append({"q": q["question"], "at": q["created_at"]})
     for s_ in subs:
         s_["reads"] = sorted(reads.get(s_["id"], []), key=lambda x: x.get("last") or "", reverse=True)
+        sc = scores.get(s_["id"], {})
+        s_["follows"] = personal.top_learned(sc, s_.get("interests", []) or [], n=5)
+        s_["topic_scores"] = {k: round(v, 1) for k, v in sc.items()}
+        s_["asked"] = questions.get(s_["id"], [])[:20]
     return subs
+
 
 
 class SubscriberUpdate(BaseModel):
@@ -1975,6 +1995,8 @@ class ReaderIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(min_length=5, max_length=200)
     organisation: str = Field("", max_length=160)
+    industry: str = Field("", max_length=60)
+    interests: List[str] = Field(default_factory=list, max_length=12)
     newsletter: bool = False
     website: str = Field("", max_length=200)  # honeypot
 
@@ -1995,6 +2017,8 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
     doc = {"name": body.name.strip(), "reader": True, "updated_at": now_iso()}
     if body.organisation.strip():
         doc["organisation"] = body.organisation.strip()
+    if body.industry in personal.INDUSTRIES:
+        doc["industry"] = body.industry
     if body.newsletter:
         doc["newsletter"] = True
         if prev and prev.get("status") == "unsubscribed":
@@ -2004,9 +2028,113 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
         insert["status"] = "new"
         if not body.newsletter:
             insert["newsletter"] = False
-    await db.subscribers.update_one({"library_id": lib["id"], "email": email}, {"$set": doc, "$setOnInsert": insert}, upsert=True)
+    upd = {"$set": doc, "$setOnInsert": insert}
+    interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
+    if interests:
+        upd["$addToSet"] = {"interests": {"$each": interests}}
+    await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
-    return {"token": make_reader_token(sub["id"], lib["id"]), "name": doc["name"]}
+    return {"token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": doc["name"]}
+
+
+# ---------------------------------------------------------------- the reader's own profile
+# Only the reader's own token opens it, and it holds only what they chose plus the topics
+# the page should put first for them. Staff see the fuller picture in the dashboard.
+async def reader_of(slug: str, token: Optional[str]) -> tuple:
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "items": 1, "owner_hash": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    rd = read_reader(token)
+    if not rd or rd.get("lib") != lib["id"]:
+        raise HTTPException(status_code=401, detail="reader")
+    sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0})
+    if not sub:
+        raise HTTPException(status_code=401, detail="reader")
+    sub["_own"] = rd.get("own", True) is not False
+    return lib, sub
+
+
+async def learned_scores(lib: dict, sids: List[str]) -> Dict[str, Dict[str, float]]:
+    """Topic scores per subscriber, from issues they read and questions they asked."""
+    ids = [i["flipbook_id"] for i in lib.get("items", [])]
+    tocs = {b["id"]: b.get("toc", []) async for b in db.flipbooks.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "toc": 1})}
+    reads: Dict[str, list] = {}
+    async for r in db.readlog.find({"sid": {"$in": sids}}, {"_id": 0, "sid": 1, "flipbook_id": 1, "pages": 1}):
+        reads.setdefault(r["sid"], []).append(r)
+    asks: Dict[str, list] = {}
+    async for a in db.asks.find({"library_id": lib["id"], "sid": {"$in": sids}}, {"_id": 0, "sid": 1, "question": 1}):
+        asks.setdefault(a["sid"], []).append(a["question"])
+    return {sid: personal.learned(reads.get(sid, []), tocs, asks.get(sid, [])) for sid in sids}
+
+
+def profile_view(sub: dict, score: Dict[str, float]) -> dict:
+    chosen = sub.get("interests", []) or []
+    return {"name": sub.get("name", ""), "industry": sub.get("industry", ""), "interests": chosen,
+            "also": personal.top_learned(score, chosen) if sub.get("_own", True) else []}
+
+
+@api.get("/public/libraries/{slug}/me")
+async def reader_me(slug: str, x_reader: Optional[str] = Header(None)):
+    lib, sub = await reader_of(slug, x_reader)
+    score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})
+    return profile_view(sub, score)
+
+
+class ReaderPrefs(BaseModel):
+    industry: Optional[str] = Field(None, max_length=60)
+    interests: Optional[List[str]] = Field(None, max_length=12)
+
+
+@api.put("/public/libraries/{slug}/me")
+async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = Header(None)):
+    lib, sub = await reader_of(slug, x_reader)
+    doc = {"updated_at": now_iso()}
+    if body.industry is not None:
+        doc["industry"] = body.industry if body.industry in personal.INDUSTRIES else ""
+    if body.interests is not None:
+        doc["interests"] = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
+    await db.subscribers.update_one({"library_id": lib["id"], "id": sub["id"]}, {"$set": doc})
+    sub.update(doc)
+    score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})
+    return profile_view(sub, score)
+
+
+class LinkIn(BaseModel):
+    e: str = Field(min_length=3, max_length=200)
+
+
+@api.post("/public/libraries/{slug}/link")
+async def reader_link(slug: str, body: LinkIn, request: Request):
+    """The firm's issue email links here with the reader's address filled in by its mailing
+    tool (?e=...), so the reader is recognised on any device without signing up again.
+    Knowing an address is no proof of owning it, so this counts the same as typing it into
+    the sign-up form: the reader is remembered and their chosen topics come first, but the
+    topics their own reading has shown stay private to tokens they earned themselves.
+    A tag the mailing tool didn't fill in, or anything that isn't an address, is ignored and
+    the library simply opens as usual."""
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    email = body.e.strip().lower()
+    if not EMAIL_RE.match(email) or re.search(r"[|{}\[\]$%<>«»*]", email):
+        return {"token": None}
+    if await over_limit(f"link:{client_ip(request)}", 30, 3600):
+        return {"token": None}
+    prev = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1, "name": 1, "status": 1})
+    if prev and prev.get("status") == "unsubscribed":
+        return {"token": None}
+    if prev:
+        await db.subscribers.update_one({"id": prev["id"]}, {"$set": {"link_seen": now_iso()}})
+        return {"token": make_reader_token(prev["id"], lib["id"], own=False), "name": prev.get("name", "")}
+    # someone on the firm's own mailing list, opening a link from it for the first time
+    sid = uuid.uuid4().hex[:12]
+    name = email.split("@")[0].replace(".", " ").replace("_", " ").title()
+    try:
+        await db.subscribers.insert_one({"id": sid, "library_id": lib["id"], "email": email, "name": name, "owner_hash": lib["owner_hash"],
+                                         "created_at": now_iso(), "updated_at": now_iso(), "status": "added", "source": "email", "newsletter": True, "link_seen": now_iso()})
+    except DuplicateKeyError:
+        return {"token": None}
+    return {"token": make_reader_token(sid, lib["id"], own=False), "name": ""}
 
 
 @api.get("/public/libraries/{slug}/pdf/{fid}")
@@ -2222,10 +2350,13 @@ def firm_short(name: str) -> str:
 
 
 @api.post("/public/libraries/{slug}/ask")
-async def ask_library(slug: str, body: AskIn, request: Request):
+async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Optional[str] = Header(None)):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
+    rd = read_reader(x_reader)
+    sid = rd["sid"] if rd and rd.get("lib") == lib["id"] else None
+    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "industry": 1}) if sid else None
     plan = await workspace_plan(lib["owner_hash"])
     if not plan.get("ai_search") or not ask_mod.key():
         raise HTTPException(status_code=503, detail="Ask isn't available on this library.")
@@ -2251,7 +2382,8 @@ async def ask_library(slug: str, body: AskIn, request: Request):
     firm = brand.get("name") or "the publisher"
     try:
         out = await ask_mod.ask(question=q, history=[t.model_dump() for t in body.history], pages=pages, meta=data["meta"],
-                                firm=firm, short=firm_short(firm) or firm, title=lib["title"])
+                                firm=firm, short=firm_short(firm) or firm, title=lib["title"],
+                                extra=personal.industry_note((who or {}).get("industry", "")))
     except ask_mod.AskError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     sources = []
@@ -2264,7 +2396,8 @@ async def ask_library(slug: str, body: AskIn, request: Request):
         sources = []
     await db.asks.insert_one({"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "question": q, "answer": out["answer"],
                               "covered": out["covered"], "handover": out["handover"], "sources": [[s["flipbook_id"], s["page"]] for s in sources],
-                              "model": out.get("model"), "follow_up": bool(body.history), "created_at": now_iso()})
+                              "model": out.get("model"), "follow_up": bool(body.history), "created_at": now_iso(),
+                              **({"sid": sid} if who is not None else {})})
     return {"answer": out["answer"], "sources": sources, "covered": out["covered"], "handover": out["handover"]}
 
 
@@ -2460,6 +2593,7 @@ async def startup():
     await db.reactions.create_index([("flipbook_id", 1), ("visitor", 1)], unique=True)
     await db.pagetext.create_index([("flipbook_id", 1), ("page", 1)], unique=True)
     await db.asks.create_index([("library_id", 1), ("created_at", -1)])
+    await db.asks.create_index("sid", sparse=True)
     await db.hits.create_index([("k", 1), ("at", 1)])
     await db.audio.create_index([("library_id", 1), ("flipbook_id", 1)], unique=True)
     # an audio job cut short by a restart can't resume: let the owner try again
