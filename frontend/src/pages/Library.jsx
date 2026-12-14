@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -1216,6 +1216,11 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
   const endorse = async () => {
     try { await publicApi.post(`/public/libraries/${slug}/comments/${c.id}/endorse`, {}, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
   };
+  const desk = useDesk();
+  const helpful = async () => {
+    if (!viewer?.can_post) return desk.need("comment");
+    try { await publicApi.post(`/public/libraries/${slug}/comments/${c.id}/helpful`, {}, { headers: staffHeaders() }); onChange(); } catch (e) { if (e?.response?.status === 401) desk.need("comment"); else toast.error(errMsg(e)); }
+  };
   const del = async () => {
     try { await publicApi.delete(`/public/libraries/${slug}/comments/${c.id}`, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
   };
@@ -1229,13 +1234,16 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
       <div className="flex items-center gap-2 flex-wrap">
         <span className={`w-6 h-6 rounded-full grid place-items-center text-[11px] font-medium shrink-0 ${staff ? "bg-[#9db8d4] text-[color:var(--ink)]" : "bg-white/15 text-white"}`}>{(c.author_name || "?").slice(0, 1).toUpperCase()}</span>
         <span className="text-[13.5px] text-white">{c.mine ? "You" : c.author_name}</span>
-        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]">{c.author_title}</span>}
+        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]" data-testid="sdu-badge"><ShieldCheck className="w-3 h-3" />SDU{c.author_title && c.author_title !== "SDU team" ? `, ${c.author_title}` : ""}</span>}
+        {staff && (c.author_badges || []).map((b) => <span key={b} className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]" data-testid="staff-badge"><Award className="w-3 h-3" />{b}</span>)}
         <span className="lib-cond text-[11.5px] text-white/40">{fmtDate((c.created_at || "").slice(0, 10))}</span>
         {!reply && aud && <span className="ml-auto lib-cond text-[11px] text-white/50 flex items-center gap-1" title={aud.hint?.[viewer?.kind] || ""}><aud.icon className="w-3 h-3" />{c.status === "pending" ? "Waiting for SDU's review" : (aud.badge?.[viewer?.kind] || aud.badge?.staff)}</span>}
       </div>
+      {!staff && !c.mine && [c.author_role, c.author_sector, c.author_company].some(Boolean) && <p className="mt-0.5 pl-8 text-[12px] text-white/50" data-testid="comment-identity">{[c.author_role, c.author_sector, c.author_company].filter(Boolean).join(" · ")}</p>}
       <p className="mt-1.5 text-[14.5px] text-white/85 leading-relaxed whitespace-pre-line">{c.body}</p>
       {c.endorsed_by?.length > 0 && <p className="mt-1.5 text-[12px] text-[#cfe0f0]/80 flex items-center gap-1"><Repeat2 className="w-3.5 h-3.5" />Endorsed by {c.endorsed_by.join(", ")}</p>}
       <div className="mt-2 flex items-center gap-3 text-[12.5px] text-white/50">
+        {c.status === "live" && (!c.mine || c.helpful > 0) && <button onClick={helpful} disabled={c.mine} className={`flex items-center gap-1 ${c.mine ? "" : "hover:text-white"} ${c.helped ? "text-[#9db8d4]" : ""}`} aria-pressed={!!c.helped} data-testid="comment-helpful"><ThumbsUp className="w-3.5 h-3.5" />Helpful{c.helpful > 0 && <span className="tabular-nums">{c.helpful}</span>}</button>}
         {!reply && c.status === "live" && viewer?.can_post && <button onClick={() => onReply(c)} className="flex items-center gap-1 hover:text-white" data-testid="comment-reply-btn"><Reply className="w-3.5 h-3.5" />Reply</button>}
         {viewer?.kind === "staff" && c.status === "live" && <button onClick={endorse} className={`flex items-center gap-1 hover:text-white ${c.endorsed ? "text-[#9db8d4]" : ""}`} data-testid="comment-endorse"><Repeat2 className="w-3.5 h-3.5" />{c.endorsed ? "Endorsed" : "Endorse"}</button>}
         {c.can_delete && <button onClick={del} className="flex items-center gap-1 hover:text-white ml-auto"><Trash2 className="w-3.5 h-3.5" />Delete</button>}
@@ -1251,6 +1259,47 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
   );
 }
 
+/* How a reader appears to others: name, designation and sector; the company only if they say so. */
+function ShownAs({ slug, lib, publicView }) {
+  const [me, setMe] = useState(null);
+  const [edit, setEdit] = useState(false);
+  const [f, setF] = useState(null);
+  useEffect(() => { publicApi.get(`/public/libraries/${slug}/me`).then((r) => setMe(r.data)).catch(() => {}); }, [slug]);
+  if (!me) return null;
+  const parts = (me.name || "").split(/\s+/).filter(Boolean);
+  const short = parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.` : parts[0] || "A reader";
+  const sector = me.industry && me.industry !== "Other" ? me.industry : "";
+  const line = [publicView ? short : me.name, me.designation, sector, me.show_company ? me.organisation : ""].filter(Boolean).join(" · ");
+  const save = async () => {
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, f); setMe(data); setEdit(false); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const field = "w-full h-9 rounded-lg bg-black/25 border border-white/15 px-3 text-[13.5px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
+  if (!edit) return (
+    <p className="text-[12px] text-white/55 flex items-center gap-2" data-testid="shown-as">
+      <span className="min-w-0 truncate">{publicView ? "Readers see you as" : "SDU sees you as"} <span className="text-white/80">{line}</span></span>
+      <button type="button" onClick={() => { setF({ designation: me.designation || "", industry: me.industry || "", organisation: me.organisation || "", show_company: !!me.show_company }); setEdit(true); }} className="shrink-0 text-[color:var(--mist)] hover:text-white" data-testid="shown-as-edit">{me.designation ? "Edit" : "Add your role"}</button>
+    </p>
+  );
+  return (
+    <div className="rounded-xl bg-black/20 border border-white/10 p-3 space-y-2" data-testid="shown-as-form">
+      <div className="grid grid-cols-2 gap-2">
+        <input value={f.designation} onChange={(e) => setF({ ...f, designation: e.target.value })} placeholder="Designation, e.g. CFO" maxLength={80} className={field} />
+        <select value={f.industry} onChange={(e) => setF({ ...f, industry: e.target.value })} className={`${field} pr-2`} aria-label="Sector">
+          <option value="">Sector</option>
+          {(lib.industries || []).map((x) => <option key={x} value={x}>{x}</option>)}
+        </select>
+      </div>
+      <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Company" maxLength={160} className={field} />
+      <label className="flex items-center gap-2 text-[12.5px] text-white/70 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} />Show my company with my comments</label>
+      <p className="text-[11.5px] text-white/40">Your company stays private unless you tick this. Other readers see your first name and initial.</p>
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={() => setEdit(false)} className="h-8 px-3 rounded-full text-[12.5px] text-white/70 hover:bg-white/10">Cancel</button>
+        <button type="button" onClick={save} className="h-8 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[12.5px] font-medium">Save</button>
+      </div>
+    </div>
+  );
+}
+
 function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, onClose }) {
   const desk = useDesk();
   const { viewer, comments: list, reload } = comments;
@@ -1261,6 +1310,7 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
   const options = viewer?.kind === "staff" ? ["firm", "managers", "public"] : ["firm", "public", "mine"];
   const [aud, setAud] = useState(viewer?.kind === "staff" ? "firm" : "firm");
   const [busy, setBusy] = useState(false);
+  const [feature, setFeature] = useState(false);
   useEffect(() => { if (draft) { setQuote(draft.quote || ""); setPage(draft.page); setReplyTo(null); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const here = list.filter((c) => pages.includes(c.page));
@@ -1275,11 +1325,11 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
       if (!replyTo && aud === "mine") {
         await desk.add({ kind: "note", flipbook_id: item.flipbook_id, page, quote, note: body, title: headlineAt(item, page)?.title || "" }, "Saved to your desk");
       } else {
-        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item.flipbook_id, page, quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "" }, { headers: staffHeaders() });
+        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item.flipbook_id, page, quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "", feature_ok: feature }, { headers: staffHeaders() });
         if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.");
         reload();
       }
-      setBody(""); setQuote(""); setReplyTo(null);
+      setBody(""); setQuote(""); setReplyTo(null); setFeature(false);
     } catch (err) {
       if (err?.response?.status === 403 || err?.response?.status === 401) desk.need("comment"); else toast.error(errMsg(err));
     }
@@ -1326,6 +1376,10 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
               </div>
               <p className="mt-1.5 text-[12px] text-white/45">{AUD[aud].hint?.[viewer.kind] || ""}{aud === "public" && viewer.kind === "staff" && !viewer.moderator ? " A moderator approves it first." : ""}</p>
             </div>
+          )}
+          {!replyTo && viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && <ShownAs slug={slug} lib={lib} publicView={aud === "public"} />}
+          {!replyTo && viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && (
+            <label className="flex items-start gap-2 text-[12px] text-white/55 cursor-pointer"><input type="checkbox" checked={feature} onChange={(e) => setFeature(e.target.checked)} className="mt-0.5" data-testid="comment-feature" />SDU may feature this question in a future issue, with my name and company.</label>
           )}
           <button disabled={busy || !body.trim()} className="w-full h-11 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium disabled:opacity-50 flex items-center justify-center gap-2" data-testid="comment-send">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{replyTo ? "Reply" : aud === "mine" ? "Save to my desk" : aud === "public" && viewer?.kind !== "staff" ? "Send for review" : "Post"}</button>
         </form>

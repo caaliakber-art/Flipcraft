@@ -286,9 +286,15 @@ export function Comments({ id, lib }) {
     catch (err) { toast.error(errMsg(err)); }
   };
   const open = d.shared.filter((c) => !c.answered).length;
-  const tabs = [["shared", `Questions to SDU ${d.shared.length}${open ? ` (${open} waiting)` : ""}`]];
+  const leads = d.leads || [];
+  const toCall = leads.filter((x) => !x.followed_up).length;
+  const tabs = [["shared", `Questions to SDU ${d.shared.length}${open ? ` (${open} waiting)` : ""}`], ["leads", `Leads ${leads.length}${toCall ? ` (${toCall} to follow up)` : ""}`], ["team", "Team recognition"]];
   if (d.viewer.moderator) tabs.unshift(["pending", `Waiting for approval ${d.pending.length}`]);
-  const cur = d.viewer.moderator && (tab === "pending" || (!tab && d.pending.length)) ? "pending" : "shared";
+  const cur = d.viewer.moderator && (tab === "pending" || (!tab && d.pending.length)) ? "pending" : tab && tab !== "pending" ? tab : "shared";
+  const follow = async (x) => {
+    try { const { data } = await api.post(`/libraries/${id}/comments/${x.id}/followup`, { done: !x.followed_up }); setD((o) => ({ ...o, leads: o.leads.map((y) => (y.id === x.id ? { ...y, followed_up: data.followed_up } : y)) })); }
+    catch (err) { toast.error(errMsg(err)); }
+  };
   const rows = cur === "pending" ? d.pending : d.shared;
   return (
     <div className="space-y-3" data-testid="library-comments">
@@ -298,7 +304,9 @@ export function Comments({ id, lib }) {
         ))}
         <span className="text-xs text-slate-500 ml-auto">You are signed in as {d.viewer.level}{d.viewer.moderator ? ", moderator" : ""}. Team roles are set under Team.</span>
       </div>
-      {!rows.length ? (
+      {cur === "leads" ? <Leads leads={leads} lib={lib} onFollow={follow} />
+        : cur === "team" ? <Leaders rows={d.leaders || []} />
+        : !rows.length ? (
         <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">
           {cur === "pending" ? "Nothing waiting. Comments readers want to share with everyone appear here for approval first." : "No questions yet. When a reader comments on a page and picks \"Ask SDU privately\", it appears here."}
         </p>
@@ -330,6 +338,79 @@ export function Comments({ id, lib }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/* Every reader who spoke up, with who they are and what they asked about: warm leads. */
+function Leads({ leads, lib, onFollow }) {
+  const [only, setOnly] = useState("open");
+  if (!leads.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">Readers who comment or ask SDU about a page appear here, with their role, company and topic, so a partner can follow up.</p>;
+  const shown = only === "open" ? leads.filter((x) => !x.followed_up) : only === "feature" ? leads.filter((x) => x.feature_ok) : leads;
+  const csv = () => {
+    const head = ["Date", "Name", "Designation", "Company", "Sector", "Email", "Topic", "Issue", "Page", "Comment", "Seen by", "Answered", "OK to feature", "Followed up by"];
+    const rows = leads.map((x) => [x.created_at.slice(0, 10), x.name, x.designation, x.organisation, x.industry, x.email, x.topic, x.label, x.page + 1, x.body, x.audience === "public" ? "All readers" : "SDU only", x.answered ? "Yes" : "No", x.feature_ok ? "Yes" : "No", x.followed_up?.by || ""]);
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const blob = new Blob([[head, ...rows].map((r) => r.map(esc).join(",")).join("\n")], { type: "text/csv" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "reader-leads.csv"; a.click();
+  };
+  return (
+    <div className="space-y-2" data-testid="comment-leads">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        {[["open", "To follow up"], ["feature", "OK to feature"], ["all", "All"]].map(([k, l]) => (
+          <button key={k} onClick={() => setOnly(k)} className={`h-7 px-2.5 rounded-full ${only === k ? "bg-white/15 text-white" : "text-slate-400 hover:bg-white/5"}`}>{l}</button>
+        ))}
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={csv}><Download className="w-4 h-4 mr-1.5" />Export CSV</Button>
+      </div>
+      <div className="divide-y divide-white/5 rounded-xl border border-white/10">
+        {shown.slice(0, 200).map((x) => (
+          <div key={x.id} className="p-3 flex items-start gap-3">
+            <div className="flex-1 min-w-0">
+              <div className="text-sm"><span className="font-medium">{x.name}</span>{x.designation && <span className="text-slate-400">, {x.designation}</span>}{x.organisation && <span className="text-slate-400">, {x.organisation}</span>}</div>
+              <div className="text-xs text-slate-500">{[x.industry, x.email, `${x.label} p${x.page + 1}`, fmtDate(x.created_at)].filter(Boolean).join(" · ")}</div>
+              <div className="mt-1 text-sm text-slate-300 line-clamp-2">{x.body}</div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                {x.topic && <span className="rounded-full bg-blue-400/15 text-blue-300 px-2 py-0.5">{x.topic}</span>}
+                <span className="rounded-full bg-white/5 text-slate-300 px-2 py-0.5">{x.audience === "public" ? "Shared with all readers" : "Asked SDU privately"}</span>
+                {x.answered ? <span className="rounded-full bg-emerald-400/15 text-emerald-300 px-2 py-0.5">Answered</span> : <span className="rounded-full bg-amber-400/15 text-amber-300 px-2 py-0.5">Not answered yet</span>}
+                {x.feature_ok && <span className="rounded-full bg-yellow-300/15 text-yellow-200 px-2 py-0.5">OK to feature</span>}
+                {x.helpful > 0 && <span className="rounded-full bg-white/5 text-slate-300 px-2 py-0.5">{x.helpful} found it helpful</span>}
+              </div>
+            </div>
+            <div className="shrink-0 flex flex-col items-end gap-1.5">
+              <Button size="sm" variant={x.followed_up ? "ghost" : "secondary"} onClick={() => onFollow(x)} data-testid={`follow-${x.id}`}>{x.followed_up ? "Followed up" : "Mark followed up"}</Button>
+              {x.followed_up && <span className="text-[11px] text-slate-500">by {x.followed_up.by}</span>}
+              <a className="text-xs text-slate-400 hover:text-white" href={`/library/${lib.slug}?issue=${x.flipbook_id}&page=${x.page + 1}`} target="_blank" rel="noreferrer">Open the page</a>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* Who on the team is helping readers most, over the last 30 days. */
+function Leaders({ rows }) {
+  if (!rows.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">When colleagues answer readers on the pages, their answers, "helpful" marks and endorsements are counted here for the month.</p>;
+  return (
+    <div className="space-y-2" data-testid="comment-leaders">
+      <p className="text-xs text-slate-500">Last 30 days. Badges show on a colleague's replies to readers: "Most helpful this month" for the most helpful marks from readers, and "Top contributor this month" for the most answers (3 or more).</p>
+      <div className="divide-y divide-white/5 rounded-xl border border-white/10">
+        {rows.map((x, i) => (
+          <div key={x.uid} className="p-3 flex items-center gap-3">
+            <span className="w-6 text-center font-mono text-sm text-slate-500">{i + 1}</span>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-medium">{x.name} <span className="text-slate-400 font-normal">{x.title}</span></div>
+              {x.badges.length > 0 && <div className="mt-1 flex flex-wrap gap-1.5">{x.badges.map((b) => <span key={b} className="text-[11px] rounded-full bg-yellow-300/15 text-yellow-200 px-2 py-0.5">{b}</span>)}</div>}
+            </div>
+            <div className="grid grid-cols-3 gap-4 text-right text-sm">
+              <div><div className="font-mono">{x.answers}</div><div className="text-[11px] text-slate-500">answers</div></div>
+              <div><div className="font-mono">{x.helpful}</div><div className="text-[11px] text-slate-500">helpful</div></div>
+              <div><div className="font-mono">{x.endorsed}</div><div className="text-[11px] text-slate-500">endorsed</div></div>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
