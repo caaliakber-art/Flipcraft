@@ -6,7 +6,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { api, copyText, errMsg, fileUrl } from "../lib/api";
-import { LibraryStats, Questions, Subscribers } from "../components/LibraryInsights";
+import { Comments, LibraryStats, Questions, Subscribers } from "../components/LibraryInsights";
 import EmailLink from "../components/EmailLink";
 import { AudioDialog, DatesDialog, datesLabel } from "../components/IssueTools";
 
@@ -230,6 +230,11 @@ export default function LibraryEditor() {
           <section className="space-y-3">
             <h2 className="font-display font-semibold">Questions readers asked</h2>
             <Questions id={id} lib={lib} />
+          </section>
+
+          <section className="space-y-3">
+            <h2 className="font-display font-semibold">Comments from readers</h2>
+            <Comments id={id} lib={lib} />
           </section>
 
           <section className="space-y-3">
