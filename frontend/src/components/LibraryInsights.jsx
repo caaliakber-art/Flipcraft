@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Download, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
@@ -137,8 +137,18 @@ export function Questions({ id, lib }) {
 
 const STATUS = { new: "New", contacted: "Contacted", added: "Added to list", unsubscribed: "Unsubscribed" };
 
+// How strongly a person follows a topic: choosing it counts most, then what they read and ask.
+const follows = (x, t) => {
+  const low = t.toLowerCase();
+  const chose = (x.interests || []).some((i) => i.toLowerCase() === low);
+  const score = Object.entries(x.topic_scores || {}).find(([k]) => k.toLowerCase() === low)?.[1] || 0;
+  return chose ? 100 + score : (x.follows || []).some((f) => f.toLowerCase() === low) ? score : 0;
+};
+
 export function Subscribers({ id, title }) {
   const [list, setList] = useState(null);
+  const [topic, setTopic] = useState("");
+  const [industry, setIndustry] = useState("");
   const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch(() => setList(false));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const setStatus = async (sid, status) => {
@@ -149,7 +159,7 @@ export function Subscribers({ id, title }) {
     try { await api.delete(`/libraries/${id}/subscribers/${sid}`); setList((l) => l.filter((x) => x.id !== sid)); } catch (e) { toast.error(errMsg(e)); }
   };
   const exportCsv = () => {
-    const cols = ["name", "email", "organisation", "phone", "interests", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
+    const cols = ["name", "email", "organisation", "industry", "phone", "interests", "follows", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
     const flat = (v) => (Array.isArray(v) ? v.map((t) => (t && typeof t === "object" ? (t.q ? `Q: ${t.q} A: ${t.a}` : `${t.label} (${t.opens || 0} opens${t.downloads ? `, ${t.downloads} downloads` : ""})`) : t)).join("; ") : v ?? "");
     const esc = (v) => `"${String(flat(v)).replace(/"/g, '""')}"`;
     const csv = [cols.join(","), ...list.map((x) => cols.map((c) => esc(x[c])).join(","))].join("\n");
@@ -159,17 +169,45 @@ export function Subscribers({ id, title }) {
     a.click();
     URL.revokeObjectURL(a.href);
   };
+  const topicList = useMemo(() => {
+    const c = {};
+    (list || []).forEach((x) => [...(x.interests || []), ...(x.follows || [])].forEach((t) => { c[t] = (c[t] || 0) + 1; }));
+    return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  }, [list]);
+  const industries = useMemo(() => [...new Set((list || []).map((x) => x.industry).filter(Boolean))].sort(), [list]);
+  const shown = useMemo(() => {
+    let l = list || [];
+    if (industry) l = l.filter((x) => x.industry === industry);
+    if (topic) l = l.filter((x) => follows(x, topic) > 0).sort((a, b) => follows(b, topic) - follows(a, topic));
+    return l;
+  }, [list, topic, industry]);
   if (list === false) return <p className="text-sm text-slate-400">Subscribers couldn't be loaded.</p>;
   if (!list) return <p className="text-sm text-slate-500">Loading subscribers...</p>;
   return (
     <div className="space-y-3" data-testid="library-subscribers">
       <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-slate-400">People who subscribed, readers who gave their email to open older issues (with what they read), and readers who asked for a conversation.</p>
+        <p className="text-sm text-slate-400">Everyone the library knows: subscribers, readers who came from the issue email or gave their email to open older issues (with what they read and asked), and readers who asked for a conversation.</p>
         <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}><Download className="w-4 h-4 mr-2" />Export CSV</Button>
       </div>
+      {topicList.length > 0 && (
+        <div className="rounded-xl border border-white/10 p-3 flex flex-wrap items-center gap-2" data-testid="who-follows">
+          <span className="text-sm text-slate-300 mr-1">Who to call about a new circular on</span>
+          <select value={topic} onChange={(e) => setTopic(e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Topic">
+            <option value="">any topic</option>
+            {topicList.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+          {industries.length > 0 && (
+            <select value={industry} onChange={(e) => setIndustry(e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Sector">
+              <option value="">in any sector</option>
+              {industries.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+          )}
+          {(topic || industry) && <span className="text-xs text-slate-400 ml-auto">{shown.length} {shown.length === 1 ? "person" : "people"}, most engaged first</span>}
+        </div>
+      )}
       {list.length === 0 ? <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">No subscribers yet. They'll appear here as soon as someone subscribes.</p> : (
         <div className="divide-y divide-white/5 rounded-xl border border-white/10">
-          {list.map((x) => (
+          {shown.map((x) => (
             <div key={x.id} className="p-3 flex flex-wrap items-start gap-3">
               <div className="flex-1 min-w-[200px]">
                 <div className="font-medium">{x.name}<span className="text-slate-400 font-normal">{x.organisation && `, ${x.organisation}`}</span></div>
@@ -191,7 +229,16 @@ export function Subscribers({ id, title }) {
                     </div>
                   </details>
                 )}
-                {x.interests?.length > 0 && <div className="text-xs text-slate-400 mt-1">Interested in {x.interests.join(", ")}</div>}
+                {x.industry && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">{x.industry}</div>}
+                {x.source === "email" && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">From the issue email</div>}
+                {x.interests?.length > 0 && <div className="text-xs text-slate-400 mt-1">Chose {x.interests.join(", ")}</div>}
+                {x.follows?.length > 0 && <div className="text-xs text-slate-400 mt-1" data-testid={`follows-${x.id}`}>Keeps reading about {x.follows.join(", ")}</div>}
+                {x.asked?.length > 0 && (
+                  <details className="mt-1 text-sm">
+                    <summary className="cursor-pointer text-xs text-slate-400 hover:text-slate-200">Asked {x.asked.length} question{x.asked.length === 1 ? "" : "s"}</summary>
+                    <ul className="mt-1 space-y-1 rounded-lg bg-white/[0.03] p-3 text-slate-300">{x.asked.map((q, i) => <li key={i}>{q.q}<span className="text-xs text-slate-500 ml-2">{fmtDate(q.at)}</span></li>)}</ul>
+                  </details>
+                )}
                 {x.message && <div className="text-sm text-slate-300 mt-1 italic">“{x.message}”</div>}
                 <div className="text-xs text-slate-500 mt-1">{fmtDate(x.created_at)}</div>
               </div>

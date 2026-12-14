@@ -7,6 +7,7 @@ import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { api, copyText, errMsg, fileUrl } from "../lib/api";
 import { LibraryStats, Questions, Subscribers } from "../components/LibraryInsights";
+import EmailLink from "../components/EmailLink";
 import { AudioDialog, DatesDialog, datesLabel } from "../components/IssueTools";
 
 const Field = ({ label, children }) => (
@@ -232,8 +233,8 @@ export default function LibraryEditor() {
           </section>
 
           <section className="space-y-3">
-            <h2 className="font-display font-semibold">Subscribers and conversation requests</h2>
-            <Subscribers id={id} title={lib.title} />
+            <h2 className="font-display font-semibold">Readers, subscribers and conversation requests</h2>
+            <Subscribers id={id} title={lib.title} lib={lib} />
           </section>
         </div>
 
@@ -244,6 +245,7 @@ export default function LibraryEditor() {
             <Input readOnly value={url} className="font-mono text-xs" onFocus={(e) => e.target.select()} />
             <Button variant="secondary" className="w-full" onClick={async () => { await copyText(url); toast.success("Link copied"); }}>Copy link</Button>
           </div>
+          <EmailLink lib={lib} base={url} onSaved={(d) => setLib((l) => ({ ...l, email_tag: d.email_tag }))} />
           <div className="rounded-xl border border-white/10 p-5 space-y-3">
             <h2 className="font-semibold flex items-center gap-2"><Code2 className="w-4 h-4" />Embed on your website</h2>
             <p className="text-sm text-slate-400">Give this code to your web team. Pasted into any page, it shows the full library with search.</p>
