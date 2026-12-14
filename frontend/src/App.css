@@ -368,3 +368,7 @@
 .lib-wake .lib-bar { animation: lib-wake 1.4s ease-in-out infinite alternate; }
 @keyframes lib-wake { from { transform: scaleY(0.45); opacity: 0.5; } to { transform: scaleY(1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .fc-hl span, .lib-wake .lib-bar { animation: none; } }
+/* a reader's own highlights, painted on the page */
+.fc-mine { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.fc-mine span { position: absolute; background: rgba(255, 221, 87, 0.45); mix-blend-mode: multiply; border-radius: 2px; }
+.lib mark.fc-mark { background: rgba(255, 221, 87, 0.28); color: inherit; border-bottom: 2px solid rgba(255, 221, 87, 0.8); padding: 0 1px; border-radius: 2px; }
