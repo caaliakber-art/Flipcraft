@@ -151,3 +151,88 @@ def test_desk_email_needs_mail_and_reveals_nothing(app, monkeypatch):
     assert c.post("/api/public/libraries/comm/desk/email", json={"email": "nobody@example.com"}).json() == {"ok": True}
     assert c.post("/api/public/libraries/comm/desk/email", json={"email": "Asha@example.com"}).json() == {"ok": True}
     assert [t for t, _ in sent] == ["asha@example.com"] and "?k=" in sent[0][1]
+
+
+def _staff(server, loop, uid, name, role="member", level=None, moderator=False):
+    loop.run_until_complete(server.db.users.insert_one({"id": uid, "name": name, "email": f"{uid}@sdu.test"}))
+    m = {"workspace_id": "1", "user_id": uid, "role": role}
+    if level:
+        m["level"] = level
+    if moderator:
+        m["moderator"] = True
+    loop.run_until_complete(server.db.members.insert_one(m))
+    return {"Authorization": "Bearer " + server.make_token(uid, "1")}
+
+
+def test_comments_visibility_threads_and_moderation(app):
+    c, server, loop = app
+    U = "/api/public/libraries/comm/comments"
+    asha = {"X-Reader": c.post("/api/public/libraries/comm/reader", json={"name": "Asha", "email": "asha@example.com"}).json()["token"]}
+    ravi = {"X-Reader": c.post("/api/public/libraries/comm/reader", json={"name": "Ravi", "email": "ravi@example.com"}).json()["token"]}
+    staff = _staff(server, loop, "u1", "Sam Staff")
+    mgr = _staff(server, loop, "u2", "Mina Manager", level="manager")
+    owner = _staff(server, loop, "u3", "Om Owner", role="owner")
+    outsider = {"Authorization": "Bearer " + server.make_token("u9", "other-ws")}
+    base = {"flipbook_id": "F1", "page": 2}
+    assert c.post(U, json={**base, "body": "hi"}).status_code == 401
+    # someone who only typed Asha's address can't post as her
+    typed = {"X-Reader": c.post("/api/public/libraries/comm/link", json={"e": "asha@example.com"}).json()["token"]}
+    assert c.post(U, headers=typed, json={**base, "body": "fake"}).status_code == 403
+    assert c.post(U, headers=asha, json={**base, "body": "x", "audience": "managers"}).status_code == 400
+
+    firm = c.post(U, headers=asha, json={**base, "quote": "rate  change", "body": "Does this apply to NBFCs?", "audience": "firm"}).json()
+    pub = c.post(U, headers=asha, json={**base, "body": "Very useful summary.", "audience": "public"}).json()
+    internal = c.post(U, headers=staff, json={**base, "body": "Clients in lending should see this.", "audience": "firm"}).json()
+    senior = c.post(U, headers=mgr, json={**base, "body": "Partner call needed on valuation.", "audience": "managers"}).json()
+    assert firm["quote"] == "rate change" and pub["status"] == "pending" and internal["author_title"] == "SDU team"
+    reply = c.post(U, headers=staff, json={**base, "body": "Yes, it does. We'll call you.", "parent": firm["id"], "audience": "public"}).json()
+    assert reply["audience"] == "firm"  # replies stay with the thread's audience
+
+    ids = lambda h: {x["id"] for x in c.get(U, headers=h, params={"flipbook_id": "F1"}).json()["comments"]}
+    assert ids(asha) == {firm["id"], pub["id"], reply["id"]}  # her own, and the firm's reply to her
+    assert ids(ravi) == set() and ids({}) == set()
+    assert ids(staff) == {firm["id"], internal["id"], reply["id"]}  # not the managers' note, not pending
+    assert ids(mgr) == {firm["id"], internal["id"], senior["id"], reply["id"]}
+    assert ids(owner) == {firm["id"], internal["id"], senior["id"], reply["id"], pub["id"]}  # moderator sees the pending one
+    assert ids(outsider) == set()
+
+    # moderation from the dashboard
+    dash = c.get("/api/libraries/L1/comments", headers=owner).json()
+    assert [x["id"] for x in dash["pending"]] == [pub["id"]] and dash["shared"][0]["answered"] is True
+    assert c.get("/api/libraries/L1/comments", headers=staff).json()["pending"] == []
+    assert c.post(f"/api/libraries/L1/comments/{pub['id']}/moderate", headers=staff, json={"action": "approve"}).status_code == 403
+    assert c.post(f"/api/libraries/L1/comments/{pub['id']}/moderate", headers=owner, json={"action": "approve"}).status_code == 200
+    assert pub["id"] in ids(ravi) and pub["id"] in ids({})
+    # a moderator's public comment goes live at once; endorsements are staff only
+    live = c.post(U, headers=owner, json={**base, "body": "From the partners: see page 3.", "audience": "public"}).json()
+    assert live["status"] == "live"
+    assert c.post(f"{U}/{live['id']}/endorse", headers=ravi).status_code == 403
+    e = c.post(f"{U}/{internal['id']}/endorse", headers=mgr).json()
+    assert e["endorsed_by"] == ["Mina Manager"] and e["endorsed"] is True
+    # only the author or a moderator can delete; deleting a thread removes its replies
+    assert c.delete(f"{U}/{firm['id']}", headers=ravi).status_code == 404
+    assert c.delete(f"{U}/{firm['id']}", headers=asha).status_code == 200
+    assert reply["id"] not in ids(staff)
+
+
+def test_team_roles_owner_only(app):
+    c, server, loop = app
+    staff = _staff(server, loop, "u1", "Sam Staff")
+    owner = _staff(server, loop, "u3", "Om Owner", role="owner")
+    assert c.put("/api/team/u3", headers=owner, json={"level": "staff"}).status_code == 404
+    assert c.put("/api/team/u1", headers=staff, json={"moderator": True}).status_code == 403
+    assert c.put("/api/team/u1", headers=owner, json={"level": "manager", "moderator": True}).status_code == 200
+    rows = {r["user_id"]: r for r in c.get("/api/team", headers=owner).json()["members"]}
+    assert rows["u1"]["level"] == "manager" and rows["u1"]["moderator"] and rows["u3"]["level"] == "partner"
+
+
+def test_highlights_on_desk(app):
+    c, server, loop = app
+    H = {"X-Reader": c.post("/api/public/libraries/comm/reader", json={"name": "Asha", "email": "asha@example.com"}).json()["token"]}
+    D = "/api/public/libraries/comm/desk"
+    assert c.post(D, headers=H, json={"kind": "highlight", "flipbook_id": "F1", "page": 2}).status_code == 400
+    a = c.post(D, headers=H, json={"kind": "highlight", "flipbook_id": "F1", "page": 2, "quote": "GST  rate change"}).json()
+    b = c.post(D, headers=H, json={"kind": "highlight", "flipbook_id": "F1", "page": 2, "quote": "GST rate change"}).json()
+    n1 = c.post(D, headers=H, json={"kind": "note", "flipbook_id": "F1", "page": 2, "quote": "rate", "note": "on the passage"}).json()
+    n2 = c.post(D, headers=H, json={"kind": "note", "flipbook_id": "F1", "page": 2, "note": "on the page"}).json()
+    assert a["id"] == b["id"] and n1["id"] != n2["id"] and len(c.get(D, headers=H).json()) == 3

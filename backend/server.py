@@ -639,7 +639,8 @@ async def team_list(authorization: Optional[str] = Header(None)):
     async for x in db.members.find({"workspace_id": m["workspace_id"]}, {"_id": 0}):
         u = await db.users.find_one({"id": x["user_id"]}, {"_id": 0, "id": 1, "name": 1, "email": 1})
         if u:
-            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at")})
+            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"),
+                         "level": "partner" if x.get("role") == "owner" else x.get("level", "staff"), "moderator": x.get("role") == "owner" or bool(x.get("moderator"))})
     return {"members": rows, "can_manage": m.get("role") == "owner"}
 
 
@@ -657,6 +658,26 @@ async def team_add(body: MemberIn, authorization: Optional[str] = Header(None)):
                                "terms_version": TERMS_VERSION, "created_at": now_iso(), "added_by": user["id"], "must_change": True})
     await db.members.insert_one({"workspace_id": m["workspace_id"], "user_id": uid, "role": "member", "created_at": now_iso()})
     return {"user_id": uid, "email": email, "password": pw}
+
+
+class MemberRoleIn(BaseModel):
+    level: Optional[Literal["staff", "manager", "partner"]] = None
+    moderator: Optional[bool] = None
+
+
+@api.put("/team/{uid}")
+async def team_role(uid: str, body: MemberRoleIn, authorization: Optional[str] = Header(None)):
+    """Who sees which internal comments (staff, manager, partner) and who approves public ones."""
+    user, m = await caller(authorization)
+    if m.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Only the workspace owner can change roles")
+    mem = await db.members.find_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"_id": 0})
+    if not mem or mem.get("role") == "owner":
+        raise HTTPException(status_code=404, detail="Member not found")
+    upd = {k: v for k, v in (("level", body.level), ("moderator", body.moderator)) if v is not None}
+    if upd:
+        await db.members.update_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"$set": upd})
+    return {"ok": True}
 
 
 @api.post("/team/{uid}/reset")
@@ -1831,6 +1852,7 @@ async def delete_subscriber(lid: str, sid: str, ohash: str = Depends(require_own
     await owned_library(lid, ohash)
     await db.subscribers.delete_one({"library_id": lid, "id": sid})
     await db.desk.delete_many({"library_id": lid, "sid": sid})
+    await db.comments.delete_many({"library_id": lid, "sid": sid})
     return {"ok": True}
 
 
@@ -2104,11 +2126,12 @@ async def desk_owner(slug: str, token: Optional[str]) -> tuple:
 
 
 def desk_view(d: dict) -> dict:
-    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "q", "a", "sources", "created_at", "updated_at") if d.get(k) is not None}
+    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "quote", "q", "a", "sources", "created_at", "updated_at") if d.get(k) is not None}
 
 
 class DeskIn(BaseModel):
-    kind: Literal["page", "note", "answer"]
+    kind: Literal["page", "note", "answer", "highlight"]
+    quote: str = Field("", max_length=600)
     flipbook_id: str = Field("", max_length=40)
     page: Optional[int] = Field(None, ge=0, le=5000)
     title: str = Field("", max_length=300)
@@ -2132,11 +2155,15 @@ async def desk_list(slug: str, x_reader: Optional[str] = Header(None)):
 @api.post("/public/libraries/{slug}/desk")
 async def desk_add(slug: str, body: DeskIn, x_reader: Optional[str] = Header(None)):
     lib, sub = await desk_owner(slug, x_reader)
-    if body.kind in ("page", "note") and body.flipbook_id not in {i["flipbook_id"] for i in lib.get("items", [])}:
+    quote = " ".join(body.quote.split())
+    if body.kind in ("page", "note", "highlight") and body.flipbook_id not in {i["flipbook_id"] for i in lib.get("items", [])}:
         raise HTTPException(status_code=404, detail="Not found")
-    if body.kind in ("page", "note"):
-        # one saved page and one note per page: saving again updates them
-        prev = await db.desk.find_one({"sid": sub["id"], "library_id": lib["id"], "kind": body.kind, "flipbook_id": body.flipbook_id, "page": body.page}, {"_id": 0})
+    if body.kind == "highlight" and not quote:
+        raise HTTPException(status_code=400, detail="Select some text to highlight")
+    if body.kind in ("page", "note", "highlight"):
+        # one saved page and one page note per page, one highlight per passage: saving again updates them
+        prev = await db.desk.find_one({"sid": sub["id"], "library_id": lib["id"], "kind": body.kind, "flipbook_id": body.flipbook_id, "page": body.page,
+                                       "quote": quote or {"$in": [None, ""]}}, {"_id": 0})
         if prev:
             upd = {"updated_at": now_iso(), "title": body.title.strip() or prev.get("title", "")}
             if body.kind == "note":
@@ -2146,8 +2173,10 @@ async def desk_add(slug: str, body: DeskIn, x_reader: Optional[str] = Header(Non
     if await db.desk.count_documents({"sid": sub["id"], "library_id": lib["id"]}) >= DESK_MAX:
         raise HTTPException(status_code=400, detail="Your desk is full. Remove a few items to make room.")
     doc = {"id": uuid.uuid4().hex[:12], "sid": sub["id"], "library_id": lib["id"], "kind": body.kind, "created_at": now_iso(), "updated_at": now_iso()}
-    if body.kind in ("page", "note"):
+    if body.kind in ("page", "note", "highlight"):
         doc.update({"flipbook_id": body.flipbook_id, "page": body.page, "title": body.title.strip()})
+        if quote:
+            doc["quote"] = quote
     if body.kind == "note":
         doc["note"] = body.note.strip()
     if body.kind == "answer":
@@ -2239,6 +2268,199 @@ async def desk_email(slug: str, body: DeskEmailIn, request: Request):
                 f"<p>The link works once, for 30 minutes. If you didn't ask for it, you can ignore this email.</p><p>{html_escape(firm)}</p>")
         text = f"Open your desk on the {lib['title']}: {url}\nThe link works once, for 30 minutes. If you didn't ask for it, ignore this email.\n{firm}"
         await send_email(email, f"Your desk on the {lib['title']}", html, text, sub.get("name", ""))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- comments
+# Shared remarks on a page or a passage. A reader picks who sees theirs: the SDU team, or
+# everyone once a moderator approves it (a note for themselves alone lives on their desk).
+# SDU staff, signed in to the dashboard on the same browser, comment for the whole team,
+# for managers and partners only, or for every reader (approved by a moderator, or at once
+# when they are one), reply in threads and endorse each other's comments.
+LEVELS = {"staff": 1, "manager": 2, "partner": 3}
+LEVEL_NAMES = {"staff": "SDU team", "manager": "Manager", "partner": "Partner"}
+AUDIENCES = {"reader": {"firm", "public"}, "staff": {"firm", "managers", "public"}}
+
+
+async def viewer_of(lib: dict, x_reader: Optional[str], authorization: Optional[str]) -> dict:
+    claims = read_token(authorization)
+    if claims and ws_owner(claims.get("ws", "")) == lib["owner_hash"]:
+        m = await db.members.find_one({"workspace_id": claims["ws"], "user_id": claims["uid"]}, {"_id": 0})
+        u = await db.users.find_one({"id": claims["uid"]}, {"_id": 0, "name": 1})
+        if m and u:
+            owner = m.get("role") == "owner"
+            level = "partner" if owner else (m.get("level") if m.get("level") in LEVELS else "staff")
+            return {"kind": "staff", "uid": claims["uid"], "name": u["name"], "level": level, "moderator": owner or bool(m.get("moderator"))}
+    rd = read_reader(x_reader)
+    if rd and rd.get("lib") == lib["id"]:
+        sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0, "name": 1})
+        if sub:
+            return {"kind": "reader", "sid": rd["sid"], "name": sub.get("name", ""), "own": rd.get("own", True) is not False}
+    return {"kind": "guest"}
+
+
+def is_author(c: dict, v: dict) -> bool:
+    return (v["kind"] == "reader" and v.get("own") and c.get("sid") == v.get("sid")) or (v["kind"] == "staff" and c.get("uid") == v.get("uid"))
+
+
+def can_see(c: dict, v: dict, root: Optional[dict] = None) -> bool:
+    if is_author(c, v):
+        return True
+    if c.get("status") == "rejected":
+        return False
+    if c.get("status") == "pending":
+        return v["kind"] == "staff" and v.get("moderator")
+    if c["audience"] == "public":
+        return True
+    if v["kind"] == "staff":
+        return c["audience"] == "firm" or (c["audience"] == "managers" and LEVELS[v["level"]] >= 2)
+    # a reader who shared something with the firm sees the firm's replies in that thread
+    return bool(root and c["audience"] == "firm" and is_author(root, v))
+
+
+def comment_view(c: dict, v: dict) -> dict:
+    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at")}
+    out["endorsed_by"] = [e["name"] for e in c.get("endorsed_by", [])]
+    out["endorsed"] = v["kind"] == "staff" and any(e["uid"] == v["uid"] for e in c.get("endorsed_by", []))
+    out["mine"] = is_author(c, v)
+    out["can_delete"] = out["mine"] or (v["kind"] == "staff" and v.get("moderator"))
+    return out
+
+
+def viewer_view(v: dict) -> dict:
+    return {"kind": v["kind"], "name": v.get("name", ""), "level": v.get("level"), "moderator": bool(v.get("moderator")),
+            "can_post": v["kind"] == "staff" or (v["kind"] == "reader" and v.get("own")),
+            "audiences": sorted(AUDIENCES.get(v["kind"], set()))}
+
+
+async def comments_lib(slug: str) -> dict:
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "items": 1, "owner_hash": 1, "title": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    return lib
+
+
+@api.get("/public/libraries/{slug}/comments")
+async def comments_list(slug: str, flipbook_id: str, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib = await comments_lib(slug)
+    v = await viewer_of(lib, x_reader, authorization)
+    rows = await db.comments.find({"library_id": lib["id"], "flipbook_id": flipbook_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    roots = {c["id"]: c for c in rows if not c.get("parent")}
+    out = [comment_view(c, v) for c in rows if can_see(c, v, roots.get(c.get("parent")) if c.get("parent") else None)
+           and (not c.get("parent") or (c["parent"] in roots and can_see(roots[c["parent"]], v)))]
+    return {"viewer": viewer_view(v), "comments": out}
+
+
+class CommentIn(BaseModel):
+    flipbook_id: str = Field(max_length=40)
+    page: int = Field(ge=0, le=5000)
+    quote: str = Field("", max_length=600)
+    body: str = Field(min_length=1, max_length=2000)
+    audience: Literal["firm", "managers", "public"] = "firm"
+    parent: str = Field("", max_length=20)
+
+
+@api.post("/public/libraries/{slug}/comments")
+async def comment_add(slug: str, body: CommentIn, request: Request, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib = await comments_lib(slug)
+    v = await viewer_of(lib, x_reader, authorization)
+    if v["kind"] == "guest":
+        raise HTTPException(status_code=401, detail="reader")
+    if v["kind"] == "reader" and not v["own"]:
+        raise HTTPException(status_code=403, detail="desk_confirm")
+    if body.flipbook_id not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=404, detail="Not found")
+    if v["kind"] == "reader" and await over_limit(f"comment:{v['sid']}", 30, 3600):
+        raise HTTPException(status_code=429, detail="Please wait a little before commenting again.")
+    audience, page, quote = body.audience, body.page, " ".join(body.quote.split())
+    if body.parent:
+        root = await db.comments.find_one({"id": body.parent, "library_id": lib["id"]}, {"_id": 0})
+        if not root or root.get("parent") or not can_see(root, v) or root.get("status") != "live":
+            raise HTTPException(status_code=404, detail="That conversation isn't available.")
+        audience, page, quote = root["audience"], root["page"], ""  # a reply is seen by the same people as the thread
+    elif audience not in AUDIENCES[v["kind"]]:
+        raise HTTPException(status_code=400, detail="Please choose who can see this comment.")
+    status = "pending" if audience == "public" and not (v["kind"] == "staff" and v.get("moderator")) else "live"
+    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": body.flipbook_id, "page": page, "quote": quote,
+           "body": body.body.strip(), "audience": audience, "status": status, "parent": body.parent or None,
+           "author_kind": v["kind"], "author_name": v.get("name") or "A reader", "created_at": now_iso(), "endorsed_by": []}
+    if v["kind"] == "staff":
+        doc.update({"uid": v["uid"], "author_title": LEVEL_NAMES[v["level"]]})
+    else:
+        doc["sid"] = v["sid"]
+    await db.comments.insert_one(doc)
+    return comment_view(doc, v)
+
+
+async def comment_for(slug: str, cid: str, x_reader, authorization) -> tuple:
+    lib = await comments_lib(slug)
+    v = await viewer_of(lib, x_reader, authorization)
+    c = await db.comments.find_one({"id": cid, "library_id": lib["id"]}, {"_id": 0})
+    root = await db.comments.find_one({"id": c["parent"]}, {"_id": 0}) if c and c.get("parent") else None
+    if not c or not can_see(c, v, root):
+        raise HTTPException(status_code=404, detail="Not found")
+    return lib, v, c
+
+
+@api.post("/public/libraries/{slug}/comments/{cid}/endorse")
+async def comment_endorse(slug: str, cid: str, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib, v, c = await comment_for(slug, cid, x_reader, authorization)
+    if v["kind"] != "staff" or c.get("status") != "live":
+        raise HTTPException(status_code=403, detail="Only the SDU team can endorse comments.")
+    if any(e["uid"] == v["uid"] for e in c.get("endorsed_by", [])):
+        await db.comments.update_one({"id": cid}, {"$pull": {"endorsed_by": {"uid": v["uid"]}}})
+    else:
+        await db.comments.update_one({"id": cid}, {"$push": {"endorsed_by": {"uid": v["uid"], "name": v["name"]}}})
+    return comment_view(await db.comments.find_one({"id": cid}, {"_id": 0}), v)
+
+
+@api.delete("/public/libraries/{slug}/comments/{cid}")
+async def comment_delete(slug: str, cid: str, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib, v, c = await comment_for(slug, cid, x_reader, authorization)
+    if not (is_author(c, v) or (v["kind"] == "staff" and v.get("moderator"))):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    await db.comments.delete_many({"library_id": lib["id"], "$or": [{"id": cid}, {"parent": cid}]})
+    return {"ok": True}
+
+
+async def staff_viewer(lid: str, authorization: Optional[str]) -> tuple:
+    lib = await db.libraries.find_one({"id": lid, "is_deleted": False}, {"_id": 0})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    v = await viewer_of(lib, None, authorization)
+    if v["kind"] != "staff":
+        raise HTTPException(status_code=404, detail="Library not found")
+    return lib, v
+
+
+@api.get("/libraries/{lid}/comments")
+async def comments_dashboard(lid: str, authorization: Optional[str] = Header(None)):
+    """For the SDU team: public comments waiting for approval (moderators), and what readers
+    shared with the firm, newest first."""
+    lib, v = await staff_viewer(lid, authorization)
+    labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
+    rows = await db.comments.find({"library_id": lid, "$or": [{"status": "pending"}, {"author_kind": "reader", "audience": "firm", "parent": None}]}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    pending = [{**comment_view(c, v), "label": labels.get(c["flipbook_id"], "")} for c in rows if c["status"] == "pending"] if v["moderator"] else []
+    shared = [{**comment_view(c, v), "label": labels.get(c["flipbook_id"], "")} for c in rows if c["status"] == "live"]
+    replied = {c["parent"] async for c in db.comments.find({"library_id": lid, "author_kind": "staff", "parent": {"$in": [x["id"] for x in shared]}}, {"_id": 0, "parent": 1})}
+    for x in shared:
+        x["answered"] = x["id"] in replied
+    return {"viewer": viewer_view(v), "pending": pending, "shared": shared}
+
+
+class ModerateIn(BaseModel):
+    action: Literal["approve", "reject"]
+
+
+@api.post("/libraries/{lid}/comments/{cid}/moderate")
+async def comment_moderate(lid: str, cid: str, body: ModerateIn, authorization: Optional[str] = Header(None)):
+    lib, v = await staff_viewer(lid, authorization)
+    if not v["moderator"]:
+        raise HTTPException(status_code=403, detail="Only moderators can approve comments.")
+    res = await db.comments.update_one({"id": cid, "library_id": lid, "status": "pending"},
+                                       {"$set": {"status": "live" if body.action == "approve" else "rejected", "moderated_by": v["name"], "moderated_at": now_iso()}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="This comment was already handled.")
     return {"ok": True}
 
 
@@ -2765,6 +2987,8 @@ async def startup():
     await db.readlog.create_index("library_id")
     await db.desk.create_index([("sid", 1), ("library_id", 1), ("updated_at", -1)])
     await db.desk.create_index("id", unique=True)
+    await db.comments.create_index([("library_id", 1), ("flipbook_id", 1), ("created_at", 1)])
+    await db.comments.create_index("id", unique=True)
     await db.handoffs.create_index("jti", unique=True)
     await db.handoffs.create_index("at", expireAfterSeconds=7200)
     await db.hits.create_index("at", expireAfterSeconds=90000)

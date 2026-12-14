@@ -253,3 +253,83 @@ export function Subscribers({ id, title }) {
     </div>
   );
 }
+
+/* Reader comments that need the firm: public ones waiting for a moderator, and private
+   questions readers sent to SDU from a page. Replies go back to the reader's page. */
+function ReplyBox({ slug, c, onDone }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!text.trim()) return;
+    setBusy(true);
+    try { await api.post(`/public/libraries/${slug}/comments`, { flipbook_id: c.flipbook_id, page: c.page, body: text.trim(), parent: c.id }); toast.success("Reply sent. The reader sees it on that page."); onDone(); }
+    catch (err) { toast.error(errMsg(err)); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-2 flex gap-2">
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder="Reply to the reader" className="flex-1 rounded-md bg-black/30 border border-white/10 px-2.5 py-1.5 text-sm resize-none" data-testid={`reply-${c.id}`} />
+      <Button size="sm" onClick={send} disabled={busy || !text.trim()}>Send</Button>
+    </div>
+  );
+}
+
+export function Comments({ id, lib }) {
+  const [d, setD] = useState(null);
+  const [tab, setTab] = useState(null);
+  const [replying, setReplying] = useState(null);
+  const load = () => api.get(`/libraries/${id}/comments`).then((r) => setD(r.data)).catch(() => setD(false));
+  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (d === false) return <p className="text-sm text-slate-400">Comments couldn't be loaded.</p>;
+  if (!d) return <p className="text-sm text-slate-500">Loading comments...</p>;
+  const moderate = async (c, action) => {
+    try { await api.post(`/libraries/${id}/comments/${c.id}/moderate`, { action }); toast.success(action === "approve" ? "Published for all readers" : "Declined. It stays hidden."); load(); }
+    catch (err) { toast.error(errMsg(err)); }
+  };
+  const open = d.shared.filter((c) => !c.answered).length;
+  const tabs = [["shared", `Questions to SDU ${d.shared.length}${open ? ` (${open} waiting)` : ""}`]];
+  if (d.viewer.moderator) tabs.unshift(["pending", `Waiting for approval ${d.pending.length}`]);
+  const cur = d.viewer.moderator && (tab === "pending" || (!tab && d.pending.length)) ? "pending" : "shared";
+  const rows = cur === "pending" ? d.pending : d.shared;
+  return (
+    <div className="space-y-3" data-testid="library-comments">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {tabs.map(([k, l]) => (
+          <button key={k} onClick={() => setTab(k)} className={`h-8 px-3 rounded-full ${cur === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"}`}>{l}</button>
+        ))}
+        <span className="text-xs text-slate-500 ml-auto">You are signed in as {d.viewer.level}{d.viewer.moderator ? ", moderator" : ""}. Team roles are set under Team.</span>
+      </div>
+      {!rows.length ? (
+        <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">
+          {cur === "pending" ? "Nothing waiting. Comments readers want to share with everyone appear here for approval first." : "No questions yet. When a reader comments on a page and picks \"Ask SDU privately\", it appears here."}
+        </p>
+      ) : (
+        <div className="divide-y divide-white/5 rounded-xl border border-white/10">
+          {rows.slice(0, 100).map((c) => (
+            <div key={c.id} className="p-3" data-testid={`dash-comment-${c.id}`}>
+              <div className="flex items-start gap-3">
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs text-slate-500">{c.author_name}{c.author_title ? `, ${c.author_title}` : ""} · {c.label}, page {c.page + 1} · {fmtDate(c.created_at)}</div>
+                  {c.quote && <div className="mt-1 text-xs text-slate-400 border-l-2 border-amber-300/50 pl-2 italic">"{c.quote}"</div>}
+                  <div className="mt-1 text-sm whitespace-pre-line">{c.body}</div>
+                </div>
+                {cur === "shared" && (c.answered
+                  ? <span className="shrink-0 text-[11px] rounded-full bg-emerald-400/15 text-emerald-300 px-2 py-0.5">Answered</span>
+                  : <span className="shrink-0 text-[11px] rounded-full bg-amber-400/15 text-amber-300 px-2 py-0.5">Waiting</span>)}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {cur === "pending" ? <>
+                  <Button size="sm" onClick={() => moderate(c, "approve")} data-testid={`approve-${c.id}`}>Publish</Button>
+                  <Button size="sm" variant="ghost" onClick={() => moderate(c, "reject")}>Decline</Button>
+                </> : <>
+                  <Button size="sm" variant="secondary" onClick={() => setReplying(replying === c.id ? null : c.id)}>Reply</Button>
+                  <a className="h-9 px-3 inline-flex items-center rounded-md text-sm text-slate-300 hover:bg-white/5" href={`/library/${lib.slug}?issue=${c.flipbook_id}&page=${c.page + 1}`} target="_blank" rel="noreferrer">Open the page</a>
+                </>}
+              </div>
+              {replying === c.id && <ReplyBox slug={lib.slug} c={c} onDone={() => { setReplying(null); load(); }} />}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

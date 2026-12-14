@@ -6,6 +6,8 @@ import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { api, copyText, errMsg } from "../lib/api";
 
+const LEVELS = [["staff", "Staff"], ["manager", "Manager"], ["partner", "Partner"]];
+
 /* The owner adds colleagues and resets their passwords here; nobody can sign up alone. */
 function PasswordShown({ who, pw, onClose }) {
   return (
@@ -73,6 +75,10 @@ export function Team({ account }) {
     if (!window.confirm(`Give ${m.name} a new temporary password? Their current password stops working.`)) return;
     try { const { data } = await api.post(`/team/${m.user_id}/reset`); setShown({ who: m.name, pw: data.password }); } catch (err) { toast.error(errMsg(err)); }
   };
+  const setRole = async (m, patch) => {
+    setT((x) => ({ ...x, members: x.members.map((y) => (y.user_id === m.user_id ? { ...y, ...patch } : y)) }));
+    try { await api.put(`/team/${m.user_id}`, patch); toast.success("Saved"); } catch (err) { toast.error(errMsg(err)); load(); }
+  };
   const remove = async (m) => {
     if (!window.confirm(`Remove ${m.name}? They won't be able to sign in any more.`)) return;
     try { await api.delete(`/team/${m.user_id}`); load(); } catch (err) { toast.error(errMsg(err)); }
@@ -92,6 +98,14 @@ export function Team({ account }) {
                 <div className="text-sm font-medium">{m.name} {m.role === "owner" && <span className="text-[11px] rounded-full bg-blue-400/15 text-blue-300 px-2 py-0.5 ml-1">Owner</span>}</div>
                 <div className="text-xs text-slate-400">{m.email}</div>
               </div>
+              {m.role === "owner" ? <span className="text-xs text-slate-500">Partner, moderator</span> : t.can_manage ? <>
+                <select value={m.level} onChange={(e) => setRole(m, { level: e.target.value })} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs" aria-label={`${m.name}'s level`} data-testid={`level-${m.email}`}>
+                  {LEVELS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+                </select>
+                <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Moderators approve reader comments before everyone can see them">
+                  <input type="checkbox" checked={!!m.moderator} onChange={(e) => setRole(m, { moderator: e.target.checked })} data-testid={`mod-${m.email}`} />Moderator
+                </label>
+              </> : <span className="text-xs text-slate-500">{LEVELS.find(([k]) => k === m.level)?.[1]}{m.moderator ? ", moderator" : ""}</span>}
               {t.can_manage && m.role !== "owner" && <>
                 <Button variant="secondary" size="sm" onClick={() => reset(m)} data-testid={`reset-${m.email}`}>Reset password</Button>
                 <Button variant="ghost" size="icon" onClick={() => remove(m)} aria-label={`Remove ${m.name}`}><Trash2 className="w-4 h-4" /></Button>
@@ -107,7 +121,7 @@ export function Team({ account }) {
           )}
         </div>
       )}
-      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access.</p>}
+      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The level decides which team comments a person sees on pages: comments for "Managers and partners" are hidden from staff. Moderators approve reader comments before every reader sees them.</p>}
       {requests && requests.length > 0 && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" data-testid="access-requests">
           <p className="text-sm font-medium text-amber-200">Access requests</p>

@@ -1,13 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
 import { ToolbarButton, ViewerToolbar } from "../components/viewer/ViewerToolbar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../components/ui/sheet";
-import { API, copyText, errMsg, fileUrl, getReaderToken, publicApi, setReaderToken, track, visitorId } from "../lib/api";
+import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, setReaderToken, track, visitorId } from "../lib/api";
 import { playFlip } from "../lib/flipSound";
 
 const reduceMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -1029,9 +1029,10 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose }) {
     const m = new Map();
     desk.items.filter((d) => d.kind !== "answer" && meta(d.flipbook_id)).forEach((d) => {
       const key = `${d.flipbook_id}:${d.page}`;
-      const cur = m.get(key) || { key, flipbook_id: d.flipbook_id, page: d.page, title: "", updated_at: "" };
+      const cur = m.get(key) || { key, flipbook_id: d.flipbook_id, page: d.page, title: "", updated_at: "", marks: [] };
       cur.title = cur.title || d.title;
-      if (d.kind === "note") cur.note = d; else cur.saved = d;
+      if (d.quote) cur.marks.push(d);
+      else if (d.kind === "note") cur.note = d; else cur.saved = d;
       if ((d.updated_at || "") > cur.updated_at) cur.updated_at = d.updated_at;
       m.set(key, cur);
     });
@@ -1059,7 +1060,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose }) {
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto lib-scroll px-6 pb-4 space-y-2.5">
           {tab === "saved" && (pages.length === 0
-            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Pages you save and notes you write appear here. While reading, use <Bookmark className="inline w-3.5 h-3.5 -mt-0.5" /> to save a page and <StickyNote className="inline w-3.5 h-3.5 -mt-0.5" /> to add a note.</p>
+            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Pages you save, notes you write and passages you highlight appear here. While reading, use <Bookmark className="inline w-3.5 h-3.5 -mt-0.5" /> to save a page, <StickyNote className="inline w-3.5 h-3.5 -mt-0.5" /> to add a note, or select text in Read as text to highlight it.</p>
             : pages.map((x) => {
               const it = meta(x.flipbook_id);
               return (
@@ -1082,9 +1083,28 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose }) {
                   ) : x.note?.note ? (
                     <button onClick={() => setEditing({ id: x.note.id, text: x.note.note })} className="mt-2.5 w-full text-left rounded-xl bg-[rgba(157,184,212,0.08)] border-l-2 border-[rgba(157,184,212,0.6)] px-3 py-2 text-[13.5px] text-white/80 whitespace-pre-line hover:bg-[rgba(157,184,212,0.12)]" title="Edit note">{x.note.note}</button>
                   ) : null}
+                  {x.marks.map((d) => (
+                    <div key={d.id} className="mt-2.5 group/m" data-testid="desk-mark">
+                      <p className="text-[13.5px] leading-snug text-white/85"><mark className="fc-mark">{d.quote}</mark></p>
+                      {editing && editing.id === d.id ? (
+                        <div className="mt-1.5">
+                          <textarea autoFocus value={editing.text} onChange={(e) => setEditing({ ...editing, text: e.target.value })} rows={3} className="w-full rounded-xl bg-black/25 border border-white/15 px-3 py-2 text-[14px] focus:outline-none focus:border-[color:var(--mist)] resize-none" />
+                          <div className="flex justify-end gap-2 mt-1.5">
+                            <button onClick={() => setEditing(null)} className="h-8 px-3 rounded-full text-[13px] text-white/70 hover:bg-white/10">Cancel</button>
+                            <button onClick={async () => { await desk.edit(editing.id, editing.text); setEditing(null); }} className="h-8 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[13px] font-medium">Save</button>
+                          </div>
+                        </div>
+                      ) : d.note ? (
+                        <button onClick={() => setEditing({ id: d.id, text: d.note })} className="mt-1 w-full text-left pl-3 border-l-2 border-[rgba(157,184,212,0.6)] text-[13.5px] text-white/75 whitespace-pre-line hover:text-white" title="Edit note">{d.note}</button>
+                      ) : null}
+                      <div className="mt-1 flex gap-3 text-[11.5px] text-white/40 opacity-70 group-hover/m:opacity-100">
+                        <button onClick={() => desk.remove(d.id)} className="flex items-center gap-1 hover:text-white" aria-label="Remove highlight"><Trash2 className="w-3 h-3" />Remove</button>
+                      </div>
+                    </div>
+                  ))}
                   <div className="mt-2 flex items-center gap-3 text-[12px] text-white/45">
-                    <span className="flex-1">{x.saved ? "Saved" : "Note"} {fmtDate((x.updated_at || "").slice(0, 10))}</span>
-                    <button onClick={() => { [x.saved, x.note].filter(Boolean).forEach((d) => desk.remove(d.id)); }} className="flex items-center gap-1 hover:text-white" aria-label="Remove from desk"><Trash2 className="w-3.5 h-3.5" />Remove</button>
+                    <span className="flex-1">{x.saved ? "Saved" : x.note ? "Note" : "Highlighted"} {fmtDate((x.updated_at || "").slice(0, 10))}</span>
+                    <button onClick={() => { [x.saved, x.note, ...x.marks].filter(Boolean).forEach((d) => desk.remove(d.id)); }} className="flex items-center gap-1 hover:text-white" aria-label="Remove from desk"><Trash2 className="w-3.5 h-3.5" />Remove</button>
                   </div>
                 </div>
               );
@@ -1106,6 +1126,153 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose }) {
           <DeviceLink slug={slug} />
           <p className="text-[11.5px] text-white/40 text-center">Your desk is private. Only you can see what you save and write here.</p>
         </div>
+      </aside>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ comments
+   Conversation on a page: readers ask SDU privately or share with everyone (after review);
+   the SDU team talks among itself, for managers and partners, or to every reader. */
+const staffHeaders = () => { const t = getToken(); return t ? { Authorization: `Bearer ${t}` } : {}; };
+const AUD = {
+  firm: { reader: "Ask SDU privately", staff: "SDU team", badge: { reader: "Between you and SDU", staff: "SDU team" }, icon: LockIcon, hint: { reader: "Only you and the SDU team see this, and they can reply here.", staff: "Everyone at SDU can see this." } },
+  managers: { staff: "Managers and partners", badge: { staff: "Managers and partners" }, icon: ShieldCheck, hint: { staff: "Only managers and partners at SDU can see this." } },
+  public: { reader: "Share with all readers", staff: "All readers", badge: { reader: "All readers", staff: "All readers" }, icon: Globe2, hint: { reader: "Everyone reading the Communique sees it once SDU has looked it over.", staff: "Every reader sees this." } },
+  mine: { reader: "Just for me", icon: StickyNote, hint: { reader: "A private note on your desk. Nobody else sees it." } },
+};
+
+function useComments(slug, item) {
+  const [state, setState] = useState({ viewer: null, comments: [] });
+  const load = useCallback(() => {
+    if (!item) return;
+    publicApi.get(`/public/libraries/${slug}/comments`, { params: { flipbook_id: item.flipbook_id }, headers: staffHeaders() })
+      .then((r) => setState(r.data)).catch(() => {});
+  }, [slug, item?.flipbook_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
+  return { ...state, reload: load, setState };
+}
+
+function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, reply }) {
+  const [busy, setBusy] = useState(false);
+  const aud = AUD[c.audience];
+  const staff = c.author_kind === "staff";
+  const endorse = async () => {
+    try { await publicApi.post(`/public/libraries/${slug}/comments/${c.id}/endorse`, {}, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const del = async () => {
+    try { await publicApi.delete(`/public/libraries/${slug}/comments/${c.id}`, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const moderate = async (action) => {
+    setBusy(true);
+    try { await api.post(`/libraries/${lib.id}/comments/${c.id}/moderate`, { action }); toast.success(action === "approve" ? "Approved. Every reader can see it now." : "Declined."); onChange(); } catch (e) { toast.error(errMsg(e)); setBusy(false); }
+  };
+  return (
+    <div className={reply ? "pl-4 border-l border-white/10 mt-3" : "rounded-2xl bg-white/[0.05] border border-white/[0.08] p-3.5"} data-testid={reply ? "comment-reply" : "comment"}>
+      {c.quote && !reply && <p className="mb-2 text-[13px] text-white/65 leading-snug italic border-l-2 border-[#ffdd57]/70 pl-2.5 line-clamp-3">"{c.quote}"</p>}
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className={`w-6 h-6 rounded-full grid place-items-center text-[11px] font-medium shrink-0 ${staff ? "bg-[#9db8d4] text-[color:var(--ink)]" : "bg-white/15 text-white"}`}>{(c.author_name || "?").slice(0, 1).toUpperCase()}</span>
+        <span className="text-[13.5px] text-white">{c.mine ? "You" : c.author_name}</span>
+        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]">{c.author_title}</span>}
+        <span className="lib-cond text-[11.5px] text-white/40">{fmtDate((c.created_at || "").slice(0, 10))}</span>
+        {!reply && aud && <span className="ml-auto lib-cond text-[11px] text-white/50 flex items-center gap-1" title={aud.hint?.[viewer?.kind] || ""}><aud.icon className="w-3 h-3" />{c.status === "pending" ? "Waiting for SDU's review" : (aud.badge?.[viewer?.kind] || aud.badge?.staff)}</span>}
+      </div>
+      <p className="mt-1.5 text-[14.5px] text-white/85 leading-relaxed whitespace-pre-line">{c.body}</p>
+      {c.endorsed_by?.length > 0 && <p className="mt-1.5 text-[12px] text-[#cfe0f0]/80 flex items-center gap-1"><Repeat2 className="w-3.5 h-3.5" />Endorsed by {c.endorsed_by.join(", ")}</p>}
+      <div className="mt-2 flex items-center gap-3 text-[12.5px] text-white/50">
+        {!reply && c.status === "live" && viewer?.can_post && <button onClick={() => onReply(c)} className="flex items-center gap-1 hover:text-white" data-testid="comment-reply-btn"><Reply className="w-3.5 h-3.5" />Reply</button>}
+        {viewer?.kind === "staff" && c.status === "live" && <button onClick={endorse} className={`flex items-center gap-1 hover:text-white ${c.endorsed ? "text-[#9db8d4]" : ""}`} data-testid="comment-endorse"><Repeat2 className="w-3.5 h-3.5" />{c.endorsed ? "Endorsed" : "Endorse"}</button>}
+        {c.can_delete && <button onClick={del} className="flex items-center gap-1 hover:text-white ml-auto"><Trash2 className="w-3.5 h-3.5" />Delete</button>}
+      </div>
+      {c.status === "pending" && viewer?.moderator && !c.mine && (
+        <div className="mt-2.5 flex gap-2">
+          <button disabled={busy} onClick={() => moderate("approve")} className="h-8 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[13px] font-medium" data-testid="comment-approve">Approve for all readers</button>
+          <button disabled={busy} onClick={() => moderate("reject")} className="h-8 px-3.5 rounded-full border border-white/15 text-[13px] text-white/80 hover:bg-white/10">Decline</button>
+        </div>
+      )}
+      {replies.map((r) => <CommentCard key={r.id} c={r} viewer={viewer} lib={lib} slug={slug} onChange={onChange} reply />)}
+    </div>
+  );
+}
+
+function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, onClose }) {
+  const desk = useDesk();
+  const { viewer, comments: list, reload } = comments;
+  const [quote, setQuote] = useState(draft?.quote || "");
+  const [page, setPage] = useState(draft?.page ?? pages[0]);
+  const [body, setBody] = useState("");
+  const [replyTo, setReplyTo] = useState(null);
+  const options = viewer?.kind === "staff" ? ["firm", "managers", "public"] : ["firm", "public", "mine"];
+  const [aud, setAud] = useState(viewer?.kind === "staff" ? "firm" : "firm");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (draft) { setQuote(draft.quote || ""); setPage(draft.page); setReplyTo(null); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const here = list.filter((c) => pages.includes(c.page));
+  const roots = here.filter((c) => !c.parent);
+  const kids = (id) => list.filter((c) => c.parent === id);
+  const mineNotes = desk.items.filter((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id && pages.includes(d.page));
+  const send = async (e) => {
+    e.preventDefault();
+    if (!viewer?.can_post) return desk.need();
+    setBusy(true);
+    try {
+      if (!replyTo && aud === "mine") {
+        await desk.add({ kind: "note", flipbook_id: item.flipbook_id, page, quote, note: body, title: headlineAt(item, page)?.title || "" }, "Saved to your desk");
+      } else {
+        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item.flipbook_id, page, quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "" }, { headers: staffHeaders() });
+        if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.");
+        reload();
+      }
+      setBody(""); setQuote(""); setReplyTo(null);
+    } catch (err) {
+      if (err?.response?.status === 403 || err?.response?.status === 401) desk.need(); else toast.error(errMsg(err));
+    }
+    setBusy(false);
+  };
+  const pageLabel = pages.length > 1 ? `Pages ${pages[0] + 1} and ${pages[1] + 1}` : `Page ${pages[0] + 1}`;
+  return (
+    <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Comments" data-testid="comments-panel">
+      <button className="absolute inset-0 w-full h-full bg-[#081320]/60 cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
+      <aside className="lib-solid relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
+        <div className="p-6 pb-3 flex items-start justify-between gap-3">
+          <div>
+            <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><MessageSquare className="w-3.5 h-3.5" />{issueName(item)}, {pageLabel.toLowerCase()}</p>
+            <h2 className="mt-1 text-[24px] font-light leading-tight">{viewer?.kind === "staff" ? "Team conversation" : "Conversation"}</h2>
+            {viewer?.kind === "staff" && <p className="text-[12.5px] text-white/50 mt-1">Signed in as {viewer.name}{viewer.moderator ? ", moderator" : ""}</p>}
+          </div>
+          <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto lib-scroll px-6 pb-4 space-y-2.5">
+          {roots.length === 0 && mineNotes.length === 0 && <p className="text-[14px] text-white/55 leading-relaxed pt-2">{viewer?.kind === "staff" ? "No comments on this page yet. Start the conversation for your colleagues, or speak to every reader." : "Nothing here yet. Ask SDU about this page, or share a thought with other readers."}</p>}
+          {mineNotes.map((d) => (
+            <div key={d.id} className="rounded-2xl bg-[rgba(157,184,212,0.08)] border border-[rgba(157,184,212,0.2)] p-3.5" data-testid="comment-mine">
+              {d.quote && <p className="mb-2 text-[13px] text-white/65 italic border-l-2 border-[#ffdd57]/70 pl-2.5 line-clamp-3">"{d.quote}"</p>}
+              <p className="lib-cond text-[11px] text-white/50 flex items-center gap-1 mb-1"><StickyNote className="w-3 h-3" />Your private note</p>
+              <p className="text-[14.5px] text-white/85 whitespace-pre-line">{d.note}</p>
+            </div>
+          ))}
+          {roots.map((c) => <CommentCard key={c.id} c={c} replies={kids(c.id)} viewer={viewer} lib={lib} slug={slug} onChange={reload} onReply={(x) => { setReplyTo(x); setQuote(""); }} />)}
+        </div>
+        <form onSubmit={send} className="p-5 pt-3 border-t border-white/[0.07] space-y-2.5" data-testid="comment-form">
+          {replyTo ? (
+            <p className="text-[12.5px] text-white/60 flex items-center gap-2"><Reply className="w-3.5 h-3.5" />Replying to {replyTo.mine ? "your comment" : replyTo.author_name}<button type="button" onClick={() => setReplyTo(null)} className="ml-auto text-white/50 hover:text-white">Cancel</button></p>
+          ) : quote ? (
+            <div className="flex items-start gap-2 text-[13px] text-white/70 italic border-l-2 border-[#ffdd57]/70 pl-2.5"><span className="line-clamp-2 flex-1">"{quote}"</span><button type="button" onClick={() => setQuote("")} className="not-italic text-white/45 hover:text-white" aria-label="Remove quote"><X className="w-3.5 h-3.5" /></button></div>
+          ) : null}
+          <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={3} maxLength={2000} placeholder={replyTo ? "Your reply" : viewer?.kind === "staff" ? "Add a comment for the team, or for readers" : "Your question or thought on this page"}
+            className="w-full rounded-xl bg-black/25 border border-white/15 px-3 py-2.5 text-[14.5px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)] resize-none" data-testid="comment-body" />
+          {!replyTo && viewer && (
+            <div>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Who can see this">
+                {options.map((k) => { const A = AUD[k]; return (
+                  <button type="button" key={k} role="radio" aria-checked={aud === k} onClick={() => setAud(k)} className={`h-8 px-3 rounded-full text-[12.5px] flex items-center gap-1.5 transition-colors ${aud === k ? "bg-white text-[color:var(--ink)]" : "border border-white/15 text-white/75 hover:bg-white/10"}`} data-testid={`aud-${k}`}><A.icon className="w-3.5 h-3.5" />{A[viewer.kind] || A.reader}</button>
+                ); })}
+              </div>
+              <p className="mt-1.5 text-[12px] text-white/45">{AUD[aud].hint?.[viewer.kind] || ""}{aud === "public" && viewer.kind === "staff" && !viewer.moderator ? " A moderator approves it first." : ""}</p>
+            </div>
+          )}
+          <button disabled={busy || !body.trim()} className="w-full h-11 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium disabled:opacity-50 flex items-center justify-center gap-2" data-testid="comment-send">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{replyTo ? "Reply" : aud === "mine" ? "Save to my desk" : aud === "public" && viewer?.kind !== "staff" ? "Send for review" : "Post"}</button>
+        </form>
       </aside>
     </div>
   );
@@ -1711,7 +1878,73 @@ function Magnifier({ wrapRef, flipRef, book, page, portrait, moving, zoom }) {
   );
 }
 
-function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose, side }) {
+/* A reader's highlights drawn over the page image: each quote is found as a run of words. */
+function paintQuotes(root, page, data, quotes) {
+  const el = root?.querySelector(`[data-testid=flipbook-page-${page}]`);
+  if (!el) return;
+  el.querySelector(".fc-mine")?.remove();
+  if (!quotes.length || !data?.boxes?.length) return;
+  const words = data.words.map(norm);
+  const box = document.createElement("div");
+  box.className = "fc-mine";
+  quotes.forEach((q) => {
+    const want = q.split(/\s+/).map(norm).filter(Boolean);
+    if (!want.length) return;
+    for (let i = 0; i + want.length <= words.length; i++) {
+      let ok = true;
+      for (let j = 0; j < want.length && ok; j++) ok = words[i + j] === want[j];
+      if (!ok) continue;
+      for (let j = 0; j < want.length; j++) {
+        const [x0, y0, x1, y1] = data.boxes[i + j];
+        const m = document.createElement("span");
+        m.style.cssText = `left:${x0 / 10 - 0.2}%;top:${y0 / 10 - 0.2}%;width:${(x1 - x0) / 10 + 0.4}%;height:${(y1 - y0) / 10 + 0.4}%`;
+        box.appendChild(m);
+      }
+      break;
+    }
+  });
+  if (box.childNodes.length) el.appendChild(box);
+}
+
+/* Text with the reader's highlighted passages marked. */
+function marked(text, quotes) {
+  const qs = quotes.filter((q) => q && text.includes(q));
+  if (!qs.length) return text;
+  const out = [];
+  let rest = text, k = 0;
+  while (rest) {
+    let at = -1, hit = "";
+    qs.forEach((q) => { const i = rest.indexOf(q); if (i >= 0 && (at < 0 || i < at)) { at = i; hit = q; } });
+    if (at < 0) { out.push(rest); break; }
+    if (at) out.push(rest.slice(0, at));
+    out.push(<mark key={k++} className="fc-mark">{hit}</mark>);
+    rest = rest.slice(at + hit.length);
+  }
+  return out;
+}
+
+function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose, side, onComment }) {
+  const desk = useDesk();
+  const [sel, setSel] = useState(null); // { page, quote, x, y }
+  const bodyRef = useRef(null);
+  const quotesOn = (p) => desk.items.filter((d) => d.kind === "highlight" && d.flipbook_id === item.flipbook_id && d.page === p).map((d) => d.quote);
+  const pick = () => {
+    const s = window.getSelection();
+    const text = (s?.toString() || "").replace(/\s+/g, " ").trim();
+    const art = s?.anchorNode?.parentElement?.closest("[data-page]");
+    if (!text || text.length < 3 || !art || !bodyRef.current?.contains(art)) { setSel(null); return; }
+    const r = s.getRangeAt(0).getBoundingClientRect(), b = bodyRef.current.getBoundingClientRect();
+    setSel({ page: +art.dataset.page, quote: text.slice(0, 600), x: r.left - b.left + r.width / 2, y: r.top - b.top + bodyRef.current.scrollTop });
+  };
+  const act = async (kind) => {
+    if (!sel) return;
+    if (kind === "comment") { onComment?.(sel.page, sel.quote); setSel(null); return; }
+    if (!desk.ok) { desk.need(); return; }
+    const existing = desk.items.find((d) => d.kind === "highlight" && d.flipbook_id === item.flipbook_id && d.page === sel.page && d.quote === sel.quote);
+    if (existing) desk.remove(existing.id);
+    else await desk.add({ kind: "highlight", flipbook_id: item.flipbook_id, page: sel.page, quote: sel.quote, title: headlineAt(item, sel.page)?.title || "" }, "Highlighted. It's on your desk too");
+    window.getSelection()?.removeAllRanges(); setSel(null);
+  };
   const [data, setData] = useState({});
   useEffect(() => {
     let live = true;
@@ -1726,20 +1959,29 @@ function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose
           <SheetHeader className="px-6 pt-6 pb-3 border-b border-white/10 text-left">
             <SheetTitle className="text-white font-normal text-[17px]">{issueName(item)}<span className="lib-cond text-[13px] text-white/50 ml-2">Page {pages.map((p) => p + 1).join(" and ")}</span></SheetTitle>
           </SheetHeader>
-          <div className="flex-1 min-h-0 overflow-y-auto lib-scroll px-6 py-5">
+          <div ref={bodyRef} onMouseUp={() => setTimeout(pick, 0)} onTouchEnd={() => setTimeout(pick, 250)} className="relative flex-1 min-h-0 overflow-y-auto lib-scroll px-6 py-5" data-testid="read-text-body">
+            {sel && (
+              <div className="absolute z-10 -translate-x-1/2 -translate-y-full lib-solid rounded-full p-1 flex items-center gap-0.5 shadow-2xl lib-swap" style={{ left: Math.max(120, sel.x), top: sel.y - 8 }} data-testid="selection-bar" onMouseUp={(e) => e.stopPropagation()}>
+                <button onMouseDown={(e) => e.preventDefault()} onClick={() => act("highlight")} className="h-9 px-3.5 rounded-full hover:bg-white/10 text-[13.5px] flex items-center gap-2" data-testid="sel-highlight"><Highlighter className="w-4 h-4 text-[#ffdd57]" />Highlight</button>
+                <span className="w-px h-5 bg-white/15" />
+                <button onMouseDown={(e) => e.preventDefault()} onClick={() => act("comment")} className="h-9 px-3.5 rounded-full hover:bg-white/10 text-[13.5px] flex items-center gap-2" data-testid="sel-comment"><MessageSquarePlus className="w-4 h-4" />Comment</button>
+              </div>
+            )}
             {pages.map((p) => (
-              <article key={p} className="max-w-[62ch] mb-8">
+              <article key={p} data-page={p} className="max-w-[62ch] mb-8">
                 {pages.length > 1 && <p className="lib-cond text-[12px] text-[color:var(--mist)] mb-3">Page {p + 1}</p>}
                 {!data[p] ? <p className="text-white/50 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading text...</p>
                   : data[p].paras.filter((t) => !skip.test(t)).length === 0 ? <p className="text-white/50">No text on this page.</p>
                   : data[p].paras.filter((t) => !skip.test(t)).map((t, i) => {
-                    if (t.startsWith("## ")) return <h3 key={i} className="text-[20px] font-medium text-white mt-6 mb-2 leading-snug">{t.slice(3)}</h3>;
+                    const qs = quotesOn(p);
+                    if (t.startsWith("## ")) return <h3 key={i} className="text-[20px] font-medium text-white mt-6 mb-2 leading-snug">{marked(t.slice(3), qs)}</h3>;
                     const m = t.match(/^\x01([\s\S]*?)\x02([\s\S]*)$/);
-                    return <p key={i} className="text-[17px] leading-[1.75] text-white/85 mb-4">{m ? <><strong className="font-medium text-white">{m[1]}</strong> {m[2]}</> : t}</p>;
+                    return <p key={i} className="text-[17px] leading-[1.75] text-white/85 mb-4">{m ? <><strong className="font-medium text-white">{marked(m[1], qs)}</strong> {marked(m[2], qs)}</> : marked(t, qs)}</p>;
                   })}
               </article>
             ))}
           </div>
+          <p className="shrink-0 px-6 pb-2 text-[12px] text-white/40 flex items-center gap-1.5"><Highlighter className="w-3.5 h-3.5" />Select any passage to highlight it or comment on it.</p>
           <div className="shrink-0 border-t border-white/10 px-4 py-3 flex items-center justify-between">
             <button onClick={onPrev} disabled={!canPrev} className="h-10 px-4 rounded-full hover:bg-white/10 disabled:opacity-30 flex items-center gap-1.5 text-[14px]"><ChevronLeft className="w-4 h-4" />Previous page</button>
             <button onClick={onNext} disabled={!canNext} className="h-10 px-4 rounded-full hover:bg-white/10 disabled:opacity-30 flex items-center gap-1.5 text-[14px]" data-testid="read-text-next">Next page<ChevronRight className="w-4 h-4" /></button>
@@ -1753,6 +1995,8 @@ function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose
 function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPage, onShown, onSubscribe, subscribed, onShare, channel, sharedHead, onClearShared, highlight = null, reader = null, onNeedReader, onListen }) {
   const desk = useDesk();
   const [noteOpen, setNoteOpen] = useState(false);
+  const [talk, setTalk] = useState(null); // null | { draft }
+  const comments = useComments(slug, embed ? null : item);
   const [book, setBook] = useState(null);
   const [page, setPage] = useState(0);
   const [portrait, setPortrait] = useState(false);
@@ -1853,6 +2097,21 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
     return () => { live = false; clearTimeout(t); };
   }, [book, highlight, startPage, slug, item.flipbook_id]);
   useEffect(() => () => rootRef.current?.querySelectorAll(".fc-hl").forEach((x) => x.remove()), [item.flipbook_id, highlight]);
+  // the reader's own highlights drawn on the pages in view
+  const quoteKey = desk.items.filter((d) => d.flipbook_id === item.flipbook_id && d.quote).map((d) => `${d.page}\u0001${d.quote}`).join("\u0002");
+  useEffect(() => {
+    if (!book) return undefined;
+    let live = true;
+    const byPage = {};
+    quoteKey.split("\u0002").filter(Boolean).forEach((s) => { const [p, q] = s.split("\u0001"); (byPage[p] = byPage[p] || []).push(q); });
+    const pgs = [page - 1, page, page + 1, page + 2].filter((p) => p >= 0 && p < book.pages.length);
+    const t = setTimeout(() => pgs.forEach((p) => {
+      const qs = byPage[p] || [];
+      if (!qs.length) { paintQuotes(rootRef.current, p, null, []); return; }
+      loadPage(slug, item.flipbook_id, p).then((d) => live && paintQuotes(rootRef.current, p, d, qs)).catch(() => {});
+    }), 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [book, page, quoteKey, slug, item.flipbook_id]);
   // two-finger pinch zooms the page on touch screens; one finger still turns pages
   useEffect(() => {
     const el = scrollRef.current;
@@ -1915,6 +2174,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   return (
     <div ref={rootRef} className="h-full flex flex-col min-h-0 relative" data-testid="library-reader">
       {noteOpen && <NoteBox key={`${item.flipbook_id}-${page}`} item={item} page={page} onClose={() => setNoteOpen(false)} />}
+      {talk && createPortal(<div className="lib fixed inset-0 z-[80] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={item} pages={portrait || page === 0 ? [page] : [page, page + 1]} comments={comments} draft={talk.draft} onDraftUsed={() => {}} onClose={() => setTalk(null)} /></div>, document.body)}
       {sharedHead && (
         <div className="absolute z-20 inset-x-0 mx-auto top-2 w-[min(640px,calc(100%-24px))] lib-swap" data-testid="shared-banner">
           <div className="lib-glass bg-[#0f1f33]/90 rounded-2xl pl-4 pr-2 py-2.5 flex items-center gap-3 shadow-2xl">
@@ -1988,7 +2248,12 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
             {!embed && (() => {
               const saved = deskFind(desk.items, "page", item.flipbook_id, page);
               const noted = deskFind(desk.items, "note", item.flipbook_id, page);
+              const vis = page === 0 ? [0] : [page, page + 1];
+              const count = comments.comments.filter((c) => !c.parent && vis.includes(c.page)).length;
               return <>
+                <ToolbarButton testid="reader-comments-btn" title={count ? `${count} comment${count === 1 ? "" : "s"} on this page` : "Comment on this page"} onClick={() => setTalk({ draft: null })}>
+                  <span className="relative"><MessageSquare className="w-4 h-4" />{count > 0 && <span className="absolute -top-2 -right-2.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-[#9db8d4] text-[color:var(--ink)] text-[9.5px] font-semibold grid place-items-center">{count}</span>}</span>
+                </ToolbarButton>
                 <ToolbarButton testid="reader-save-btn" title={saved ? "Saved to your desk. Click to remove" : "Save this page to your desk"} onClick={() => {
                   if (!desk.ok) return desk.need();
                   if (saved) desk.remove(saved.id); else desk.add({ kind: "page", flipbook_id: item.flipbook_id, page, title: headlineAt(item, page)?.title || "" }, "Page saved to your desk");
@@ -2016,6 +2281,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
       {readText && (() => {
         const vis = portrait ? [page] : page === 0 ? [0] : [page, page + 1].filter((p) => p < n);
         return <ReadText slug={slug} item={item} pages={vis} side={portrait ? "bottom" : "right"} onClose={() => setReadText(false)}
+          onComment={(p, quote) => { setReadText(false); setTalk({ draft: { page: p, quote } }); }}
           canPrev={page > 0} canNext={vis[vis.length - 1] < n - 1}
           onPrev={() => { flipRef.current?.prev(); }} onNext={() => { flipRef.current?.next(); }} />;
       })()}
