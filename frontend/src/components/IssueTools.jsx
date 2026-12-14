@@ -199,7 +199,7 @@ export function AudioDialog({ libraryId, item, onClose }) {
       <DialogContent className="max-w-3xl bg-[#0B0F17] border-white/10 text-slate-50 max-h-[92vh] flex flex-col">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Headphones className="w-5 h-5" />Audio briefing: {item.label}</DialogTitle>
-          <DialogDescription className="text-slate-400">A spoken summary of about 6 minutes, with chapters that open the right page. Either approve the script for the AI voice (it reads exactly these words) or upload your own recording.</DialogDescription>
+          <DialogDescription className="text-slate-400">A short spoken briefing of about 2 to 3 minutes, with chapters that open the right page. Either approve the script for the AI voice (it reads exactly these words) or upload your own recording.</DialogDescription>
         </DialogHeader>
         {!a ? <p className="text-sm text-slate-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading...</p> : (
           <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
