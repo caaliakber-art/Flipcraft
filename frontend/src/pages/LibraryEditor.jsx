@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, CalendarPlus, Code2, ExternalLink, FileUp, Headphones, Link2, Loader2, Mail, Trash2 } from "lucide-react";
+import { ArrowLeft, CalendarPlus, Code2, ExternalLink, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { api, copyText, errMsg, fileUrl } from "../lib/api";
 import { LibraryStats, Questions, Subscribers } from "../components/LibraryInsights";
-import { AudioDialog, DatesDialog, EmailDialog, datesLabel } from "../components/IssueTools";
+import { AudioDialog, DatesDialog, datesLabel } from "../components/IssueTools";
 
 const Field = ({ label, children }) => (
   <label className="block space-y-1.5">
@@ -49,7 +49,6 @@ export default function LibraryEditor() {
   const [dirty, setDirty] = useState(false);
   const [queue, setQueue] = useState([]);
   const [datesFor, setDatesFor] = useState(null);
-  const [emailFor, setEmailFor] = useState(null);
   const [audioFor, setAudioFor] = useState(null);
   const [upShelf, setUpShelf] = useState("");
   const [view, setView] = useState("all");
@@ -208,7 +207,6 @@ export default function LibraryEditor() {
                     {it.status === "ready" && (
                       <div className="sm:col-span-2 flex flex-wrap gap-2">
                         <Button variant="secondary" size="sm" onClick={() => setDatesFor(it)} data-testid={`dates-${it.flipbook_id}`}><CalendarPlus className="w-4 h-4 mr-1.5" />{datesLabel(it.deadlines)}</Button>
-                        <Button variant="secondary" size="sm" disabled={dirty} title={dirty ? "Save changes first" : ""} onClick={() => setEmailFor(it)} data-testid={`email-${it.flipbook_id}`}><Mail className="w-4 h-4 mr-1.5" />Email to subscribers</Button>
                         <Button variant="secondary" size="sm" onClick={() => setAudioFor(it)} data-testid={`audio-${it.flipbook_id}`}><Headphones className="w-4 h-4 mr-1.5" />{it.audio ? "Audio ready" : "Audio briefing"}</Button>
                       </div>
                     )}
@@ -255,7 +253,6 @@ export default function LibraryEditor() {
         </aside>
       </main>
       {datesFor && <DatesDialog libraryId={id} item={datesFor} onClose={() => setDatesFor(null)} onChange={(ds) => setItem(datesFor.flipbook_id, { deadlines: ds })} />}
-      {emailFor && <EmailDialog libraryId={id} item={emailFor} onClose={() => setEmailFor(null)} />}
       {audioFor && <AudioDialog libraryId={id} item={audioFor} onClose={() => { setAudioFor(null); load(true); }} />}
     </div>
   );
