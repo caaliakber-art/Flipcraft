@@ -104,3 +104,50 @@ def test_someone_elses_email_does_not_reveal_their_reading(app):
     assert c.get("/api/public/libraries/comm/me", headers={"X-Reader": tok}).json()["also"] == ["Corporate Law"]
     again = c.post("/api/public/libraries/comm/subscribe", json={"name": "Not Asha", "email": "asha@example.com"}).json()["token"]
     assert c.get("/api/public/libraries/comm/me", headers={"X-Reader": again}).json()["also"] == []
+
+
+def test_desk_is_private_and_moves_between_devices(app):
+    c, server, loop = app
+    loop.run_until_complete(server.db.handoffs.create_index("jti", unique=True))
+    tok = c.post("/api/public/libraries/comm/reader", json={"name": "Asha", "email": "asha@example.com"}).json()["token"]
+    H = {"X-Reader": tok}
+    assert c.get("/api/public/libraries/comm/me", headers=H).json()["own"] is True
+    page = c.post("/api/public/libraries/comm/desk", headers=H, json={"kind": "page", "flipbook_id": "F1", "page": 2, "title": "GST rate change"}).json()
+    c.post("/api/public/libraries/comm/desk", headers=H, json={"kind": "note", "flipbook_id": "F1", "page": 2, "note": "Check for client X"})
+    again = c.post("/api/public/libraries/comm/desk", headers=H, json={"kind": "note", "flipbook_id": "F1", "page": 2, "note": "Check for client Y"}).json()
+    c.post("/api/public/libraries/comm/desk", headers=H, json={"kind": "answer", "q": "ITC?", "a": "Yes [1]", "sources": [{"flipbook_id": "F1", "page": 2, "n": 1}]})
+    assert c.post("/api/public/libraries/comm/desk", headers=H, json={"kind": "page", "flipbook_id": "NOPE", "page": 1}).status_code == 404
+    desk = c.get("/api/public/libraries/comm/desk", headers=H).json()
+    assert sorted(d["kind"] for d in desk) == ["answer", "note", "page"] and again["note"] == "Check for client Y"
+    # someone who only knows the address gets in to read, but not into the desk
+    other = c.post("/api/public/libraries/comm/link", json={"e": "asha@example.com"}).json()["token"]
+    assert c.get("/api/public/libraries/comm/desk", headers={"X-Reader": other}).status_code == 403
+    assert c.delete(f"/api/public/libraries/comm/desk/{page['id']}", headers={"X-Reader": other}).status_code == 403
+    assert c.get("/api/public/libraries/comm/desk").status_code == 401
+    # a link from this device opens the desk on another, once
+    k = c.post("/api/public/libraries/comm/desk/device", headers=H).json()["k"]
+    t2 = c.post("/api/public/libraries/comm/handoff", json={"k": k}).json()["token"]
+    assert len(c.get("/api/public/libraries/comm/desk", headers={"X-Reader": t2}).json()) == 3
+    assert c.post("/api/public/libraries/comm/handoff", json={"k": k}).status_code == 400
+    assert c.post("/api/public/libraries/comm/handoff", json={"k": "x" * 40}).status_code == 400
+    # the firm's dashboard never carries desk contents
+    subs = loop.run_until_complete(server.list_subscribers("L1", ohash="ws:1"))
+    assert "Check for client" not in str(subs)
+    c.delete(f"/api/public/libraries/comm/desk/{page['id']}", headers=H)
+    assert len(c.get("/api/public/libraries/comm/desk", headers=H).json()) == 2
+
+
+def test_desk_email_needs_mail_and_reveals_nothing(app, monkeypatch):
+    c, server, loop = app
+    assert c.post("/api/public/libraries/comm/desk/email", json={"email": "a@example.com"}).status_code == 503
+    sent = []
+    monkeypatch.setattr(server, "mail_ready", lambda: True)
+
+    async def fake_send(to, subject, html, text, name=""):
+        sent.append((to, text))
+        return True
+    monkeypatch.setattr(server, "send_email", fake_send)
+    c.post("/api/public/libraries/comm/reader", json={"name": "Asha", "email": "asha@example.com"})
+    assert c.post("/api/public/libraries/comm/desk/email", json={"email": "nobody@example.com"}).json() == {"ok": True}
+    assert c.post("/api/public/libraries/comm/desk/email", json={"email": "Asha@example.com"}).json() == {"ok": True}
+    assert [t for t, _ in sent] == ["asha@example.com"] and "?k=" in sent[0][1]

@@ -1083,6 +1083,7 @@ async def library_view(lib: dict, public: bool) -> dict:
             "archive_gate": gate_on(lib), "public_fid": next((i["flipbook_id"] for i in items if i["shelf"] == "monthly" and i["status"] == "ready"), None),
             "ask_ai": bool(plan.get("ai_search") and ask_mod.key()),
             "industries": personal.INDUSTRIES,
+            "desk_email": mail_ready(),
             **({} if public else {"email_tag": lib.get("email_tag", "")}),
             "shelves": [{"id": k, "name": n, "count": sum(1 for i in items if i["shelf"] == k)} for k, n in SHELVES]}
 
@@ -1829,6 +1830,7 @@ async def update_subscriber(lid: str, sid: str, body: SubscriberUpdate, ohash: s
 async def delete_subscriber(lid: str, sid: str, ohash: str = Depends(require_owner)):
     await owned_library(lid, ohash)
     await db.subscribers.delete_one({"library_id": lid, "id": sid})
+    await db.desk.delete_many({"library_id": lid, "sid": sid})
     return {"ok": True}
 
 
@@ -2070,7 +2072,8 @@ async def learned_scores(lib: dict, sids: List[str]) -> Dict[str, Dict[str, floa
 def profile_view(sub: dict, score: Dict[str, float]) -> dict:
     chosen = sub.get("interests", []) or []
     return {"name": sub.get("name", ""), "industry": sub.get("industry", ""), "interests": chosen,
-            "also": personal.top_learned(score, chosen) if sub.get("_own", True) else []}
+            "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
+            "own": sub.get("_own", True)}
 
 
 @api.get("/public/libraries/{slug}/me")
@@ -2078,6 +2081,165 @@ async def reader_me(slug: str, x_reader: Optional[str] = Header(None)):
     lib, sub = await reader_of(slug, x_reader)
     score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})
     return profile_view(sub, score)
+
+
+# ---------------------------------------------------------------- my desk
+# A reader's own saved pages, notes and Ask answers. Private to them: only a token they
+# earned themselves opens it (signing up on this device, a link from a device that already
+# had it, or an emailed sign-in link), and the firm's dashboard never shows it.
+DESK_MAX = 500
+HANDOFF_MIN = 20
+
+
+def make_handoff(sid: str, lid: str, minutes: int) -> str:
+    exp = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    return jwt.encode({"typ": "handoff", "sid": sid, "lib": lid, "jti": uuid.uuid4().hex, "exp": exp}, JWT_SECRET, algorithm="HS256")
+
+
+async def desk_owner(slug: str, token: Optional[str]) -> tuple:
+    lib, sub = await reader_of(slug, token)
+    if not sub["_own"]:
+        raise HTTPException(status_code=403, detail="desk_confirm")
+    return lib, sub
+
+
+def desk_view(d: dict) -> dict:
+    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "q", "a", "sources", "created_at", "updated_at") if d.get(k) is not None}
+
+
+class DeskIn(BaseModel):
+    kind: Literal["page", "note", "answer"]
+    flipbook_id: str = Field("", max_length=40)
+    page: Optional[int] = Field(None, ge=0, le=5000)
+    title: str = Field("", max_length=300)
+    note: str = Field("", max_length=4000)
+    q: str = Field("", max_length=600)
+    a: str = Field("", max_length=4000)
+    sources: List[Dict[str, object]] = Field(default_factory=list, max_length=12)
+
+
+class DeskNote(BaseModel):
+    note: str = Field("", max_length=4000)
+
+
+@api.get("/public/libraries/{slug}/desk")
+async def desk_list(slug: str, x_reader: Optional[str] = Header(None)):
+    lib, sub = await desk_owner(slug, x_reader)
+    rows = await db.desk.find({"sid": sub["id"], "library_id": lib["id"]}, {"_id": 0}).sort("updated_at", -1).to_list(DESK_MAX)
+    return [desk_view(d) for d in rows]
+
+
+@api.post("/public/libraries/{slug}/desk")
+async def desk_add(slug: str, body: DeskIn, x_reader: Optional[str] = Header(None)):
+    lib, sub = await desk_owner(slug, x_reader)
+    if body.kind in ("page", "note") and body.flipbook_id not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=404, detail="Not found")
+    if body.kind in ("page", "note"):
+        # one saved page and one note per page: saving again updates them
+        prev = await db.desk.find_one({"sid": sub["id"], "library_id": lib["id"], "kind": body.kind, "flipbook_id": body.flipbook_id, "page": body.page}, {"_id": 0})
+        if prev:
+            upd = {"updated_at": now_iso(), "title": body.title.strip() or prev.get("title", "")}
+            if body.kind == "note":
+                upd["note"] = body.note.strip()
+            await db.desk.update_one({"id": prev["id"]}, {"$set": upd})
+            return desk_view({**prev, **upd})
+    if await db.desk.count_documents({"sid": sub["id"], "library_id": lib["id"]}) >= DESK_MAX:
+        raise HTTPException(status_code=400, detail="Your desk is full. Remove a few items to make room.")
+    doc = {"id": uuid.uuid4().hex[:12], "sid": sub["id"], "library_id": lib["id"], "kind": body.kind, "created_at": now_iso(), "updated_at": now_iso()}
+    if body.kind in ("page", "note"):
+        doc.update({"flipbook_id": body.flipbook_id, "page": body.page, "title": body.title.strip()})
+    if body.kind == "note":
+        doc["note"] = body.note.strip()
+    if body.kind == "answer":
+        doc.update({"q": body.q.strip(), "a": body.a.strip(),
+                    "sources": [{"flipbook_id": str(x.get("flipbook_id", ""))[:40], "page": int(x.get("page") or 0), "n": int(x.get("n") or 0)} for x in body.sources]})
+    await db.desk.insert_one(doc)
+    return desk_view(doc)
+
+
+@api.put("/public/libraries/{slug}/desk/{did}")
+async def desk_edit(slug: str, did: str, body: DeskNote, x_reader: Optional[str] = Header(None)):
+    lib, sub = await desk_owner(slug, x_reader)
+    res = await db.desk.update_one({"id": did, "sid": sub["id"], "library_id": lib["id"]}, {"$set": {"note": body.note.strip(), "updated_at": now_iso()}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"ok": True}
+
+
+@api.delete("/public/libraries/{slug}/desk/{did}")
+async def desk_remove(slug: str, did: str, x_reader: Optional[str] = Header(None)):
+    lib, sub = await desk_owner(slug, x_reader)
+    await db.desk.delete_one({"id": did, "sid": sub["id"], "library_id": lib["id"]})
+    return {"ok": True}
+
+
+@api.post("/public/libraries/{slug}/desk/device")
+async def desk_device(slug: str, x_reader: Optional[str] = Header(None)):
+    """A one-time link (valid 20 minutes) that opens this desk on another device."""
+    lib, sub = await desk_owner(slug, x_reader)
+    return {"k": make_handoff(sub["id"], lib["id"], HANDOFF_MIN), "minutes": HANDOFF_MIN}
+
+
+class HandoffIn(BaseModel):
+    k: str = Field(min_length=20, max_length=600)
+
+
+@api.post("/public/libraries/{slug}/handoff")
+async def desk_handoff(slug: str, body: HandoffIn):
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    try:
+        c = jwt.decode(body.k.strip(), JWT_SECRET, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=400, detail="This link has expired. Make a new one from your desk, or ask for a new sign-in email.")
+    if c.get("typ") != "handoff" or c.get("lib") != lib["id"]:
+        raise HTTPException(status_code=400, detail="This link has expired. Make a new one from your desk, or ask for a new sign-in email.")
+    try:  # each link works once
+        await db.handoffs.insert_one({"jti": c["jti"], "at": datetime.now(timezone.utc)})
+    except DuplicateKeyError:
+        raise HTTPException(status_code=400, detail="This link has already been used. Make a new one from your desk, or ask for a new sign-in email.")
+    sub = await db.subscribers.find_one({"library_id": lib["id"], "id": c["sid"]}, {"_id": 0, "id": 1, "name": 1})
+    if not sub:
+        raise HTTPException(status_code=400, detail="This link has expired.")
+    return {"token": make_reader_token(sub["id"], lib["id"], own=True), "name": sub.get("name", "")}
+
+
+class DeskEmailIn(BaseModel):
+    email: str = Field(min_length=5, max_length=200)
+    website: str = Field("", max_length=200)  # honeypot
+
+
+@api.post("/public/libraries/{slug}/desk/email")
+async def desk_email(slug: str, body: DeskEmailIn, request: Request):
+    """A sign-in link by email, which proves the address is theirs. The answer is the same
+    whether or not the address is known, so it can't be used to find out who reads."""
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "title": 1, "owner_hash": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if not mail_ready():
+        raise HTTPException(status_code=503, detail="Sign-in by email isn't available yet.")
+    if body.website:
+        return {"ok": True}
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    if await over_limit(f"deskmail:{client_ip(request)}", 5, 3600) or await over_limit(f"deskmail:{email}", 3, 3600):
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
+    sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1, "name": 1, "status": 1})
+    if sub and sub.get("status") != "unsubscribed":
+        k = make_handoff(sub["id"], lib["id"], 30)
+        url = f"{FRONTEND_URL}/library/{slug}?k={k}"
+        brand = await get_brand(lib["owner_hash"]) or {}
+        firm = brand.get("name") or lib["title"]
+        first = (sub.get("name") or "").split(" ")[0]
+        html = (f"<p>{html_escape('Hello ' + first + ',' if first else 'Hello,')}</p>"
+                f"<p>Here is your link to open your desk on the {html_escape(lib['title'])}: your saved pages, notes and answers.</p>"
+                f"<p><a href=\"{html_escape(url)}\">Open my desk</a></p>"
+                f"<p>The link works once, for 30 minutes. If you didn't ask for it, you can ignore this email.</p><p>{html_escape(firm)}</p>")
+        text = f"Open your desk on the {lib['title']}: {url}\nThe link works once, for 30 minutes. If you didn't ask for it, ignore this email.\n{firm}"
+        await send_email(email, f"Your desk on the {lib['title']}", html, text, sub.get("name", ""))
+    return {"ok": True}
 
 
 class ReaderPrefs(BaseModel):
@@ -2601,6 +2763,10 @@ async def startup():
     await db.resets.create_index("exp", expireAfterSeconds=86400)
     await db.readlog.create_index([("sid", 1), ("flipbook_id", 1)], unique=True)
     await db.readlog.create_index("library_id")
+    await db.desk.create_index([("sid", 1), ("library_id", 1), ("updated_at", -1)])
+    await db.desk.create_index("id", unique=True)
+    await db.handoffs.create_index("jti", unique=True)
+    await db.handoffs.create_index("at", expireAfterSeconds=7200)
     await db.hits.create_index("at", expireAfterSeconds=90000)
     await db.pagewords.create_index([("flipbook_id", 1), ("page", 1)], unique=True)
     try:

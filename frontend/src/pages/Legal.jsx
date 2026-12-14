@@ -76,6 +76,7 @@ export function Privacy() {
       <S h="What we collect">
         <p><b>Account holders:</b> name, work email, organisation name, a securely hashed password, and the date you accepted our terms.</p>
         <p><b>Readers of published flipbooks:</b> an anonymous browser identifier, pages viewed, time spent, whether the flipbook was opened by link or on a website, and approximate location derived from the network address. We do not ask readers for their names unless a customer chooses to.</p>
+        <p><b>Readers who sign up on a library:</b> name, email, organisation and, if they choose, their sector and the topics they follow, used to show the updates on those topics first. Pages they save, notes they write and Ask answers they keep on "My desk" are stored for them alone: the publisher's dashboard does not show them. A reader can remove any of it from their desk at any time, and removing a reader from a library also removes their desk.</p>
       </S>
       <S h="Why we use it">
         <p>To run your account, publish your flipbooks, show you reading statistics, keep the service secure, and contact you about the service.</p>
