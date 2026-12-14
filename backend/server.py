@@ -1814,7 +1814,7 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
 @api.get("/libraries/{lid}/subscribers")
 async def list_subscribers(lid: str, ohash: str = Depends(require_owner)):
     lib = await owned_library(lid, ohash)
-    subs = await db.subscribers.find({"library_id": lid}, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    subs = await db.subscribers.find({"library_id": lid}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(5000)
     labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
     reads: Dict[str, list] = {}
     async for r in db.readlog.find({"library_id": lid}, {"_id": 0}):
@@ -2061,6 +2061,67 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
     return {"token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": doc["name"]}
 
 
+class RegisterIn(BaseModel):
+    mode: Literal["join", "signin"] = "join"
+    name: str = Field("", max_length=120)
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+    website: str = Field("", max_length=200)  # honeypot
+
+
+async def has_private(lid: str, sid: str) -> bool:
+    return bool(await db.desk.find_one({"library_id": lid, "sid": sid}, {"_id": 1})
+                or await db.comments.find_one({"library_id": lid, "sid": sid}, {"_id": 1}))
+
+
+@api.post("/public/libraries/{slug}/register")
+async def reader_register(slug: str, body: RegisterIn, request: Request):
+    """Registration in one step: name, email and a password the reader chooses. The password,
+    not the inbox, is what opens their desk and lets them comment, on any device."""
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if body.website:
+        raise HTTPException(status_code=400, detail="Please try again")
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    if await over_limit(f"register:{client_ip(request)}", 20, 3600) or await over_limit(f"register:{lib['id']}:{email}", 8, 3600):
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
+    prev = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0})
+    if body.mode == "signin":
+        if not prev or not prev.get("password_hash") or not bcrypt.checkpw(body.password.encode(), prev["password_hash"].encode()):
+            raise HTTPException(status_code=401, detail="That email and password don't match. Check them, or register if you're new here.")
+        await db.subscribers.update_one({"id": prev["id"]}, {"$set": {"reader": True, "updated_at": now_iso()}})
+        return {"token": make_reader_token(prev["id"], lib["id"], own=True), "name": prev.get("name") or "", "mode": "signin"}
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Please tell us your name")
+    if prev and prev.get("password_hash"):
+        raise HTTPException(status_code=409, detail="You're already registered with this email. Sign in with your password.")
+    if prev and await has_private(lib["id"], prev["id"]):
+        # someone already keeps notes under this email on another device: only they can add a password
+        raise HTTPException(status_code=409, detail="This email already has a desk. Open it on the device you used before, then add a password there.")
+    pw = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    doc = {"name": name, "reader": True, "password_hash": pw, "updated_at": now_iso()}
+    insert = {"id": uuid.uuid4().hex[:12], "owner_hash": lib["owner_hash"], "created_at": now_iso(), "source": "register", "reader_since": now_iso(), "status": "new", "newsletter": False}
+    await db.subscribers.update_one({"library_id": lib["id"], "email": email}, {"$set": doc, "$setOnInsert": insert}, upsert=True)
+    sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
+    return {"token": make_reader_token(sub["id"], lib["id"], own=True), "name": name, "mode": "join"}
+
+
+class PasswordIn(BaseModel):
+    password: str = Field(min_length=8, max_length=200)
+
+
+@api.put("/public/libraries/{slug}/password")
+async def reader_password(slug: str, body: PasswordIn, x_reader: Optional[str] = Header(None)):
+    """A reader whose desk is open on this device adds or changes the password that opens it elsewhere."""
+    lib, sub = await desk_owner(slug, x_reader)
+    await db.subscribers.update_one({"id": sub["id"]}, {"$set": {"password_hash": bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode(), "updated_at": now_iso()}})
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- the reader's own profile
 # Only the reader's own token opens it, and it holds only what they chose plus the topics
 # the page should put first for them. Staff see the fuller picture in the dashboard.
@@ -2095,7 +2156,7 @@ def profile_view(sub: dict, score: Dict[str, float]) -> dict:
     chosen = sub.get("interests", []) or []
     return {"name": sub.get("name", ""), "industry": sub.get("industry", ""), "interests": chosen,
             "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
-            "own": sub.get("_own", True)}
+            "own": sub.get("_own", True), "has_password": bool(sub.get("password_hash")) and sub.get("_own", True)}
 
 
 @api.get("/public/libraries/{slug}/me")
