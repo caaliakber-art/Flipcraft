@@ -601,7 +601,7 @@ async def request_access(body: AccessRequestIn, request: Request):
     if body.website:
         return {"ok": True}
     if await over_limit(f"access:{client_ip(request)}", 5, 3600):
-        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
     await db.access_requests.update_one({"email": body.email.strip().lower()}, {"$set": {
         "name": body.name.strip(), "organisation": body.organisation.strip(), "message": body.message.strip(), "updated_at": now_iso()},
         "$setOnInsert": {"id": uuid.uuid4().hex[:12], "created_at": now_iso()}}, upsert=True)
@@ -1737,7 +1737,7 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
     if body.website:
         return {"ok": True}
     if await over_limit(f"sub:{client_ip(request)}", 8, 3600):
-        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
     email = body.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address")
@@ -1987,7 +1987,7 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
     if body.website:
         raise HTTPException(status_code=400, detail="Please try again")
     if await over_limit(f"reader:{client_ip(request)}", 10, 3600):
-        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
     email = body.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address")
@@ -2228,11 +2228,11 @@ async def ask_library(slug: str, body: AskIn, request: Request):
         raise HTTPException(status_code=404, detail="Library not found")
     plan = await workspace_plan(lib["owner_hash"])
     if not plan.get("ai_search") or not ask_mod.key():
-        raise HTTPException(status_code=503, detail="Ask isn't switched on for this library.")
+        raise HTTPException(status_code=503, detail="Ask isn't available on this library.")
     if await over_limit(f"askday:{lib['id']}", ASK_PER_DAY, 86400):
-        raise HTTPException(status_code=429, detail="Ask has reached today's limit. Search still works, and you can try again tomorrow.")
+        raise HTTPException(status_code=429, detail="Ask is taking a short break. Search still works across every issue, and Ask will be back soon.")
     if await over_limit(f"ask:{client_ip(request)}", ASK_PER_HOUR, 3600):
-        raise HTTPException(status_code=429, detail="You've asked a lot of questions this hour. Please try again a little later.")
+        raise HTTPException(status_code=429, detail="Let's pause here for a little while. You can keep searching every issue in the meantime.")
 
     data = await library_pages(slug)
     if "ask_index" not in data:

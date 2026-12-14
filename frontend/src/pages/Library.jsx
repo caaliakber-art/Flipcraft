@@ -194,7 +194,7 @@ function ShelfCard({ item, onFocus, onOpen, focused, stacked = false, locked = f
       data-testid={`shelf-${item.flipbook_id}`}
     >
       <Cover src={item.thumb || item.cover} aspect={item.aspect} width="100%" coverRef={target} reflect={!stacked} reflectClass="lib-reflect-sm" />
-      {locked && !stacked && <span className="absolute z-[2] top-2 right-2 w-7 h-7 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free with your email" aria-label="Free with your email"><Lock className="w-3.5 h-3.5 text-white/85" /></span>}
+      {locked && !stacked && <span className="absolute z-[2] top-2 right-2 w-7 h-7 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Part of the complete collection" aria-label="Part of the complete collection"><Lock className="w-3.5 h-3.5 text-white/85" /></span>}
       <div className={`relative z-[1] pt-3 pr-2 transition-opacity duration-300 ${stacked ? "opacity-0" : "opacity-100"}`}>
         <div className={`text-[15px] leading-tight ${focused ? "text-white" : "text-white/75"} transition-colors`}>{special ? item.kind : monthOf(item)}</div>
         <div className="lib-cond text-[12px] text-white/45 mt-0.5 line-clamp-2">{special ? item.label : `${item.page_count} pages`}</div>
@@ -367,7 +367,7 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
     return (
       <div className="rounded-xl bg-white/[0.06] border border-white/10 p-4 lib-swap" data-testid="handover-done">
         <div className="flex items-center gap-2 text-[14.5px] font-medium"><Check className="w-4 h-4" />Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</div>
-        <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">{brand} has your question and will be in touch to set up a conversation.</p>
+        <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">Our team will be in touch shortly to find a convenient time.</p>
       </div>
     );
   }
@@ -375,7 +375,7 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
     <form onSubmit={submit} className="rounded-xl bg-white/[0.06] border border-white/10 p-4 space-y-2.5 lib-swap" data-testid="handover-form">
       <div>
         <p className="text-[14.5px] font-medium">Discuss this with {brand}</p>
-        <p className="text-[12.5px] text-white/55 leading-relaxed mt-0.5">We'll share your questions above with the team, and someone will contact you.</p>
+        <p className="text-[12.5px] text-white/55 leading-relaxed mt-0.5">A member of our team will read your question and get back to you personally.</p>
       </div>
       <div className="grid grid-cols-2 gap-2">
         <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="handover-name" />
@@ -443,7 +443,7 @@ function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
             </div>
           )
       )}
-      <p className="text-[11.5px] text-white/40 leading-relaxed">AI answers come only from the published issues and may miss later changes. They're information, not advice. Please don't share confidential details.</p>
+      <p className="text-[11.5px] text-white/40 leading-relaxed">Answers are drawn from our published issues and reflect the position when each was written. They're for information, not advice. Please keep client details out of your questions.</p>
       <div ref={endRef} />
     </div>
   );
@@ -701,7 +701,7 @@ function GateDialog({ slug, lib, item, onClose, onDone }) {
   };
   const field = "w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)] transition-colors";
   return (
-    <div className="absolute inset-0 z-50 grid place-items-center p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true" aria-label="Read older issues" data-testid="gate-dialog">
+    <div className="absolute inset-0 z-50 grid place-items-center p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true" aria-label="Every past issue" data-testid="gate-dialog">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
       <form onSubmit={submit} className="lib-solid lib-spot relative w-[min(520px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8 space-y-4">
         <button type="button" onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
@@ -709,19 +709,19 @@ function GateDialog({ slug, lib, item, onClose, onDone }) {
           {item?.thumb && <img src={fileUrl(item.thumb)} alt="" className="w-14 rounded-[3px] shadow-xl shrink-0" />}
           <div>
             <p className="lib-cond text-[13px] text-[color:var(--mist)]">{issueName(item)}</p>
-            <h2 className="text-[26px] font-light leading-tight tracking-[-0.01em]">Read the full archive</h2>
+            <h2 className="text-[26px] font-light leading-tight tracking-[-0.01em]">Every past issue, in one place</h2>
           </div>
         </div>
-        <p className="text-[14.5px] text-white/65 leading-relaxed">The latest issue is open to everyone. Older issues are free too: tell us who you are once and this browser remembers you. You'll also be able to download the PDFs.</p>
+        <p className="text-[14.5px] text-white/65 leading-relaxed">Add your details to read every past issue of the {lib.title}, search across them, and keep the PDFs for your files. You'll only need to do this once.</p>
         <div className="grid sm:grid-cols-2 gap-3">
           <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="gate-name" />
           <input required type="email" value={f.email} onChange={set("email")} placeholder="Work email" autoComplete="email" className={field} data-testid="gate-email" />
         </div>
         <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
         <input value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
-        <label className="flex items-center gap-2.5 text-[14px] text-white/80 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />Also send me each new issue by email</label>
-        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="gate-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Open the issue</button>
-        <p className="text-[12px] text-white/45 leading-relaxed">{brand} sees which issues you read and may contact you about related topics. Nothing is shared outside {brand}.</p>
+        <label className="flex items-center gap-2.5 text-[14px] text-white/80 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />Send me each new issue as it's published</label>
+        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="gate-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Continue reading</button>
+        <p className="text-[12px] text-white/45 leading-relaxed">{brand} uses your details to keep you informed on the topics you follow, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>
       </form>
     </div>
   );
@@ -759,7 +759,7 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
           <div className="py-6 text-center lib-swap">
             <div className="mx-auto w-12 h-12 rounded-full bg-white text-[color:var(--ink)] grid place-items-center"><Check className="w-6 h-6" /></div>
             <h2 className="mt-5 text-[26px] font-light">Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</h2>
-            <p className="mt-2 text-[15px] text-white/65 leading-relaxed">You're on the list for the {lib.title}.{creds && lib.offer_credentials ? ` We'll send ${brand}'s credentials to you.` : ""} Someone from {brand} will be in touch.</p>
+            <p className="mt-2 text-[15px] text-white/65 leading-relaxed">Each new issue of the {lib.title} will reach your inbox as soon as it's out.{creds && lib.offer_credentials ? ` We'll also send you ${brand}'s credentials.` : ""}</p>
             <button onClick={onClose} className="mt-7 h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">Back to the library</button>
           </div>
         ) : (
@@ -767,7 +767,7 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
             <div className="flex items-center gap-3"><Barcode count={7} active={3} height={18} /><span className="lib-cond text-[13px] text-[color:var(--mist)]">{lib.pitch_title || lib.title}</span></div>
             <div>
               <h2 className="text-[28px] font-light leading-tight tracking-[-0.01em]">Join {brand}'s network</h2>
-              <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">Receive each issue when it's published, along with {brand}'s updates and invitations. Tell us what matters to you and we'll follow up.</p>
+              <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">Receive each issue when it's published, along with {brand}'s updates and invitations. Tell us what matters to you, and we'll keep it relevant.</p>
             </div>
             <div className="grid sm:grid-cols-2 gap-3">
               <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="sub-name" />
@@ -798,7 +798,7 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
             <button disabled={state === "sending"} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] disabled:opacity-60 flex items-center justify-center gap-2" data-testid="sub-submit">
               {state === "sending" && <Loader2 className="w-4 h-4 animate-spin" />}Subscribe
             </button>
-            <p className="text-[12px] text-white/45 leading-relaxed">By subscribing you agree that {brand} may contact you about this publication and related services. You can ask to be removed at any time.</p>
+            <p className="text-[12px] text-white/45 leading-relaxed">You'll hear from {brand} only about this publication and related updates, and you can unsubscribe at any time. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>
           </form>
         )}
       </div>
@@ -1591,7 +1591,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
           extras={<>
             {item.audio && <ToolbarButton onClick={() => onListen?.(item)} testid="reader-listen-btn" title={`Listen to the ${Math.max(1, Math.round(item.audio.duration / 60))}-minute audio briefing`}><Headphones className="w-4 h-4" /></ToolbarButton>}
             <ToolbarButton onClick={() => setReadText(true)} testid="reader-text-btn" title="Read as text"><AlignLeft className="w-4 h-4" /></ToolbarButton>
-            <ToolbarButton testid="reader-download-btn" title={reader ? "Download PDF" : "Download PDF (free with your email)"} onClick={() => {
+            <ToolbarButton testid="reader-download-btn" title={reader ? "Download PDF" : "Download PDF"} onClick={() => {
               const go = (r) => { const a = document.createElement("a"); a.href = `${API}/public/libraries/${slug}/pdf/${item.flipbook_id}?t=${encodeURIComponent(r.token)}`; a.rel = "noopener"; document.body.appendChild(a); a.click(); a.remove(); };
               if (reader) go(reader); else onNeedReader?.(go);
             }}><Download className="w-4 h-4" /></ToolbarButton>
@@ -2018,7 +2018,7 @@ export default function Library({ embed = false }) {
     <div className="lib min-h-screen grid place-items-center px-6 text-center" data-testid="library-loading">
       <div className="flex flex-col items-center">
         <Barcode count={9} active={4} height={22} className="lib-wake" />
-        {waking && <p className="mt-6 text-[15px] text-white/70 lib-swap">Opening the library. This can take up to a minute the first time.</p>}
+        {waking && <p className="mt-6 text-[15px] text-white/70 lib-swap">Getting the library ready for you.</p>}
       </div>
     </div>
   );
