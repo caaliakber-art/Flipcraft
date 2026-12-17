@@ -184,7 +184,7 @@ def test_comments_visibility_threads_and_moderation(app):
     pub = c.post(U, headers=asha, json={**base, "body": "Very useful summary.", "audience": "public"}).json()
     internal = c.post(U, headers=staff, json={**base, "body": "Clients in lending should see this.", "audience": "firm"}).json()
     senior = c.post(U, headers=mgr, json={**base, "body": "Partner call needed on valuation.", "audience": "managers"}).json()
-    assert firm["quote"] == "rate change" and pub["status"] == "pending" and internal["author_title"] == "SDU team"
+    assert firm["quote"] == "rate change" and pub["status"] == "pending" and internal["author_title"] == ""
     reply = c.post(U, headers=staff, json={**base, "body": "Yes, it does. We'll call you.", "parent": firm["id"], "audience": "public"}).json()
     assert reply["audience"] == "firm"  # replies stay with the thread's audience
 
@@ -219,7 +219,7 @@ def test_team_roles_owner_only(app):
     c, server, loop = app
     staff = _staff(server, loop, "u1", "Sam Staff")
     owner = _staff(server, loop, "u3", "Om Owner", role="owner")
-    assert c.put("/api/team/u3", headers=owner, json={"level": "staff"}).status_code == 404
+    assert c.put("/api/team/u3", headers=owner, json={"level": "staff"}).status_code == 200  # the owner keeps full access whatever is sent
     assert c.put("/api/team/u1", headers=staff, json={"moderator": True}).status_code == 403
     assert c.put("/api/team/u1", headers=owner, json={"level": "manager", "moderator": True}).status_code == 200
     rows = {r["user_id"]: r for r in c.get("/api/team", headers=owner).json()["members"]}
@@ -318,3 +318,18 @@ def test_past_issue_matches_are_for_registered_readers(app):
     tok = c.post("/api/public/libraries/comm/register", json={"name": "Kiran", "email": "k@example.com", "password": "longenough1"}).json()["token"]
     res = {r["flipbook_id"]: r for r in c.get("/api/public/libraries/comm/search", params={"q": "guarantee valuation"}, headers={"X-Reader": tok}).json()["results"]}
     assert res["F1"]["snippet"] and not res["F1"].get("locked")
+
+
+def test_designations_are_each_persons_own(app):
+    c, server, loop = app
+    owner = _staff(server, loop, "u3", "Ali Akber", role="owner")
+    staff = _staff(server, loop, "u1", "Sam Staff")
+    assert c.put("/api/team/me", headers=owner, json={"title": "Director"}).status_code == 200
+    assert c.put("/api/team/u1", headers=owner, json={"title": "Senior Associate", "level": "manager"}).status_code == 200
+    assert c.put("/api/team/u3", headers=staff, json={"title": "Partner"}).status_code == 403
+    base = {"flipbook_id": "F1", "page": 2, "audience": "firm"}
+    U = "/api/public/libraries/comm/comments"
+    assert c.post(U, headers=owner, json={**base, "body": "a"}).json()["author_title"] == "Director"
+    assert c.post(U, headers=staff, json={**base, "body": "b"}).json()["author_title"] == "Senior Associate"
+    team = {m["user_id"]: m for m in c.get("/api/team", headers=owner).json()["members"]}
+    assert team["u3"]["title"] == "Director" and team["u1"]["level"] == "manager"

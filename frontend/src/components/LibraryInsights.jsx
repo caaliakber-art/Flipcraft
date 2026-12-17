@@ -302,7 +302,7 @@ export function Comments({ id, lib }) {
         {tabs.map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} className={`h-8 px-3 rounded-full ${cur === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"}`}>{l}</button>
         ))}
-        <span className="text-xs text-slate-500 ml-auto">You are signed in as {d.viewer.level}{d.viewer.moderator ? ", moderator" : ""}. Team roles are set under Team.</span>
+        <span className="text-xs text-slate-500 ml-auto">You are signed in with {{ staff: "team member", manager: "manager", partner: "full" }[d.viewer.level] || "team"} access{d.viewer.moderator ? ", as a moderator" : ""}. Team roles are set under Team.</span>
       </div>
       {cur === "leads" ? <Leads leads={leads} lib={lib} onFollow={follow} />
         : cur === "team" ? <Leaders rows={d.leaders || []} />
@@ -345,7 +345,7 @@ export function Comments({ id, lib }) {
 /* Every reader who spoke up, with who they are and what they asked about: warm leads. */
 function Leads({ leads, lib, onFollow }) {
   const [only, setOnly] = useState("open");
-  if (!leads.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">Readers who comment or ask SDU about a page appear here, with their role, company and topic, so a partner can follow up.</p>;
+  if (!leads.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">Readers who comment or ask SDU about a page appear here, with their role, company and topic, so the right person at SDU can follow up.</p>;
   const shown = only === "open" ? leads.filter((x) => !x.followed_up) : only === "feature" ? leads.filter((x) => x.feature_ok) : leads;
   const csv = () => {
     const head = ["Date", "Name", "Designation", "Company", "Sector", "Email", "Topic", "Issue", "Page", "Comment", "Seen by", "Answered", "OK to feature", "Followed up by"];

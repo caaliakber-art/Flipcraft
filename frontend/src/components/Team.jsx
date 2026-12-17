@@ -6,7 +6,15 @@ import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { api, copyText, errMsg } from "../lib/api";
 
-const LEVELS = [["staff", "Staff"], ["manager", "Manager"], ["partner", "Partner"]];
+// Access to internal comments, separate from anyone's job title.
+const LEVELS = [["staff", "Team member"], ["manager", "Manager"], ["partner", "Senior leadership"]];
+
+/* A designation typed once and saved when the field is left. */
+function TitleField({ m, onSave }) {
+  const [v, setV] = useState(m.title || "");
+  return <Input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== (m.title || "") && onSave(v)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+    placeholder="Designation, e.g. Director" maxLength={60} className="h-9 w-[190px] text-xs" aria-label={`${m.name}'s designation`} data-testid={`title-${m.email}`} />;
+}
 
 /* The owner adds colleagues and resets their passwords here; nobody can sign up alone. */
 function PasswordShown({ who, pw, onClose }) {
@@ -75,6 +83,13 @@ export function Team({ account }) {
     if (!window.confirm(`Give ${m.name} a new temporary password? Their current password stops working.`)) return;
     try { const { data } = await api.post(`/team/${m.user_id}/reset`); setShown({ who: m.name, pw: data.password }); } catch (err) { toast.error(errMsg(err)); }
   };
+  const setTitle = async (m, title) => {
+    try {
+      if (m.user_id === t.me) await api.put("/team/me", { title }); else await api.put(`/team/${m.user_id}`, { title });
+      setT((x) => ({ ...x, members: x.members.map((y) => (y.user_id === m.user_id ? { ...y, title } : y)) }));
+      toast.success("Designation saved");
+    } catch (err) { toast.error(errMsg(err)); }
+  };
   const setRole = async (m, patch) => {
     setT((x) => ({ ...x, members: x.members.map((y) => (y.user_id === m.user_id ? { ...y, ...patch } : y)) }));
     try { await api.put(`/team/${m.user_id}`, patch); toast.success("Saved"); } catch (err) { toast.error(errMsg(err)); load(); }
@@ -98,7 +113,8 @@ export function Team({ account }) {
                 <div className="text-sm font-medium">{m.name} {m.role === "owner" && <span className="text-[11px] rounded-full bg-blue-400/15 text-blue-300 px-2 py-0.5 ml-1">Owner</span>}</div>
                 <div className="text-xs text-slate-400">{m.email}</div>
               </div>
-              {m.role === "owner" ? <span className="text-xs text-slate-500">Partner, moderator</span> : t.can_manage ? <>
+              {t.can_manage || m.user_id === t.me ? <TitleField m={m} onSave={(v) => setTitle(m, v)} /> : m.title ? <span className="text-xs text-slate-300">{m.title}</span> : null}
+              {m.role === "owner" ? <span className="text-xs text-slate-500">Full access, moderator</span> : t.can_manage ? <>
                 <select value={m.level} onChange={(e) => setRole(m, { level: e.target.value })} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs" aria-label={`${m.name}'s level`} data-testid={`level-${m.email}`}>
                   {LEVELS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
                 </select>
@@ -121,7 +137,7 @@ export function Team({ account }) {
           )}
         </div>
       )}
-      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The level decides which team comments a person sees on pages: comments for "Managers and partners" are hidden from staff. Moderators approve reader comments before every reader sees them.</p>}
+      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate and only decides which team comments they see: comments for "Managers and above" are hidden from team members. Moderators approve reader comments before every reader sees them.</p>}
       {requests && requests.length > 0 && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" data-testid="access-requests">
           <p className="text-sm font-medium text-amber-200">Access requests</p>
