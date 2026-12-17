@@ -1814,7 +1814,7 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
 @api.get("/libraries/{lid}/subscribers")
 async def list_subscribers(lid: str, ohash: str = Depends(require_owner)):
     lib = await owned_library(lid, ohash)
-    subs = await db.subscribers.find({"library_id": lid}, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    subs = await db.subscribers.find({"library_id": lid}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(5000)
     labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
     reads: Dict[str, list] = {}
     async for r in db.readlog.find({"library_id": lid}, {"_id": 0}):
@@ -2061,6 +2061,67 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
     return {"token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": doc["name"]}
 
 
+class RegisterIn(BaseModel):
+    mode: Literal["join", "signin"] = "join"
+    name: str = Field("", max_length=120)
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+    website: str = Field("", max_length=200)  # honeypot
+
+
+async def has_private(lid: str, sid: str) -> bool:
+    return bool(await db.desk.find_one({"library_id": lid, "sid": sid}, {"_id": 1})
+                or await db.comments.find_one({"library_id": lid, "sid": sid}, {"_id": 1}))
+
+
+@api.post("/public/libraries/{slug}/register")
+async def reader_register(slug: str, body: RegisterIn, request: Request):
+    """Registration in one step: name, email and a password the reader chooses. The password,
+    not the inbox, is what opens their desk and lets them comment, on any device."""
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if body.website:
+        raise HTTPException(status_code=400, detail="Please try again")
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    if await over_limit(f"register:{client_ip(request)}", 20, 3600) or await over_limit(f"register:{lib['id']}:{email}", 8, 3600):
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
+    prev = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0})
+    if body.mode == "signin":
+        if not prev or not prev.get("password_hash") or not bcrypt.checkpw(body.password.encode(), prev["password_hash"].encode()):
+            raise HTTPException(status_code=401, detail="That email and password don't match. Check them, or register if you're new here.")
+        await db.subscribers.update_one({"id": prev["id"]}, {"$set": {"reader": True, "updated_at": now_iso()}})
+        return {"token": make_reader_token(prev["id"], lib["id"], own=True), "name": prev.get("name") or "", "mode": "signin"}
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Please tell us your name")
+    if prev and prev.get("password_hash"):
+        raise HTTPException(status_code=409, detail="You're already registered with this email. Sign in with your password.")
+    if prev and await has_private(lib["id"], prev["id"]):
+        # someone already keeps notes under this email on another device: only they can add a password
+        raise HTTPException(status_code=409, detail="This email already has a desk. Open it on the device you used before, then add a password there.")
+    pw = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    doc = {"name": name, "reader": True, "password_hash": pw, "updated_at": now_iso()}
+    insert = {"id": uuid.uuid4().hex[:12], "owner_hash": lib["owner_hash"], "created_at": now_iso(), "source": "register", "reader_since": now_iso(), "status": "new", "newsletter": False}
+    await db.subscribers.update_one({"library_id": lib["id"], "email": email}, {"$set": doc, "$setOnInsert": insert}, upsert=True)
+    sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
+    return {"token": make_reader_token(sub["id"], lib["id"], own=True), "name": name, "mode": "join"}
+
+
+class PasswordIn(BaseModel):
+    password: str = Field(min_length=8, max_length=200)
+
+
+@api.put("/public/libraries/{slug}/password")
+async def reader_password(slug: str, body: PasswordIn, x_reader: Optional[str] = Header(None)):
+    """A reader whose desk is open on this device adds or changes the password that opens it elsewhere."""
+    lib, sub = await desk_owner(slug, x_reader)
+    await db.subscribers.update_one({"id": sub["id"]}, {"$set": {"password_hash": bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode(), "updated_at": now_iso()}})
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- the reader's own profile
 # Only the reader's own token opens it, and it holds only what they chose plus the topics
 # the page should put first for them. Staff see the fuller picture in the dashboard.
@@ -2095,7 +2156,9 @@ def profile_view(sub: dict, score: Dict[str, float]) -> dict:
     chosen = sub.get("interests", []) or []
     return {"name": sub.get("name", ""), "industry": sub.get("industry", ""), "interests": chosen,
             "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
-            "own": sub.get("_own", True)}
+            "own": sub.get("_own", True),
+            **({"designation": sub.get("designation", ""), "organisation": sub.get("organisation", ""), "show_company": bool(sub.get("show_company"))} if sub.get("_own", True) else {}),
+            "has_password": bool(sub.get("password_hash")) and sub.get("_own", True)}
 
 
 @api.get("/public/libraries/{slug}/me")
@@ -2293,9 +2356,11 @@ async def viewer_of(lib: dict, x_reader: Optional[str], authorization: Optional[
             return {"kind": "staff", "uid": claims["uid"], "name": u["name"], "level": level, "moderator": owner or bool(m.get("moderator"))}
     rd = read_reader(x_reader)
     if rd and rd.get("lib") == lib["id"]:
-        sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0, "name": 1})
+        sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0, "name": 1, "designation": 1, "industry": 1, "organisation": 1, "show_company": 1})
         if sub:
-            return {"kind": "reader", "sid": rd["sid"], "name": sub.get("name", ""), "own": rd.get("own", True) is not False}
+            return {"kind": "reader", "sid": rd["sid"], "name": sub.get("name", ""), "own": rd.get("own", True) is not False,
+                    "designation": sub.get("designation", ""), "industry": sub.get("industry", ""),
+                    "company": sub.get("organisation", "") if sub.get("show_company") else ""}
     return {"kind": "guest"}
 
 
@@ -2318,8 +2383,30 @@ def can_see(c: dict, v: dict, root: Optional[dict] = None) -> bool:
     return bool(root and c["audience"] == "firm" and is_author(root, v))
 
 
-def comment_view(c: dict, v: dict) -> dict:
+def short_name(name: str) -> str:
+    """'Rahul Mehta' -> 'Rahul M.': enough to recognise a peer, not enough to look someone up."""
+    parts = (name or "").split()
+    if not parts:
+        return "A reader"
+    return parts[0] if len(parts) == 1 else f"{parts[0]} {parts[-1][0].upper()}."
+
+
+def reader_key(v: dict) -> str:
+    return f"s:{v['uid']}" if v["kind"] == "staff" else f"r:{v.get('sid', '')}"
+
+
+def comment_view(c: dict, v: dict, badges: Optional[Dict[str, List[str]]] = None) -> dict:
     out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at")}
+    if c.get("author_kind") == "reader":
+        out["author_role"] = c.get("author_role", "")
+        out["author_sector"] = c.get("author_sector", "")
+        out["author_company"] = c.get("author_company", "")
+        if v["kind"] != "staff" and not is_author(c, v):
+            out["author_name"] = short_name(c.get("author_name", ""))
+    else:
+        out["author_badges"] = (badges or {}).get(c.get("uid", ""), [])
+    out["helpful"] = len(c.get("helpful_by", []))
+    out["helped"] = v["kind"] in ("staff", "reader") and reader_key(v) in c.get("helpful_by", [])
     out["endorsed_by"] = [e["name"] for e in c.get("endorsed_by", [])]
     out["endorsed"] = v["kind"] == "staff" and any(e["uid"] == v["uid"] for e in c.get("endorsed_by", []))
     out["mine"] = is_author(c, v)
@@ -2346,7 +2433,8 @@ async def comments_list(slug: str, flipbook_id: str, x_reader: Optional[str] = H
     v = await viewer_of(lib, x_reader, authorization)
     rows = await db.comments.find({"library_id": lib["id"], "flipbook_id": flipbook_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     roots = {c["id"]: c for c in rows if not c.get("parent")}
-    out = [comment_view(c, v) for c in rows if can_see(c, v, roots.get(c.get("parent")) if c.get("parent") else None)
+    badges = await staff_badges(lib["id"])
+    out = [comment_view(c, v, badges) for c in rows if can_see(c, v, roots.get(c.get("parent")) if c.get("parent") else None)
            and (not c.get("parent") or (c["parent"] in roots and can_see(roots[c["parent"]], v)))]
     return {"viewer": viewer_view(v), "comments": out}
 
@@ -2358,6 +2446,7 @@ class CommentIn(BaseModel):
     body: str = Field(min_length=1, max_length=2000)
     audience: Literal["firm", "managers", "public"] = "firm"
     parent: str = Field("", max_length=20)
+    feature_ok: bool = False  # the reader agrees SDU may feature the question in an issue, with name and company
 
 
 @api.post("/public/libraries/{slug}/comments")
@@ -2387,7 +2476,9 @@ async def comment_add(slug: str, body: CommentIn, request: Request, x_reader: Op
     if v["kind"] == "staff":
         doc.update({"uid": v["uid"], "author_title": LEVEL_NAMES[v["level"]]})
     else:
-        doc["sid"] = v["sid"]
+        doc.update({"sid": v["sid"], "author_role": v.get("designation", ""), "author_company": v.get("company", ""),
+                    "author_sector": v.get("industry", "") if v.get("industry") in personal.INDUSTRIES and v.get("industry") != "Other" else "",
+                    "feature_ok": bool(body.feature_ok) and not body.parent})
     await db.comments.insert_one(doc)
     return comment_view(doc, v)
 
@@ -2412,6 +2503,53 @@ async def comment_endorse(slug: str, cid: str, x_reader: Optional[str] = Header(
     else:
         await db.comments.update_one({"id": cid}, {"$push": {"endorsed_by": {"uid": v["uid"], "name": v["name"]}}})
     return comment_view(await db.comments.find_one({"id": cid}, {"_id": 0}), v)
+
+
+@api.post("/public/libraries/{slug}/comments/{cid}/helpful")
+async def comment_helpful(slug: str, cid: str, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """A positive reaction only. Readers who are signed in and the SDU team can mark a comment helpful."""
+    lib, v, c = await comment_for(slug, cid, x_reader, authorization)
+    if v["kind"] == "guest" or (v["kind"] == "reader" and not v["own"]):
+        raise HTTPException(status_code=401, detail="reader")
+    if c.get("status") != "live" or is_author(c, v):
+        raise HTTPException(status_code=400, detail="Not available")
+    k = reader_key(v)
+    op = "$pull" if k in c.get("helpful_by", []) else "$addToSet"
+    await db.comments.update_one({"id": cid}, {op: {"helpful_by": k}})
+    return comment_view(await db.comments.find_one({"id": cid}, {"_id": 0}), v, await staff_badges(lib["id"]))
+
+
+BADGE_MIN = 3
+
+
+async def staff_stats(lid: str, days: int = 30) -> Dict[str, dict]:
+    """Per SDU colleague, over the last `days`: answers given to readers (replies in a reader's
+    thread, or posts for all readers), "helpful" marks received, and colleagues' endorsements."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    rows = await db.comments.find({"library_id": lid, "author_kind": "staff", "status": "live", "created_at": {"$gte": since}}, {"_id": 0}).to_list(5000)
+    parents = {c["parent"] for c in rows if c.get("parent")}
+    reader_roots = {r["id"] async for r in db.comments.find({"id": {"$in": list(parents)}, "author_kind": "reader"}, {"_id": 0, "id": 1})}
+    st: Dict[str, dict] = {}
+    for c in rows:
+        x = st.setdefault(c["uid"], {"uid": c["uid"], "name": c.get("author_name", ""), "title": c.get("author_title", ""), "answers": 0, "helpful": 0, "endorsed": 0, "posts": 0})
+        x["posts"] += 1
+        if c.get("parent") in reader_roots or (not c.get("parent") and c.get("audience") == "public"):
+            x["answers"] += 1
+        x["helpful"] += len([h for h in c.get("helpful_by", []) if h.startswith("r:")])
+        x["endorsed"] += len(c.get("endorsed_by", []))
+    return st
+
+
+async def staff_badges(lid: str) -> Dict[str, List[str]]:
+    st = list((await staff_stats(lid)).values())
+    out: Dict[str, List[str]] = {}
+    for key, badge in (("helpful", "Most helpful this month"), ("answers", "Top contributor this month")):
+        best = max((x[key] for x in st), default=0)
+        if best >= BADGE_MIN:
+            for x in st:
+                if x[key] == best:
+                    out.setdefault(x["uid"], []).append(badge)
+    return out
 
 
 @api.delete("/public/libraries/{slug}/comments/{cid}")
@@ -2445,7 +2583,40 @@ async def comments_dashboard(lid: str, authorization: Optional[str] = Header(Non
     replied = {c["parent"] async for c in db.comments.find({"library_id": lid, "author_kind": "staff", "parent": {"$in": [x["id"] for x in shared]}}, {"_id": 0, "parent": 1})}
     for x in shared:
         x["answered"] = x["id"] in replied
-    return {"viewer": viewer_view(v), "pending": pending, "shared": shared}
+    # every reader who spoke up, with who they are: a warm lead for a partner to follow up
+    roots = await db.comments.find({"library_id": lid, "author_kind": "reader", "parent": None, "status": {"$ne": "rejected"}}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    subs = {s["id"]: s async for s in db.subscribers.find({"library_id": lid, "id": {"$in": list({c["sid"] for c in roots})}},
+                                                          {"_id": 0, "id": 1, "name": 1, "email": 1, "organisation": 1, "designation": 1, "industry": 1})}
+    tocs = {f["id"]: personal.page_topics(f.get("toc") or []) async for f in db.flipbooks.find({"id": {"$in": list({c["flipbook_id"] for c in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
+    answered = {c["parent"] async for c in db.comments.find({"library_id": lid, "author_kind": "staff", "parent": {"$in": [c["id"] for c in roots]}}, {"_id": 0, "parent": 1})}
+    leads = []
+    for c in roots:
+        s = subs.get(c["sid"], {})
+        topic = tocs.get(c["flipbook_id"], {}).get(c["page"]) or next(iter(personal.topics_in(c.get("quote", "") + " " + c["body"])), "")
+        leads.append({"id": c["id"], "body": c["body"], "quote": c.get("quote", ""), "audience": c["audience"], "status": c["status"],
+                      "flipbook_id": c["flipbook_id"], "page": c["page"], "label": labels.get(c["flipbook_id"], ""), "created_at": c["created_at"],
+                      "topic": topic, "name": s.get("name", c.get("author_name", "")), "email": s.get("email", ""), "organisation": s.get("organisation", ""),
+                      "designation": s.get("designation", ""), "industry": s.get("industry", ""), "feature_ok": bool(c.get("feature_ok")),
+                      "answered": c["id"] in answered, "helpful": len(c.get("helpful_by", [])), "followed_up": c.get("followed_up")})
+    stats = await staff_stats(lid)
+    badges = await staff_badges(lid)
+    leaders = sorted(({**x, "badges": badges.get(x["uid"], [])} for x in stats.values()), key=lambda x: (-x["helpful"], -x["answers"], -x["endorsed"]))
+    return {"viewer": viewer_view(v), "pending": pending, "shared": shared, "leads": leads, "leaders": leaders}
+
+
+class FollowIn(BaseModel):
+    done: bool = True
+
+
+@api.post("/libraries/{lid}/comments/{cid}/followup")
+async def comment_followup(lid: str, cid: str, body: FollowIn, authorization: Optional[str] = Header(None)):
+    """Marks a reader's comment as followed up (a call or a note from a partner), so the team doesn't double up."""
+    lib, v = await staff_viewer(lid, authorization)
+    val = {"by": v["name"], "at": now_iso()} if body.done else None
+    res = await db.comments.update_one({"id": cid, "library_id": lid, "author_kind": "reader"}, {"$set": {"followed_up": val}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"followed_up": val}
 
 
 class ModerateIn(BaseModel):
@@ -2467,6 +2638,9 @@ async def comment_moderate(lid: str, cid: str, body: ModerateIn, authorization: 
 class ReaderPrefs(BaseModel):
     industry: Optional[str] = Field(None, max_length=60)
     interests: Optional[List[str]] = Field(None, max_length=12)
+    designation: Optional[str] = Field(None, max_length=80)
+    organisation: Optional[str] = Field(None, max_length=160)
+    show_company: Optional[bool] = None
 
 
 @api.put("/public/libraries/{slug}/me")
@@ -2477,6 +2651,10 @@ async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = H
         doc["industry"] = body.industry if body.industry in personal.INDUSTRIES else ""
     if body.interests is not None:
         doc["interests"] = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
+    ident = {k: v for k, v in (("designation", body.designation), ("organisation", body.organisation), ("show_company", body.show_company)) if v is not None}
+    if ident and not sub["_own"]:
+        raise HTTPException(status_code=403, detail="desk_confirm")  # only the reader themselves decides how they're shown
+    doc.update({k: (" ".join(v.split()) if isinstance(v, str) else v) for k, v in ident.items()})
     await db.subscribers.update_one({"library_id": lib["id"], "id": sub["id"]}, {"$set": doc})
     sub.update(doc)
     score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})

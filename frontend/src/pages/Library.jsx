@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Lock, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -960,38 +960,93 @@ function NoteBox({ item, page, onClose }) {
 }
 
 /* Asked to save something before the desk is theirs on this device. */
-function DeskJoin({ slug, lib, reader, onClose, onJoin }) {
-  const [email, setEmail] = useState("");
-  const [state, setState] = useState("form");
+/* Registration in one step, offered at the moment it pays off: when a reader tries to
+   comment, highlight, save or note something. */
+const JOIN_COPY = {
+  comment: ["Join the conversation", "Ask SDU about this passage and get the reply right here, or share your view with other readers."],
+  highlight: ["Keep this passage", "Highlight what matters and find it again, with your notes, on any device."],
+  save: ["Keep this page for later", "Save pages and write private notes beside them, ready on any device."],
+  note: ["Make a note of it", "Write private notes beside any page and find them again on any device."],
+  desk: ["Your own desk", "Save pages, highlight passages, keep notes and answers, all in one place on every device you use."],
+};
+const JOIN_PERKS = ["Highlights and private notes, on every device", "Ask SDU about any passage and get the reply on the page", "Updates on the topics you follow, first"];
+
+function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", onClose, onDone }) {
+  const [mode, setMode] = useState("join");
+  const [f, setF] = useState({ name: knownName, email: "", password: "", website: "" });
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const send = async (e) => {
-    e.preventDefault(); setState("sending");
-    try { await publicApi.post(`/public/libraries/${slug}/desk/email`, { email }); setState("sent"); } catch (err) { toast.error(errMsg(err)); setState("form"); }
+  const submit = async (e) => {
+    e.preventDefault(); setBusy(true); setErr("");
+    try {
+      const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { ...f, mode });
+      const first = (data.name || "").split(" ")[0];
+      toast.success(mode === "signin" ? `Welcome back${first ? `, ${first}` : ""}.` : `Welcome${first ? `, ${first}` : ""}. You're all set.`);
+      onDone({ token: data.token, name: data.name });
+    } catch (x) {
+      const st = x?.response?.status;
+      if (st === 409 && mode === "join" && /Sign in/.test(x.response.data?.detail || "")) setMode("signin");
+      setErr(errMsg(x));
+    }
+    setBusy(false);
   };
   const field = "w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
-  return (
-    <div className="absolute inset-0 z-50 grid place-items-center p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true" aria-label="Your desk" data-testid="desk-join">
+  const [title, line] = mode === "signin" ? ["Welcome back", "Sign in to open your desk and join the conversation."] : JOIN_COPY[reason] || JOIN_COPY.desk;
+  const brand = lib.brand?.name || "The firm";
+  return createPortal(
+    <div className="lib fixed inset-0 z-[90] grid place-items-center p-3 sm:p-6 lib-spot-in text-white" style={{ background: "transparent" }} role="dialog" aria-modal="true" aria-label={title} data-testid="desk-join">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <div className="lib-solid lib-spot relative w-[min(480px,100%)] rounded-3xl p-6 sm:p-8 space-y-4">
+      <div className="lib-solid lib-spot relative w-[min(460px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8">
         <button onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
-        <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><NotebookPen className="w-3.5 h-3.5" />My desk</p>
-        <h2 className="text-[26px] font-light leading-tight">Keep what matters to you</h2>
-        <p className="text-[14.5px] text-white/65 leading-relaxed">Save pages, write private notes beside them, and keep answers from Ask, all in one place on every device you use.</p>
-        {!reader ? (
-          <button onClick={onJoin} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium" data-testid="desk-join-signup">Set up my desk</button>
-        ) : state === "sent" ? (
-          <p className="rounded-xl bg-white/[0.06] p-4 text-[14.5px] text-white/80" data-testid="desk-join-sent">Check your inbox for a link from us. It opens your desk here, and works once within 30 minutes.</p>
-        ) : lib.desk_email ? (
-          <form onSubmit={send} className="space-y-3">
-            <p className="text-[13.5px] text-white/60">Since your notes are private, we'll email you a link to open your desk.</p>
-            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Your work email" autoComplete="email" className={field} data-testid="desk-join-email" />
-            <button disabled={state === "sending"} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2">{state === "sending" && <Loader2 className="w-4 h-4 animate-spin" />}Email me a link</button>
-          </form>
-        ) : (
-          <p className="rounded-xl bg-white/[0.06] p-4 text-[14px] text-white/75 leading-relaxed">Your desk opens on the device where you first joined. To use it here too, open My desk there and choose "Open on another device".</p>
+        <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2">{reason === "comment" ? <MessageSquarePlus className="w-3.5 h-3.5" /> : reason === "highlight" ? <Highlighter className="w-3.5 h-3.5" /> : <NotebookPen className="w-3.5 h-3.5" />}{mode === "signin" ? "Sign in" : "Free for readers"}</p>
+        <h2 className="mt-1 text-[26px] font-light leading-tight">{title}</h2>
+        <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">{line}</p>
+        {mode === "join" && (
+          <ul className="mt-4 space-y-1.5">
+            {JOIN_PERKS.map((t) => <li key={t} className="flex items-start gap-2 text-[13.5px] text-white/80"><Check className="w-4 h-4 mt-0.5 shrink-0 text-[color:var(--mist)]" />{t}</li>)}
+          </ul>
         )}
+        <form onSubmit={submit} className="mt-5 space-y-2.5" data-testid="join-form">
+          {mode === "join" && <input required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" autoComplete="name" className={field} data-testid="join-name" />}
+          <input required type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Work email" autoComplete="email" className={field} data-testid="join-email" />
+          <div className="relative">
+            <input required minLength={8} type={show ? "text" : "password"} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "join" ? "Choose a password (8 or more characters)" : "Password"} autoComplete={mode === "join" ? "new-password" : "current-password"} className={`${field} pr-16`} data-testid="join-password" />
+            <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-full text-[12px] text-white/60 hover:text-white hover:bg-white/10">{show ? "Hide" : "Show"}</button>
+          </div>
+          <input tabIndex={-1} autoComplete="off" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} className="hidden" aria-hidden="true" />
+          {err && <p className="text-[13px] text-[#ffb4a8]" role="alert" data-testid="join-error">{err}</p>}
+          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{mode === "join" ? "Register and continue" : "Sign in"}</button>
+        </form>
+        <p className="mt-3 text-center text-[13.5px] text-white/60">
+          {mode === "join" ? "Already registered? " : "New here? "}
+          <button onClick={() => { setMode(mode === "join" ? "signin" : "join"); setErr(""); }} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="join-switch">{mode === "join" ? "Sign in" : "Register"}</button>
+        </p>
+        {mode === "join" && <p className="mt-3 text-[12px] text-white/45 leading-relaxed text-center">{brand} uses your details only to run your reading space and keep you informed, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>}
       </div>
-    </div>
+    </div>,
+    document.body,
+  );
+}
+
+/* For readers whose desk opened on this device before passwords: one field to open it anywhere. */
+function AddPassword({ slug, onDone }) {
+  const [open, setOpen] = useState(false);
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async (e) => {
+    e.preventDefault(); setBusy(true);
+    try { await publicApi.put(`/public/libraries/${slug}/password`, { password: pw }); toast.success("Done. Sign in with your email and this password on any device."); onDone(); }
+    catch (x) { toast.error(errMsg(x)); }
+    setBusy(false);
+  };
+  if (!open) return <button onClick={() => setOpen(true)} className="w-full text-[12.5px] text-[color:var(--mist)] hover:text-white" data-testid="add-password">Add a password to open your desk on any device</button>;
+  return (
+    <form onSubmit={save} className="flex gap-2">
+      <input autoFocus required minLength={8} type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Choose a password" autoComplete="new-password" className="flex-1 h-10 rounded-full bg-black/25 border border-white/15 px-4 text-[14px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]" />
+      <button disabled={busy} className="h-10 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium">Save</button>
+    </form>
   );
 }
 
@@ -1018,7 +1073,7 @@ function DeviceLink({ slug }) {
   );
 }
 
-function DeskPanel({ slug, lib, profile, onOpen, onClose }) {
+function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
   const desk = useDesk();
   const [tab, setTab] = useState("saved");
   const [editing, setEditing] = useState(null); // { id, text }
@@ -1124,6 +1179,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose }) {
         </div>
         <div className="p-6 pt-3 border-t border-white/[0.07] space-y-2.5">
           <DeviceLink slug={slug} />
+          {profile && !profile.has_password && <AddPassword slug={slug} onDone={onPassword} />}
           <p className="text-[11.5px] text-white/40 text-center">Your desk is private. Only you can see what you save and write here.</p>
         </div>
       </aside>
@@ -1142,13 +1198,13 @@ const AUD = {
   mine: { reader: "Just for me", icon: StickyNote, hint: { reader: "A private note on your desk. Nobody else sees it." } },
 };
 
-function useComments(slug, item) {
+function useComments(slug, item, signedIn) {
   const [state, setState] = useState({ viewer: null, comments: [] });
   const load = useCallback(() => {
     if (!item) return;
     publicApi.get(`/public/libraries/${slug}/comments`, { params: { flipbook_id: item.flipbook_id }, headers: staffHeaders() })
       .then((r) => setState(r.data)).catch(() => {});
-  }, [slug, item?.flipbook_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [slug, item?.flipbook_id, signedIn]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
   return { ...state, reload: load, setState };
 }
@@ -1159,6 +1215,11 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
   const staff = c.author_kind === "staff";
   const endorse = async () => {
     try { await publicApi.post(`/public/libraries/${slug}/comments/${c.id}/endorse`, {}, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const desk = useDesk();
+  const helpful = async () => {
+    if (!viewer?.can_post) return desk.need("comment");
+    try { await publicApi.post(`/public/libraries/${slug}/comments/${c.id}/helpful`, {}, { headers: staffHeaders() }); onChange(); } catch (e) { if (e?.response?.status === 401) desk.need("comment"); else toast.error(errMsg(e)); }
   };
   const del = async () => {
     try { await publicApi.delete(`/public/libraries/${slug}/comments/${c.id}`, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
@@ -1173,13 +1234,16 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
       <div className="flex items-center gap-2 flex-wrap">
         <span className={`w-6 h-6 rounded-full grid place-items-center text-[11px] font-medium shrink-0 ${staff ? "bg-[#9db8d4] text-[color:var(--ink)]" : "bg-white/15 text-white"}`}>{(c.author_name || "?").slice(0, 1).toUpperCase()}</span>
         <span className="text-[13.5px] text-white">{c.mine ? "You" : c.author_name}</span>
-        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]">{c.author_title}</span>}
+        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]" data-testid="sdu-badge"><ShieldCheck className="w-3 h-3" />SDU{c.author_title && c.author_title !== "SDU team" ? `, ${c.author_title}` : ""}</span>}
+        {staff && (c.author_badges || []).map((b) => <span key={b} className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]" data-testid="staff-badge"><Award className="w-3 h-3" />{b}</span>)}
         <span className="lib-cond text-[11.5px] text-white/40">{fmtDate((c.created_at || "").slice(0, 10))}</span>
         {!reply && aud && <span className="ml-auto lib-cond text-[11px] text-white/50 flex items-center gap-1" title={aud.hint?.[viewer?.kind] || ""}><aud.icon className="w-3 h-3" />{c.status === "pending" ? "Waiting for SDU's review" : (aud.badge?.[viewer?.kind] || aud.badge?.staff)}</span>}
       </div>
+      {!staff && !c.mine && [c.author_role, c.author_sector, c.author_company].some(Boolean) && <p className="mt-0.5 pl-8 text-[12px] text-white/50" data-testid="comment-identity">{[c.author_role, c.author_sector, c.author_company].filter(Boolean).join(" · ")}</p>}
       <p className="mt-1.5 text-[14.5px] text-white/85 leading-relaxed whitespace-pre-line">{c.body}</p>
       {c.endorsed_by?.length > 0 && <p className="mt-1.5 text-[12px] text-[#cfe0f0]/80 flex items-center gap-1"><Repeat2 className="w-3.5 h-3.5" />Endorsed by {c.endorsed_by.join(", ")}</p>}
       <div className="mt-2 flex items-center gap-3 text-[12.5px] text-white/50">
+        {c.status === "live" && (!c.mine || c.helpful > 0) && <button onClick={helpful} disabled={c.mine} className={`flex items-center gap-1 ${c.mine ? "" : "hover:text-white"} ${c.helped ? "text-[#9db8d4]" : ""}`} aria-pressed={!!c.helped} data-testid="comment-helpful"><ThumbsUp className="w-3.5 h-3.5" />Helpful{c.helpful > 0 && <span className="tabular-nums">{c.helpful}</span>}</button>}
         {!reply && c.status === "live" && viewer?.can_post && <button onClick={() => onReply(c)} className="flex items-center gap-1 hover:text-white" data-testid="comment-reply-btn"><Reply className="w-3.5 h-3.5" />Reply</button>}
         {viewer?.kind === "staff" && c.status === "live" && <button onClick={endorse} className={`flex items-center gap-1 hover:text-white ${c.endorsed ? "text-[#9db8d4]" : ""}`} data-testid="comment-endorse"><Repeat2 className="w-3.5 h-3.5" />{c.endorsed ? "Endorsed" : "Endorse"}</button>}
         {c.can_delete && <button onClick={del} className="flex items-center gap-1 hover:text-white ml-auto"><Trash2 className="w-3.5 h-3.5" />Delete</button>}
@@ -1195,6 +1259,47 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
   );
 }
 
+/* How a reader appears to others: name, designation and sector; the company only if they say so. */
+function ShownAs({ slug, lib, publicView }) {
+  const [me, setMe] = useState(null);
+  const [edit, setEdit] = useState(false);
+  const [f, setF] = useState(null);
+  useEffect(() => { publicApi.get(`/public/libraries/${slug}/me`).then((r) => setMe(r.data)).catch(() => {}); }, [slug]);
+  if (!me) return null;
+  const parts = (me.name || "").split(/\s+/).filter(Boolean);
+  const short = parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.` : parts[0] || "A reader";
+  const sector = me.industry && me.industry !== "Other" ? me.industry : "";
+  const line = [publicView ? short : me.name, me.designation, sector, me.show_company ? me.organisation : ""].filter(Boolean).join(" · ");
+  const save = async () => {
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, f); setMe(data); setEdit(false); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const field = "w-full h-9 rounded-lg bg-black/25 border border-white/15 px-3 text-[13.5px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
+  if (!edit) return (
+    <p className="text-[12px] text-white/55 flex items-center gap-2" data-testid="shown-as">
+      <span className="min-w-0 truncate">{publicView ? "Readers see you as" : "SDU sees you as"} <span className="text-white/80">{line}</span></span>
+      <button type="button" onClick={() => { setF({ designation: me.designation || "", industry: me.industry || "", organisation: me.organisation || "", show_company: !!me.show_company }); setEdit(true); }} className="shrink-0 text-[color:var(--mist)] hover:text-white" data-testid="shown-as-edit">{me.designation ? "Edit" : "Add your role"}</button>
+    </p>
+  );
+  return (
+    <div className="rounded-xl bg-black/20 border border-white/10 p-3 space-y-2" data-testid="shown-as-form">
+      <div className="grid grid-cols-2 gap-2">
+        <input value={f.designation} onChange={(e) => setF({ ...f, designation: e.target.value })} placeholder="Designation, e.g. CFO" maxLength={80} className={field} />
+        <select value={f.industry} onChange={(e) => setF({ ...f, industry: e.target.value })} className={`${field} pr-2`} aria-label="Sector">
+          <option value="">Sector</option>
+          {(lib.industries || []).map((x) => <option key={x} value={x}>{x}</option>)}
+        </select>
+      </div>
+      <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Company" maxLength={160} className={field} />
+      <label className="flex items-center gap-2 text-[12.5px] text-white/70 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} />Show my company with my comments</label>
+      <p className="text-[11.5px] text-white/40">Your company stays private unless you tick this. Other readers see your first name and initial.</p>
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={() => setEdit(false)} className="h-8 px-3 rounded-full text-[12.5px] text-white/70 hover:bg-white/10">Cancel</button>
+        <button type="button" onClick={save} className="h-8 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[12.5px] font-medium">Save</button>
+      </div>
+    </div>
+  );
+}
+
 function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, onClose }) {
   const desk = useDesk();
   const { viewer, comments: list, reload } = comments;
@@ -1205,6 +1310,7 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
   const options = viewer?.kind === "staff" ? ["firm", "managers", "public"] : ["firm", "public", "mine"];
   const [aud, setAud] = useState(viewer?.kind === "staff" ? "firm" : "firm");
   const [busy, setBusy] = useState(false);
+  const [feature, setFeature] = useState(false);
   useEffect(() => { if (draft) { setQuote(draft.quote || ""); setPage(draft.page); setReplyTo(null); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const here = list.filter((c) => pages.includes(c.page));
@@ -1213,19 +1319,19 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
   const mineNotes = desk.items.filter((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id && pages.includes(d.page));
   const send = async (e) => {
     e.preventDefault();
-    if (!viewer?.can_post) return desk.need();
+    if (!viewer?.can_post) return desk.need("comment");
     setBusy(true);
     try {
       if (!replyTo && aud === "mine") {
         await desk.add({ kind: "note", flipbook_id: item.flipbook_id, page, quote, note: body, title: headlineAt(item, page)?.title || "" }, "Saved to your desk");
       } else {
-        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item.flipbook_id, page, quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "" }, { headers: staffHeaders() });
+        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item.flipbook_id, page, quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "", feature_ok: feature }, { headers: staffHeaders() });
         if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.");
         reload();
       }
-      setBody(""); setQuote(""); setReplyTo(null);
+      setBody(""); setQuote(""); setReplyTo(null); setFeature(false);
     } catch (err) {
-      if (err?.response?.status === 403 || err?.response?.status === 401) desk.need(); else toast.error(errMsg(err));
+      if (err?.response?.status === 403 || err?.response?.status === 401) desk.need("comment"); else toast.error(errMsg(err));
     }
     setBusy(false);
   };
@@ -1270,6 +1376,10 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
               </div>
               <p className="mt-1.5 text-[12px] text-white/45">{AUD[aud].hint?.[viewer.kind] || ""}{aud === "public" && viewer.kind === "staff" && !viewer.moderator ? " A moderator approves it first." : ""}</p>
             </div>
+          )}
+          {!replyTo && viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && <ShownAs slug={slug} lib={lib} publicView={aud === "public"} />}
+          {!replyTo && viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && (
+            <label className="flex items-start gap-2 text-[12px] text-white/55 cursor-pointer"><input type="checkbox" checked={feature} onChange={(e) => setFeature(e.target.checked)} className="mt-0.5" data-testid="comment-feature" />SDU may feature this question in a future issue, with my name and company.</label>
           )}
           <button disabled={busy || !body.trim()} className="w-full h-11 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium disabled:opacity-50 flex items-center justify-center gap-2" data-testid="comment-send">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{replyTo ? "Reply" : aud === "mine" ? "Save to my desk" : aud === "public" && viewer?.kind !== "staff" ? "Send for review" : "Post"}</button>
         </form>
@@ -1939,7 +2049,7 @@ function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose
   const act = async (kind) => {
     if (!sel) return;
     if (kind === "comment") { onComment?.(sel.page, sel.quote); setSel(null); return; }
-    if (!desk.ok) { desk.need(); return; }
+    if (!desk.ok) { desk.need("highlight"); return; }
     const existing = desk.items.find((d) => d.kind === "highlight" && d.flipbook_id === item.flipbook_id && d.page === sel.page && d.quote === sel.quote);
     if (existing) desk.remove(existing.id);
     else await desk.add({ kind: "highlight", flipbook_id: item.flipbook_id, page: sel.page, quote: sel.quote, title: headlineAt(item, sel.page)?.title || "" }, "Highlighted. It's on your desk too");
@@ -1996,7 +2106,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const desk = useDesk();
   const [noteOpen, setNoteOpen] = useState(false);
   const [talk, setTalk] = useState(null); // null | { draft }
-  const comments = useComments(slug, embed ? null : item);
+  const comments = useComments(slug, embed ? null : item, desk.ok);
   const [book, setBook] = useState(null);
   const [page, setPage] = useState(0);
   const [portrait, setPortrait] = useState(false);
@@ -2255,10 +2365,10 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
                   <span className="relative"><MessageSquare className="w-4 h-4" />{count > 0 && <span className="absolute -top-2 -right-2.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-[#9db8d4] text-[color:var(--ink)] text-[9.5px] font-semibold grid place-items-center">{count}</span>}</span>
                 </ToolbarButton>
                 <ToolbarButton testid="reader-save-btn" title={saved ? "Saved to your desk. Click to remove" : "Save this page to your desk"} onClick={() => {
-                  if (!desk.ok) return desk.need();
+                  if (!desk.ok) return desk.need("save");
                   if (saved) desk.remove(saved.id); else desk.add({ kind: "page", flipbook_id: item.flipbook_id, page, title: headlineAt(item, page)?.title || "" }, "Page saved to your desk");
                 }}>{saved ? <BookmarkCheck className="w-4 h-4" style={{ color: "#9db8d4" }} /> : <Bookmark className="w-4 h-4" />}</ToolbarButton>
-                <ToolbarButton testid="reader-note-btn" title={noted ? "Your note on this page" : "Add a private note to this page"} onClick={() => (desk.ok ? setNoteOpen((v) => !v) : desk.need())}>
+                <ToolbarButton testid="reader-note-btn" title={noted ? "Your note on this page" : "Add a private note to this page"} onClick={() => (desk.ok ? setNoteOpen((v) => !v) : desk.need("note"))}>
                   <StickyNote className="w-4 h-4" style={{ color: noted ? "#9db8d4" : undefined }} />
                 </ToolbarButton>
               </>;
@@ -2537,10 +2647,10 @@ export default function Library({ embed = false }) {
   }, [deskOk, slug]);
   const desk = useMemo(() => ({
     ok: deskOk, items: deskItems,
-    open: () => (deskOk ? setDeskOpen(true) : setDeskJoin(true)),
-    need: () => setDeskJoin(true),
+    open: () => (deskOk ? setDeskOpen(true) : setDeskJoin("desk")),
+    need: (why) => setDeskJoin(typeof why === "string" ? why : "desk"),
     add: async (body, msg) => {
-      if (!deskOk) { setDeskJoin(true); return false; }
+      if (!deskOk) { setDeskJoin(body?.kind === "answer" ? "save" : body?.kind === "highlight" ? "highlight" : "save"); return false; }
       try {
         const { data } = await publicApi.post(`/public/libraries/${slug}/desk`, body);
         setDeskItems((l) => [data, ...l.filter((d) => d.id !== data.id)]);
@@ -2977,8 +3087,8 @@ export default function Library({ embed = false }) {
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
         : <GateDialog slug={slug} lib={lib} topics={topics} personalise onClose={() => setTune(false)} onDone={(r, news) => { remember(r); if (news) setSubscribed(true); setTune(false); }} />)}
-      {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} />}
-      {deskJoin && <DeskJoin slug={slug} lib={lib} reader={reader} onClose={() => setDeskJoin(false)} onJoin={() => { setDeskJoin(false); setTune(true); }} />}
+      {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}
+      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} onClose={() => setDeskJoin(false)} onDone={(r) => { remember(r); setDeskJoin(false); }} />}
     </div>
     </Desk.Provider>
     </Mine.Provider>

@@ -236,3 +236,70 @@ def test_highlights_on_desk(app):
     n1 = c.post(D, headers=H, json={"kind": "note", "flipbook_id": "F1", "page": 2, "quote": "rate", "note": "on the passage"}).json()
     n2 = c.post(D, headers=H, json={"kind": "note", "flipbook_id": "F1", "page": 2, "note": "on the page"}).json()
     assert a["id"] == b["id"] and n1["id"] != n2["id"] and len(c.get(D, headers=H).json()) == 3
+
+
+def test_register_with_password_and_sign_in_anywhere(app):
+    c, server, loop = app
+    R = "/api/public/libraries/comm/register"
+    # someone the firm mails (recognised from the email link) registers in one step
+    c.post("/api/public/libraries/comm/link", json={"e": "kiran@example.com"})
+    r = c.post(R, json={"name": "Kiran", "email": "Kiran@example.com", "password": "longenough1"})
+    assert r.status_code == 200, r.text
+    H = {"X-Reader": r.json()["token"]}
+    me = c.get("/api/public/libraries/comm/me", headers=H).json()
+    assert me["own"] is True and me["has_password"] is True
+    assert c.post("/api/public/libraries/comm/desk", headers=H, json={"kind": "page", "flipbook_id": "F1", "page": 2}).status_code == 200
+    # nobody can register over it, and the right password opens it on another device
+    assert c.post(R, json={"name": "Not Kiran", "email": "kiran@example.com", "password": "otherpass1"}).status_code == 409
+    assert c.post(R, json={"mode": "signin", "email": "kiran@example.com", "password": "wrongpass1"}).status_code == 401
+    s = c.post(R, json={"mode": "signin", "email": "kiran@example.com", "password": "longenough1"}).json()
+    assert len(c.get("/api/public/libraries/comm/desk", headers={"X-Reader": s["token"]}).json()) == 1
+    assert "password_hash" not in loop.run_until_complete(server.list_subscribers("L1", ohash="ws:1"))[0]
+    # a desk started without a password can't be claimed by typing its email
+    tok = c.post("/api/public/libraries/comm/reader", json={"name": "Asha", "email": "asha@example.com"}).json()["token"]
+    c.post("/api/public/libraries/comm/desk", headers={"X-Reader": tok}, json={"kind": "note", "flipbook_id": "F1", "page": 2, "note": "x"})
+    assert c.post(R, json={"name": "Asha", "email": "asha@example.com", "password": "longenough1"}).status_code == 409
+    # its owner adds a password from the device that has it
+    assert c.put("/api/public/libraries/comm/password", headers={"X-Reader": tok}, json={"password": "ashapass12"}).status_code == 200
+    assert c.post(R, json={"mode": "signin", "email": "asha@example.com", "password": "ashapass12"}).status_code == 200
+
+
+def test_public_identity_helpful_badges_and_leads(app):
+    c, server, loop = app
+    U = "/api/public/libraries/comm/comments"
+    R = "/api/public/libraries/comm/register"
+    rahul = {"X-Reader": c.post(R, json={"name": "Rahul Mehta", "email": "rahul@nbfc.example", "password": "longenough1"}).json()["token"]}
+    asha = {"X-Reader": c.post(R, json={"name": "Asha Rao", "email": "asha@x.example", "password": "longenough1"}).json()["token"]}
+    me = c.put("/api/public/libraries/comm/me", headers=rahul, json={"designation": "CFO", "industry": "Banking and NBFC", "organisation": "Lendwell Finance"}).json()
+    assert me["designation"] == "CFO" and me["show_company"] is False
+    # someone recognised only from an email link can't change how Rahul is shown
+    typed = {"X-Reader": c.post("/api/public/libraries/comm/link", json={"e": "rahul@nbfc.example"}).json()["token"]}
+    assert c.put("/api/public/libraries/comm/me", headers=typed, json={"designation": "Intern"}).status_code == 403
+    owner = _staff(server, loop, "u3", "Om Owner", role="owner")
+    base = {"flipbook_id": "F1", "page": 2}
+    q = c.post(U, headers=rahul, json={**base, "body": "Does this apply to past guarantees?", "audience": "public", "feature_ok": True}).json()
+    c.post(f"/api/libraries/L1/comments/{q['id']}/moderate", headers=owner, json={"action": "approve"})
+    seen = {x["id"]: x for x in c.get(U, params={"flipbook_id": "F1"}, headers=asha).json()["comments"]}[q["id"]]
+    assert seen["author_name"] == "Rahul M." and seen["author_role"] == "CFO" and seen["author_sector"] == "Banking and NBFC" and seen["author_company"] == ""
+    # company appears only once Rahul chooses to show it, on what he posts from then on
+    c.put("/api/public/libraries/comm/me", headers=rahul, json={"show_company": True})
+    q2 = c.post(U, headers=rahul, json={**base, "body": "And for NBFC guarantees?", "audience": "firm"}).json()
+    assert q2["author_company"] == "Lendwell Finance"
+    # SDU answers; readers mark it helpful (not their own, and toggling works)
+    ans = c.post(U, headers=owner, json={**base, "body": "Only from the circular's date.", "parent": q["id"]}).json()
+    assert c.post(f"{U}/{q['id']}/helpful", headers=rahul).status_code == 400
+    for h in (rahul, asha):
+        r = c.post(f"{U}/{ans['id']}/helpful", headers=h)
+    assert r.json()["helpful"] == 2 and r.json()["helped"] is True
+    assert c.post(f"{U}/{ans['id']}/helpful", headers=asha).json()["helpful"] == 1
+    assert c.post(f"{U}/{ans['id']}/helpful").status_code == 401
+    # badges come with enough answers
+    for i in range(2):
+        c.post(U, headers=owner, json={**base, "body": f"Note {i}", "audience": "public"})
+    reply = {x["id"]: x for x in c.get(U, params={"flipbook_id": "F1"}, headers=asha).json()["comments"]}[ans["id"]]
+    assert "Top contributor this month" in reply["author_badges"]
+    d = c.get("/api/libraries/L1/comments", headers=owner).json()
+    lead = {x["id"]: x for x in d["leads"]}[q["id"]]
+    assert lead["email"] == "rahul@nbfc.example" and lead["designation"] == "CFO" and lead["feature_ok"] and lead["answered"] and lead["topic"] == "GST"
+    assert d["leaders"][0]["answers"] == 3 and d["leaders"][0]["helpful"] == 1
+    assert c.post(f"/api/libraries/L1/comments/{q['id']}/followup", headers=owner, json={"done": True}).json()["followed_up"]["by"] == "Om Owner"
