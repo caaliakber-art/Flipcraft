@@ -128,10 +128,33 @@ def read_token(authorization: Optional[str]) -> Optional[dict]:
         return None
 
 
-async def require_owner(authorization: Optional[str] = Header(None)) -> str:
+async def member_of(authorization: Optional[str]) -> tuple:
+    """The signed-in colleague's membership. Checked on every request, so someone removed
+    from the Team page loses access at once instead of when their 30-day sign-in runs out."""
     claims = read_token(authorization)
-    if not claims:
+    if not claims or not claims.get("uid") or not claims.get("ws"):
         raise HTTPException(status_code=401, detail="Please sign in again")
+    m = await db.members.find_one({"workspace_id": claims["ws"], "user_id": claims["uid"]}, {"_id": 0})
+    if not m:
+        raise HTTPException(status_code=401, detail="Please sign in again")
+    return claims, m
+
+
+async def require_owner(authorization: Optional[str] = Header(None)) -> str:
+    claims, _ = await member_of(authorization)
+    return ws_owner(claims["ws"])
+
+
+def sees_reader_data(m: dict) -> bool:
+    """Readers' emails, reading history and questions, and deleting issues: the workspace
+    owner and colleagues at Manager or Senior leadership access only."""
+    return m.get("role") == "owner" or m.get("level") in ("manager", "partner")
+
+
+async def require_manager(authorization: Optional[str] = Header(None)) -> str:
+    claims, m = await member_of(authorization)
+    if not sees_reader_data(m):
+        raise HTTPException(status_code=403, detail="Only the workspace owner and managers can do this.")
     return ws_owner(claims["ws"])
 
 
@@ -959,7 +982,7 @@ async def update_flipbook(fid: str, body: FlipbookUpdate, ohash: str = Depends(r
 
 
 @api.delete("/flipbooks/{fid}")
-async def delete_flipbook(fid: str, ohash: str = Depends(require_owner)):
+async def delete_flipbook(fid: str, ohash: str = Depends(require_manager)):
     await owned_flipbook(fid, ohash)
     await db.flipbooks.update_one({"id": fid}, {"$set": {"is_deleted": True}})
     await db.files.update_many({"storage_path": {"$regex": f"^{APP_NAME}/pages/{fid}/"}}, {"$set": {"is_deleted": True}})
@@ -1202,7 +1225,7 @@ async def add_library_item(lid: str, body: AddItem, ohash: str = Depends(require
 
 
 @api.delete("/libraries/{lid}")
-async def delete_library(lid: str, ohash: str = Depends(require_owner)):
+async def delete_library(lid: str, ohash: str = Depends(require_manager)):
     lib = await owned_library(lid, ohash)
     await db.libraries.update_one({"id": lid}, {"$set": {"is_deleted": True}})
     search_cache.pop(lib["slug"], None)
@@ -1777,6 +1800,14 @@ class SubscribeIn(BaseModel):
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 
 
+def keep_known(prev: Optional[dict], doc: dict, keys: tuple) -> None:
+    """Typing an email that is already on file never changes that person's name or details:
+    anyone can type any address, so only empty fields are filled in."""
+    for k in keys:
+        if prev and prev.get(k):
+            doc.pop(k, None)
+
+
 @api.post("/public/libraries/{slug}/subscribe")
 async def subscribe(slug: str, body: SubscribeIn, request: Request):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1})
@@ -1791,13 +1822,14 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
         raise HTTPException(status_code=400, detail="Please enter a valid email address")
     # A repeat sign-up only adds to what we know; it never blanks earlier answers.
     doc = {"name": body.name.strip(), "updated_at": now_iso()}
-    prev = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "status": 1})
+    prev = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "status": 1, "name": 1, "organisation": 1, "phone": 1})
     if prev and prev.get("status") == "unsubscribed":
         doc["status"] = "new"
     for k in ("organisation", "phone", "message", "issue"):
         v = getattr(body, k).strip()
         if v:
             doc[k] = v
+    keep_known(prev, doc, ("name", "organisation", "phone"))
     insert = {"id": uuid.uuid4().hex[:12], "owner_hash": lib["owner_hash"], "created_at": now_iso()}
     if "status" not in doc:
         insert["status"] = "new"
@@ -1826,11 +1858,11 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
     # A subscriber is remembered on this device like an archive reader, so the library can
     # put their topics first from the next visit.
-    return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": body.name.strip()}
+    return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": (prev or {}).get("name") or body.name.strip()}
 
 
 @api.get("/libraries/{lid}/subscribers")
-async def list_subscribers(lid: str, ohash: str = Depends(require_owner)):
+async def list_subscribers(lid: str, ohash: str = Depends(require_manager)):
     lib = await owned_library(lid, ohash)
     subs = await db.subscribers.find({"library_id": lid}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(5000)
     labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
@@ -1857,7 +1889,7 @@ class SubscriberUpdate(BaseModel):
 
 
 @api.put("/libraries/{lid}/subscribers/{sid}")
-async def update_subscriber(lid: str, sid: str, body: SubscriberUpdate, ohash: str = Depends(require_owner)):
+async def update_subscriber(lid: str, sid: str, body: SubscriberUpdate, ohash: str = Depends(require_manager)):
     await owned_library(lid, ohash)
     res = await db.subscribers.update_one({"library_id": lid, "id": sid}, {"$set": {"status": body.status}})
     if not res.matched_count:
@@ -1866,12 +1898,20 @@ async def update_subscriber(lid: str, sid: str, body: SubscriberUpdate, ohash: s
 
 
 @api.delete("/libraries/{lid}/subscribers/{sid}")
-async def delete_subscriber(lid: str, sid: str, ohash: str = Depends(require_owner)):
+async def delete_subscriber(lid: str, sid: str, ohash: str = Depends(require_manager)):
     await owned_library(lid, ohash)
+    await erase_reader(lid, sid)
+    return {"ok": True}
+
+
+async def erase_reader(lid: str, sid: str) -> None:
+    """Everything kept about one reader of one library: their record, desk, comments,
+    reading history and the questions they asked."""
     await db.subscribers.delete_one({"library_id": lid, "id": sid})
     await db.desk.delete_many({"library_id": lid, "sid": sid})
     await db.comments.delete_many({"library_id": lid, "sid": sid})
-    return {"ok": True}
+    await db.readlog.delete_many({"sid": sid})
+    await db.asks.delete_many({"library_id": lid, "sid": sid})
 
 
 @api.get("/public/libraries/{slug}")
@@ -2079,13 +2119,15 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
         insert["status"] = "new"
         if not body.newsletter:
             insert["newsletter"] = False
+    shown_name = (prev or {}).get("name") or doc["name"]
+    keep_known(prev, doc, ("name", "organisation", "industry"))
     upd = {"$set": doc, "$setOnInsert": insert}
     interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
-    if interests:
+    if interests and not prev:  # someone else's chosen topics are theirs to change
         upd["$addToSet"] = {"interests": {"$each": interests}}
     await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
-    return {"token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": doc["name"]}
+    return {"token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": shown_name}
 
 
 class RegisterIn(BaseModel):
@@ -2382,7 +2424,7 @@ async def viewer_of(lib: dict, x_reader: Optional[str], authorization: Optional[
             owner = m.get("role") == "owner"
             level = "partner" if owner else (m.get("level") if m.get("level") in LEVELS else "staff")
             return {"kind": "staff", "uid": claims["uid"], "name": u["name"], "level": level, "moderator": owner or bool(m.get("moderator")),
-                    "title": m.get("title", "")}
+                    "title": m.get("title", ""), "reader_data": sees_reader_data(m)}
     rd = read_reader(x_reader)
     if rd and rd.get("lib") == lib["id"]:
         sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0, "name": 1, "designation": 1, "industry": 1, "organisation": 1, "show_company": 1})
@@ -2621,7 +2663,7 @@ async def comments_dashboard(lid: str, authorization: Optional[str] = Header(Non
     tocs = {f["id"]: personal.page_topics(f.get("toc") or []) async for f in db.flipbooks.find({"id": {"$in": list({c["flipbook_id"] for c in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
     answered = {c["parent"] async for c in db.comments.find({"library_id": lid, "author_kind": "staff", "parent": {"$in": [c["id"] for c in roots]}}, {"_id": 0, "parent": 1})}
     leads = []
-    for c in roots:
+    for c in (roots if v.get("reader_data") else []):  # who readers are: owner and managers only
         s = subs.get(c["sid"], {})
         topic = tocs.get(c["flipbook_id"], {}).get(c["page"]) or next(iter(personal.topics_in(c.get("quote", "") + " " + c["body"])), "")
         leads.append({"id": c["id"], "body": c["body"], "quote": c.get("quote", ""), "audience": c["audience"], "status": c["status"],
@@ -2632,7 +2674,7 @@ async def comments_dashboard(lid: str, authorization: Optional[str] = Header(Non
     stats = await staff_stats(lid)
     badges = await staff_badges(lid)
     leaders = sorted(({**x, "badges": badges.get(x["uid"], [])} for x in stats.values()), key=lambda x: (-x["helpful"], -x["answers"], -x["endorsed"]))
-    return {"viewer": viewer_view(v), "pending": pending, "shared": shared, "leads": leads, "leaders": leaders}
+    return {"viewer": viewer_view(v), "pending": pending, "shared": shared, "leads": leads, "leaders": leaders, "can_see_leads": bool(v.get("reader_data"))}
 
 
 class FollowIn(BaseModel):
@@ -2692,6 +2734,15 @@ async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = H
     return profile_view(sub, score)
 
 
+@api.delete("/public/libraries/{slug}/me")
+async def reader_forget(slug: str, x_reader: Optional[str] = Header(None)):
+    """A reader deletes everything this library keeps about them: details, desk, comments,
+    reading history and questions. Only their own token can do it, never a typed email."""
+    lib, sub = await desk_owner(slug, x_reader)
+    await erase_reader(lib["id"], sub["id"])
+    return {"ok": True}
+
+
 class LinkIn(BaseModel):
     e: str = Field(min_length=3, max_length=200)
 
@@ -2719,7 +2770,10 @@ async def reader_link(slug: str, body: LinkIn, request: Request):
     if prev:
         await db.subscribers.update_one({"id": prev["id"]}, {"$set": {"link_seen": now_iso()}})
         return {"token": make_reader_token(prev["id"], lib["id"], own=False), "name": prev.get("name", "")}
-    # someone on the firm's own mailing list, opening a link from it for the first time
+    # someone on the firm's own mailing list, opening a link from it for the first time.
+    # Anyone can type an address into the link, so one network can add only a few new ones.
+    if await over_limit(f"linknew:{client_ip(request)}", 5, 3600):
+        return {"token": None}
     sid = uuid.uuid4().hex[:12]
     name = email.split("@")[0].replace(".", " ").replace("_", " ").title()
     try:

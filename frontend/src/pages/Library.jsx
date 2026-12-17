@@ -1066,6 +1066,33 @@ function AddPassword({ slug, onDone }) {
   );
 }
 
+/* The reader's right to be forgotten: one tap, then one confirmation, and everything the
+   library keeps about them is gone. */
+function ForgetMe({ slug }) {
+  const [ask, setAsk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const forget = async () => {
+    setBusy(true);
+    try {
+      await publicApi.delete(`/public/libraries/${slug}/me`);
+      try { localStorage.removeItem(READER_KEY(slug)); localStorage.removeItem(SUB_KEY(slug)); } catch { /* private mode */ }
+      setReaderToken("");
+      toast.success("Your details, desk, comments and reading history have been deleted.");
+      setTimeout(() => window.location.assign(`/library/${slug}`), 1200);
+    } catch (x) { toast.error(errMsg(x)); setBusy(false); }
+  };
+  if (!ask) return <button onClick={() => setAsk(true)} className="w-full text-[11.5px] text-white/35 hover:text-white/70 underline underline-offset-2" data-testid="forget-me">Delete my details and everything on my desk</button>;
+  return (
+    <div className="rounded-2xl border border-white/15 p-3 text-center space-y-2" data-testid="forget-me-confirm">
+      <p className="text-[12.5px] text-white/75 leading-snug">This permanently deletes your details, your desk, your comments and your reading history here. It can't be undone.</p>
+      <div className="flex justify-center gap-2">
+        <button onClick={() => setAsk(false)} className="h-8 px-3 rounded-full text-[13px] text-white/70 hover:bg-white/10">Keep them</button>
+        <button disabled={busy} onClick={forget} className="h-8 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[13px] font-medium">{busy ? "Deleting..." : "Delete everything"}</button>
+      </div>
+    </div>
+  );
+}
+
 function DeviceLink({ slug }) {
   const [link, setLink] = useState(null);
   const [qr, setQr] = useState("");
@@ -1197,6 +1224,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
           <DeviceLink slug={slug} />
           {profile && !profile.has_password && <AddPassword slug={slug} onDone={onPassword} />}
           <p className="text-[11.5px] text-white/40 text-center">Your desk is private. Only you can see what you save and write here.</p>
+          <ForgetMe slug={slug} />
         </div>
       </aside>
     </div>

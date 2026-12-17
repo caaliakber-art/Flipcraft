@@ -149,7 +149,7 @@ export function Subscribers({ id, title }) {
   const [list, setList] = useState(null);
   const [topic, setTopic] = useState("");
   const [industry, setIndustry] = useState("");
-  const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch(() => setList(false));
+  const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch((e) => setList(e?.response?.status === 403 ? "denied" : false));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const setStatus = async (sid, status) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, status } : x)));
@@ -181,6 +181,7 @@ export function Subscribers({ id, title }) {
     if (topic) l = l.filter((x) => follows(x, topic) > 0).sort((a, b) => follows(b, topic) - follows(a, topic));
     return l;
   }, [list, topic, industry]);
+  if (list === "denied") return <p className="text-sm text-slate-400" data-testid="subscribers-denied">Readers' details are visible to the workspace owner and to colleagues with Manager or Senior leadership access. Ask the owner if you need them.</p>;
   if (list === false) return <p className="text-sm text-slate-400">Subscribers couldn't be loaded.</p>;
   if (!list) return <p className="text-sm text-slate-500">Loading subscribers...</p>;
   return (
@@ -304,7 +305,7 @@ export function Comments({ id, lib }) {
         ))}
         <span className="text-xs text-slate-500 ml-auto">You are signed in with {{ staff: "team member", manager: "manager", partner: "full" }[d.viewer.level] || "team"} access{d.viewer.moderator ? ", as a moderator" : ""}. Team roles are set under Team.</span>
       </div>
-      {cur === "leads" ? <Leads leads={leads} lib={lib} onFollow={follow} />
+      {cur === "leads" ? <Leads leads={leads} lib={lib} onFollow={follow} denied={d.can_see_leads === false} />
         : cur === "team" ? <Leaders rows={d.leaders || []} />
         : !rows.length ? (
         <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">
@@ -343,8 +344,9 @@ export function Comments({ id, lib }) {
 }
 
 /* Every reader who spoke up, with who they are and what they asked about: warm leads. */
-function Leads({ leads, lib, onFollow }) {
+function Leads({ leads, lib, onFollow, denied }) {
   const [only, setOnly] = useState("open");
+  if (denied) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">Leads show readers' contact details, so they are visible to the workspace owner and to colleagues with Manager or Senior leadership access.</p>;
   if (!leads.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">Readers who comment or ask SDU about a page appear here, with their role, company and topic, so the right person at SDU can follow up.</p>;
   const shown = only === "open" ? leads.filter((x) => !x.followed_up) : only === "feature" ? leads.filter((x) => x.feature_ok) : leads;
   const csv = () => {

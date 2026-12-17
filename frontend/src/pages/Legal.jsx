@@ -77,22 +77,23 @@ export function Privacy() {
         <p><b>Account holders:</b> name, work email, organisation name, a securely hashed password, and the date you accepted our terms.</p>
         <p><b>Readers of published flipbooks:</b> an anonymous browser identifier, pages viewed, time spent, whether the flipbook was opened by link or on a website, and approximate location derived from the network address. We do not ask readers for their names unless a customer chooses to.</p>
         <p><b>Readers who sign up on a library:</b> name, email, organisation and, if they choose, their sector and the topics they follow, used to show the updates on those topics first. Pages they save, notes they write and Ask answers they keep on "My desk" are stored for them alone: the publisher's dashboard does not show them. Highlights work the same way. A reader can remove any of it from their desk at any time, and removing a reader from a library also removes their desk.</p>
+        <p><b>What the publisher sees about a known reader:</b> for readers who register, subscribe, give their email to open older issues, or open a link from the publisher's own issue email (which carries their email address), the publisher sees which issues they opened, roughly how long they read, which PDFs they downloaded, the questions they asked, and the topics these suggest they follow. This is used to send each reader the updates relevant to them and to follow up on their questions. Only the workspace owner and colleagues given Manager or Senior leadership access can see readers' contact details and this history.</p>
         <p><b>Comments on pages:</b> a reader chooses who sees each comment. "Just for me" stays on their desk. "Ask SDU privately" is seen only by the reader and the publisher's team, who may reply. "Share with all readers" shows the comment to everyone using the library once a moderator has approved it, with the reader's first name and initial, and the designation and sector they choose to give. Their company is shown only if they tick "Show my company". The publisher's team sees the reader's full name, company and email with each comment, so the right person can follow up, and may feature a question in a later issue only where the reader ticked that they agree. Readers and the team can mark comments as helpful; these marks are counted to recognise the team members who help readers most. The publisher's team can also leave comments for their colleagues, for managers and above only, or for all readers. A reader can delete their own comments at any time, and removing a reader from a library also removes their comments.</p>
       </S>
       <S h="Why we use it">
         <p>To run your account, publish your flipbooks, show you reading statistics, keep the service secure, and contact you about the service.</p>
       </S>
       <S h="Where it is stored">
-        <p>Application servers in Singapore (Render), database in Mumbai, India (MongoDB Atlas), and files in the United States (Backblaze B2). These providers process data only on our instructions.</p>
+        <p>Application servers in Singapore (Render), database in Mumbai, India (MongoDB Atlas), and files in the United States (Backblaze B2). Questions typed into Ask, together with the issue text needed to answer them, are sent to Google (the Gemini API) to write the answer; audio briefings are voiced the same way. We do not send readers' names or email addresses to Google; a reader's chosen sector may be included so the answer fits them. These providers process data only on our instructions.</p>
       </S>
       <S h="Who we share it with">
         <p>We do not sell personal data. Reading statistics for a workspace are shown only to that workspace. We share data with the hosting providers above and where the law requires.</p>
       </S>
       <S h="How long we keep it">
-        <p>Account data for as long as the account is open, and up to 30 days after closure. Reader statistics for as long as the related flipbook exists.</p>
+        <p>Account data for as long as the account is open, and up to 30 days after closure. A known reader's details and reading history until the reader deletes them or the publisher removes the reader. Anonymous reader statistics for as long as the related flipbook exists.</p>
       </S>
       <S h="Your choices">
-        <p>You can ask to see, correct or delete your personal data by writing to {CONTACT}. Customers are responsible for requests from readers they have identified through their own lists.</p>
+        <p>A reader can delete their details, desk, comments and reading history at any time from My desk ("Delete my details and everything on my desk"). You can also ask to see, correct or delete your personal data, or raise a concern, by writing to {CONTACT}; we reply within 30 days. Customers are responsible for requests from readers they have identified through their own lists.</p>
       </S>
     </Page>
   );

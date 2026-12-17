@@ -333,3 +333,62 @@ def test_designations_are_each_persons_own(app):
     assert c.post(U, headers=staff, json={**base, "body": "b"}).json()["author_title"] == "Senior Associate"
     team = {m["user_id"]: m for m in c.get("/api/team", headers=owner).json()["members"]}
     assert team["u3"]["title"] == "Director" and team["u1"]["level"] == "manager"
+
+
+def test_removed_colleague_loses_access_at_once(app):
+    c, server, loop = app
+    owner = _staff(server, loop, "u3", "Om Owner", role="owner")
+    gone = _staff(server, loop, "u9", "Gina Gone", level="manager")
+    assert c.get("/api/libraries/L1/subscribers", headers=gone).status_code == 200
+    assert c.delete("/api/team/u9", headers=owner).status_code == 200
+    # the 30-day sign-in token is still valid, but the membership behind it is gone
+    assert c.get("/api/libraries/L1/subscribers", headers=gone).status_code == 401
+    assert c.get("/api/libraries", headers=gone).status_code == 401
+    # a reader token never opens the dashboard
+    tok = c.post("/api/public/libraries/comm/reader", json={"name": "Asha", "email": "asha@example.com"}).json()["token"]
+    assert c.get("/api/libraries", headers={"Authorization": "Bearer " + tok}).status_code == 401
+
+
+def test_reader_data_is_for_owner_and_managers(app):
+    c, server, loop = app
+    staff = _staff(server, loop, "u1", "Sam Staff")
+    mgr = _staff(server, loop, "u2", "Mo Manager", level="manager")
+    owner = _staff(server, loop, "u3", "Om Owner", role="owner")
+    tok = c.post("/api/public/libraries/comm/register", json={"name": "Asha Rao", "email": "asha@example.com", "password": "pass-word-1"}).json()["token"]
+    c.post("/api/public/libraries/comm/comments", headers={"X-Reader": tok}, json={"flipbook_id": "F1", "page": 1, "body": "Does this apply to us?", "audience": "firm"})
+    assert c.get("/api/libraries/L1/subscribers", headers=staff).status_code == 403
+    assert c.delete("/api/flipbooks/F1", headers=staff).status_code == 403
+    for h in (mgr, owner):
+        assert c.get("/api/libraries/L1/subscribers", headers=h).status_code == 200
+    d = c.get("/api/libraries/L1/comments", headers=staff).json()
+    assert d["leads"] == [] and d["can_see_leads"] is False and len(d["shared"]) == 1  # staff can still answer the question
+    d = c.get("/api/libraries/L1/comments", headers=mgr).json()
+    assert d["leads"][0]["email"] == "asha@example.com" and d["can_see_leads"] is True
+
+
+def test_typing_someones_email_does_not_change_their_details(app):
+    c, server, loop = app
+    c.post("/api/public/libraries/comm/reader", json={"name": "Asha Rao", "email": "asha@example.com", "organisation": "Rao & Co", "interests": ["GST"]})
+    c.post("/api/public/libraries/comm/reader", json={"name": "Mallory", "email": "asha@example.com", "organisation": "Evil Ltd", "interests": ["FEMA"]})
+    c.post("/api/public/libraries/comm/subscribe", json={"name": "Mallory", "email": "asha@example.com", "organisation": "Evil Ltd"})
+    sub = loop.run_until_complete(server.db.subscribers.find_one({"email": "asha@example.com"}))
+    assert sub["name"] == "Asha Rao" and sub["organisation"] == "Rao & Co" and sub["interests"] == ["GST"]
+    # one network can add only a few unknown addresses through the email link
+    made = [c.post("/api/public/libraries/comm/link", json={"e": f"x{i}@example.com"}).json()["token"] for i in range(7)]
+    assert sum(1 for t in made if t) == 5
+
+
+def test_reader_deletes_everything(app):
+    c, server, loop = app
+    tok = c.post("/api/public/libraries/comm/register", json={"name": "Asha Rao", "email": "asha@example.com", "password": "pass-word-1"}).json()["token"]
+    sid = server.read_reader(tok)["sid"]
+    c.post("/api/public/libraries/comm/desk", headers={"X-Reader": tok}, json={"kind": "page", "flipbook_id": "F1", "page": 1})
+    c.post("/api/public/libraries/comm/comments", headers={"X-Reader": tok}, json={"flipbook_id": "F1", "page": 1, "body": "Hello", "audience": "firm"})
+    loop.run_until_complete(server.db.readlog.insert_one({"sid": sid, "flipbook_id": "F1", "library_id": "L1", "pages": [1]}))
+    loop.run_until_complete(server.db.asks.insert_one({"library_id": "L1", "sid": sid, "question": "Q?", "created_at": "2026-12-01"}))
+    # a token from a typed email (not their own) can't delete them
+    other = c.post("/api/public/libraries/comm/link", json={"e": "asha@example.com"}).json()["token"]
+    assert c.delete("/api/public/libraries/comm/me", headers={"X-Reader": other}).status_code == 403
+    assert c.delete("/api/public/libraries/comm/me", headers={"X-Reader": tok}).status_code == 200
+    for coll in ("subscribers", "desk", "comments", "readlog", "asks"):
+        assert loop.run_until_complete(getattr(server.db, coll).count_documents({"$or": [{"id": sid}, {"sid": sid}]})) == 0, coll
