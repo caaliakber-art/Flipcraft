@@ -2554,11 +2554,18 @@ function InstallPrompt({ slug, lib, embed }) {
   const [done, setDone] = useState(false);
   const key = `flipcraft_install_${slug}`;
   const title = `${shortName(lib.brand?.name) ? shortName(lib.brand?.name) + " " : ""}${lib.title.split(" ").slice(-1)[0]}`;
+  const mono = (shortName(lib.brand?.name) || lib.title.slice(0, 1)).slice(0, 3);
+  const fill = /^#[0-9a-f]{6}$/i.test(lib.brand?.color || "") ? lib.brand.color : "#204262";
   useEffect(() => {
     const head = document.head;
     const add = (tag, attrs) => { const el = document.createElement(tag); Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v)); el.dataset.lib = "1"; head.appendChild(el); return el; };
     add("link", { rel: "manifest", href: `${API}/manifest/${slug}.webmanifest`, crossorigin: "anonymous" });
     add("link", { rel: "apple-touch-icon", href: `${API}/icon/${slug}/180.png` });
+    // the tab icon: the firm's initials on its colour, which stays readable at 16 pixels
+    const fs = mono.length >= 3 ? 26 : mono.length === 2 ? 32 : 40;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${fill}"/><text x="32" y="33" font-family="Arial,Helvetica,sans-serif" font-weight="700" font-size="${fs}" fill="#fff" text-anchor="middle" dominant-baseline="central" letter-spacing="-0.5">${mono.replace(/[<&>"]/g, "")}</text></svg>`;
+    add("link", { rel: "icon", type: "image/svg+xml", href: `data:image/svg+xml,${encodeURIComponent(svg)}` });
+    add("link", { rel: "alternate icon", type: "image/png", href: `${API}/icon/${slug}/192.png` });
     add("meta", { name: "apple-mobile-web-app-capable", content: "yes" });
     add("meta", { name: "mobile-web-app-capable", content: "yes" });
     add("meta", { name: "apple-mobile-web-app-title", content: title });
@@ -2569,7 +2576,7 @@ function InstallPrompt({ slug, lib, embed }) {
     window.addEventListener("beforeinstallprompt", onPrompt);
     window.addEventListener("appinstalled", () => setDone(true));
     return () => { window.removeEventListener("beforeinstallprompt", onPrompt); head.querySelectorAll("[data-lib]").forEach((n) => n.remove()); };
-  }, [slug, title]);
+  }, [slug, title, mono, fill]);
   useEffect(() => {
     const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
     const phone = window.matchMedia("(max-width: 820px) and (pointer: coarse)").matches;
