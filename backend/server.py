@@ -162,6 +162,9 @@ def read_reader(token: Optional[str]) -> Optional[dict]:
         return None
 
 
+ASK_FREE = 2  # questions a day a visitor can ask before registering
+
+
 def gate_on(lib: dict) -> bool:
     return lib.get("archive_gate", True) is not False
 
@@ -1891,7 +1894,8 @@ async def library_pages(slug: str) -> Optional[dict]:
     meta = {i["flipbook_id"]: i for i in lib.get("items", [])}
     ready = {b["id"]: b async for b in db.flipbooks.find({"id": {"$in": list(meta)}, "is_deleted": False, "status": "ready"}, {"_id": 0, "id": 1, "thumbs": 1})}
     pages = [{**p, "text": clean_page_text(p["text"])} async for p in db.pagetext.find({"flipbook_id": {"$in": list(ready)}}, {"_id": 0})]
-    entry = {"at": datetime.now(timezone.utc), "meta": meta, "ready": ready, "pages": pages}
+    entry = {"at": datetime.now(timezone.utc), "meta": meta, "ready": ready, "pages": pages,
+             "lib_id": lib["id"], "gate": gate_on(lib), "public_fid": await public_fid_of(lib)}
     search_cache[slug] = entry
     return entry
 
@@ -1912,8 +1916,16 @@ def make_snippet(text: str, terms: List[str], width: int = 220) -> str:
     return ("…" if start else "") + snip.strip() + ("…" if start + width < len(text) else "")
 
 
+def lock_results(data: dict, results: List[dict], x_reader: Optional[str], authorization: Optional[str] = None) -> List[dict]:
+    """Past issues are for registered readers: a visitor still sees where a match is, but not its text."""
+    rd = read_reader(x_reader)
+    if not data.get("gate") or (rd and rd.get("lib") == data.get("lib_id")) or read_token(authorization):
+        return results
+    return [r if r["flipbook_id"] == data.get("public_fid") else {**r, "snippet": "", "locked": True} for r in results]
+
+
 @api.get("/public/libraries/{slug}/search")
-async def search_library(slug: str, q: str = ""):
+async def search_library(slug: str, q: str = "", x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     q = q.strip()[:120]
     if len(q) < 2:
         return {"query": q, "results": []}
@@ -1938,7 +1950,7 @@ async def search_library(slug: str, q: str = ""):
         results.append({"flipbook_id": p["flipbook_id"], "page": p["page"], "label": m.get("label", ""), "kind": m.get("kind", ""),
                         "date": m.get("date", ""), "thumb": thumbs[p["page"]] if p["page"] < len(thumbs) else "",
                         "snippet": make_snippet(p["text"], words), "score": round(score, 1)})
-    return {"query": q, "terms": words, "results": results}
+    return {"query": q, "terms": words, "results": lock_results(data, results, x_reader, authorization)}
 
 
 # Related pages: other issues that share this page's most distinctive terms (TF-IDF, no AI).
@@ -1975,7 +1987,7 @@ def build_vectors(data: dict) -> dict:
 
 
 @api.get("/public/libraries/{slug}/related")
-async def related_pages(slug: str, flipbook_id: str, page: int = 1):
+async def related_pages(slug: str, flipbook_id: str, page: int = 1, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     data = await library_pages(slug)
     if data is None:
         raise HTTPException(status_code=404, detail="Library not found")
@@ -2012,7 +2024,7 @@ async def related_pages(slug: str, flipbook_id: str, page: int = 1):
                     "snippet": make_snippet(texts.get((fid, pg), ""), terms, 150), "score": round(s, 3)})
         if len(out) >= 4:
             break
-    return {"results": out}
+    return {"results": lock_results(data, out, x_reader, authorization)}
 
 
 class ReaderIn(BaseModel):
@@ -2924,6 +2936,8 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
         raise HTTPException(status_code=503, detail="Ask isn't available on this library.")
     if await over_limit(f"askday:{lib['id']}", ASK_PER_DAY, 86400):
         raise HTTPException(status_code=429, detail="Ask is taking a short break. Search still works across every issue, and Ask will be back soon.")
+    if not sid and gate_on(lib) and await over_limit(f"askfree:{lib['id']}:{client_ip(request)}", ASK_FREE, 86400):
+        raise HTTPException(status_code=401, detail="ask_register")
     if await over_limit(f"ask:{client_ip(request)}", ASK_PER_HOUR, 3600):
         raise HTTPException(status_code=429, detail="Let's pause here for a little while. You can keep searching every issue in the meantime.")
 

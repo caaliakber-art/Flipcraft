@@ -303,3 +303,18 @@ def test_public_identity_helpful_badges_and_leads(app):
     assert lead["email"] == "rahul@nbfc.example" and lead["designation"] == "CFO" and lead["feature_ok"] and lead["answered"] and lead["topic"] == "GST"
     assert d["leaders"][0]["answers"] == 3 and d["leaders"][0]["helpful"] == 1
     assert c.post(f"/api/libraries/L1/comments/{q['id']}/followup", headers=owner, json={"done": True}).json()["followed_up"]["by"] == "Om Owner"
+
+
+def test_past_issue_matches_are_for_registered_readers(app):
+    c, server, loop = app
+    loop.run_until_complete(server.db.libraries.update_one({"id": "L1"}, {"$push": {"items": {"flipbook_id": "F0", "label": "Dec 2026", "date": "2026-12", "shelf": "monthly"}}}))
+    loop.run_until_complete(server.db.flipbooks.insert_one({"id": "F0", "is_deleted": False, "status": "ready", "toc": []}))
+    loop.run_until_complete(server.db.pagetext.insert_many([{"flipbook_id": "F0", "page": 2, "text": "Guarantee valuation under GST explained"},
+                                                            {"flipbook_id": "F1", "page": 2, "text": "Earlier note on guarantee valuation for GST"}]))
+    server.search_cache.clear()
+    res = {r["flipbook_id"]: r for r in c.get("/api/public/libraries/comm/search", params={"q": "guarantee valuation"}).json()["results"]}
+    assert res["F0"]["snippet"] and not res["F0"].get("locked")
+    assert res["F1"]["locked"] and res["F1"]["snippet"] == ""
+    tok = c.post("/api/public/libraries/comm/register", json={"name": "Kiran", "email": "k@example.com", "password": "longenough1"}).json()["token"]
+    res = {r["flipbook_id"]: r for r in c.get("/api/public/libraries/comm/search", params={"q": "guarantee valuation"}, headers={"X-Reader": tok}).json()["results"]}
+    assert res["F1"]["snippet"] and not res["F1"].get("locked")
