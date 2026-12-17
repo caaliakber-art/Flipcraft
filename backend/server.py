@@ -642,9 +642,9 @@ async def team_list(authorization: Optional[str] = Header(None)):
     async for x in db.members.find({"workspace_id": m["workspace_id"]}, {"_id": 0}):
         u = await db.users.find_one({"id": x["user_id"]}, {"_id": 0, "id": 1, "name": 1, "email": 1})
         if u:
-            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"),
+            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"), "title": x.get("title", ""),
                          "level": "partner" if x.get("role") == "owner" else x.get("level", "staff"), "moderator": x.get("role") == "owner" or bool(x.get("moderator"))})
-    return {"members": rows, "can_manage": m.get("role") == "owner"}
+    return {"members": rows, "can_manage": m.get("role") == "owner", "me": user["id"]}
 
 
 @api.post("/team")
@@ -666,6 +666,19 @@ async def team_add(body: MemberIn, authorization: Optional[str] = Header(None)):
 class MemberRoleIn(BaseModel):
     level: Optional[Literal["staff", "manager", "partner"]] = None
     moderator: Optional[bool] = None
+    title: Optional[str] = Field(None, max_length=60)
+
+
+class TitleIn(BaseModel):
+    title: str = Field("", max_length=60)
+
+
+@api.put("/team/me")
+async def team_my_title(body: TitleIn, authorization: Optional[str] = Header(None)):
+    """Each colleague sets their own designation, shown beside their comments (Director, Senior Associate...)."""
+    user, m = await caller(authorization)
+    await db.members.update_one({"workspace_id": m["workspace_id"], "user_id": user["id"]}, {"$set": {"title": " ".join(body.title.split())}})
+    return {"ok": True}
 
 
 @api.put("/team/{uid}")
@@ -675,9 +688,11 @@ async def team_role(uid: str, body: MemberRoleIn, authorization: Optional[str] =
     if m.get("role") != "owner":
         raise HTTPException(status_code=403, detail="Only the workspace owner can change roles")
     mem = await db.members.find_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"_id": 0})
-    if not mem or mem.get("role") == "owner":
+    if not mem:
         raise HTTPException(status_code=404, detail="Member not found")
-    upd = {k: v for k, v in (("level", body.level), ("moderator", body.moderator)) if v is not None}
+    upd = {} if mem.get("role") == "owner" else {k: v for k, v in (("level", body.level), ("moderator", body.moderator)) if v is not None}
+    if body.title is not None:
+        upd["title"] = " ".join(body.title.split())
     if upd:
         await db.members.update_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"$set": upd})
     return {"ok": True}
@@ -2353,7 +2368,8 @@ async def desk_email(slug: str, body: DeskEmailIn, request: Request):
 # for managers and partners only, or for every reader (approved by a moderator, or at once
 # when they are one), reply in threads and endorse each other's comments.
 LEVELS = {"staff": 1, "manager": 2, "partner": 3}
-LEVEL_NAMES = {"staff": "SDU team", "manager": "Manager", "partner": "Partner"}
+LEVEL_NAMES = {"staff": "Team member", "manager": "Manager", "partner": "Senior leadership"}  # access, not a job title
+OLD_LEVEL_TITLES = {"SDU team", "Manager", "Partner"}
 AUDIENCES = {"reader": {"firm", "public"}, "staff": {"firm", "managers", "public"}}
 
 
@@ -2365,7 +2381,8 @@ async def viewer_of(lib: dict, x_reader: Optional[str], authorization: Optional[
         if m and u:
             owner = m.get("role") == "owner"
             level = "partner" if owner else (m.get("level") if m.get("level") in LEVELS else "staff")
-            return {"kind": "staff", "uid": claims["uid"], "name": u["name"], "level": level, "moderator": owner or bool(m.get("moderator"))}
+            return {"kind": "staff", "uid": claims["uid"], "name": u["name"], "level": level, "moderator": owner or bool(m.get("moderator")),
+                    "title": m.get("title", "")}
     rd = read_reader(x_reader)
     if rd and rd.get("lib") == lib["id"]:
         sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0, "name": 1, "designation": 1, "industry": 1, "organisation": 1, "show_company": 1})
@@ -2417,6 +2434,8 @@ def comment_view(c: dict, v: dict, badges: Optional[Dict[str, List[str]]] = None
             out["author_name"] = short_name(c.get("author_name", ""))
     else:
         out["author_badges"] = (badges or {}).get(c.get("uid", ""), [])
+        if out.get("author_title") in OLD_LEVEL_TITLES:
+            out["author_title"] = ""  # early comments carried an access level, not the person's designation
     out["helpful"] = len(c.get("helpful_by", []))
     out["helped"] = v["kind"] in ("staff", "reader") and reader_key(v) in c.get("helpful_by", [])
     out["endorsed_by"] = [e["name"] for e in c.get("endorsed_by", [])]
@@ -2486,7 +2505,7 @@ async def comment_add(slug: str, body: CommentIn, request: Request, x_reader: Op
            "body": body.body.strip(), "audience": audience, "status": status, "parent": body.parent or None,
            "author_kind": v["kind"], "author_name": v.get("name") or "A reader", "created_at": now_iso(), "endorsed_by": []}
     if v["kind"] == "staff":
-        doc.update({"uid": v["uid"], "author_title": LEVEL_NAMES[v["level"]]})
+        doc.update({"uid": v["uid"], "author_title": v.get("title", "")})  # each colleague's own designation, never assumed
     else:
         doc.update({"sid": v["sid"], "author_role": v.get("designation", ""), "author_company": v.get("company", ""),
                     "author_sector": v.get("industry", "") if v.get("industry") in personal.INDUSTRIES and v.get("industry") != "Other" else "",
@@ -2543,7 +2562,7 @@ async def staff_stats(lid: str, days: int = 30) -> Dict[str, dict]:
     reader_roots = {r["id"] async for r in db.comments.find({"id": {"$in": list(parents)}, "author_kind": "reader"}, {"_id": 0, "id": 1})}
     st: Dict[str, dict] = {}
     for c in rows:
-        x = st.setdefault(c["uid"], {"uid": c["uid"], "name": c.get("author_name", ""), "title": c.get("author_title", ""), "answers": 0, "helpful": 0, "endorsed": 0, "posts": 0})
+        x = st.setdefault(c["uid"], {"uid": c["uid"], "name": c.get("author_name", ""), "title": "" if c.get("author_title") in OLD_LEVEL_TITLES else c.get("author_title", ""), "answers": 0, "helpful": 0, "endorsed": 0, "posts": 0})
         x["posts"] += 1
         if c.get("parent") in reader_roots or (not c.get("parent") and c.get("audience") == "public"):
             x["answers"] += 1

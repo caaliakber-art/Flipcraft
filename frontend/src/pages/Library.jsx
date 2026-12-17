@@ -440,8 +440,8 @@ function KeepAnswer({ t }) {
   const kept = desk.items.some((d) => d.kind === "answer" && d.q === t.q && d.a === t.answer);
   return (
     <button onClick={() => !kept && desk.add({ kind: "answer", q: t.q, a: t.answer, sources: (t.sources || []).map((s) => ({ flipbook_id: s.flipbook_id, page: s.page, n: s.n })) }, "Answer kept on your desk")}
-      className={`float-right -mt-1 ml-2 h-7 px-2.5 rounded-full text-[12px] flex items-center gap-1.5 transition-colors ${kept ? "text-[color:var(--mist)]" : "text-white/55 hover:text-white hover:bg-white/10"}`} data-testid="ask-keep" title="Keep this answer on your desk">
-      {kept ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{kept ? "Kept" : "Keep"}
+      className={`h-8 px-3 rounded-full text-[12.5px] flex items-center gap-1.5 transition-colors border ${kept ? "border-[rgba(157,184,212,0.4)] text-[color:var(--mist)]" : "border-white/15 text-white/80 hover:text-white hover:bg-white/10"}`} data-testid="ask-keep" title="Keep this answer on your desk">
+      {kept ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{kept ? "On your desk" : "Keep on my desk"}
     </button>
   );
 }
@@ -1181,7 +1181,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
               );
             }))}
           {tab === "answers" && (answers.length === 0
-            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Answers you keep from Ask appear here, with their sources, so you can come back to them.</p>
+            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Answers you keep from Ask appear here, with their sources. After Ask answers you, tap "Keep on my desk" under the answer.</p>
             : answers.map((d) => (
               <div key={d.id} className="rounded-2xl bg-white/[0.05] border border-white/[0.08] p-3.5" data-testid="desk-answer">
                 <p className="text-[13.5px] text-white/60 pl-3 border-l-2 border-[rgba(157,184,212,0.6)]">{d.q}</p>
@@ -1205,11 +1205,11 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
 
 /* ------------------------------------------------------------------ comments
    Conversation on a page: readers ask SDU privately or share with everyone (after review);
-   the SDU team talks among itself, for managers and partners, or to every reader. */
+   the SDU team talks among itself, for managers and above, or to every reader. */
 const staffHeaders = () => { const t = getToken(); return t ? { Authorization: `Bearer ${t}` } : {}; };
 const AUD = {
   firm: { reader: "Ask SDU privately", staff: "SDU team", badge: { reader: "Between you and SDU", staff: "SDU team" }, icon: LockIcon, hint: { reader: "Only you and the SDU team see this, and they can reply here.", staff: "Everyone at SDU can see this." } },
-  managers: { staff: "Managers and partners", badge: { staff: "Managers and partners" }, icon: ShieldCheck, hint: { staff: "Only managers and partners at SDU can see this." } },
+  managers: { staff: "Managers and above", badge: { staff: "Managers and above" }, icon: ShieldCheck, hint: { staff: "Only managers and senior leadership at SDU can see this." } },
   public: { reader: "Share with all readers", staff: "All readers", badge: { reader: "All readers", staff: "All readers" }, icon: Globe2, hint: { reader: "Everyone reading the Communique sees it once SDU has looked it over.", staff: "Every reader sees this." } },
   mine: { reader: "Just for me", icon: StickyNote, hint: { reader: "A private note on your desk. Nobody else sees it." } },
 };
@@ -1250,7 +1250,7 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
       <div className="flex items-center gap-2 flex-wrap">
         <span className={`w-6 h-6 rounded-full grid place-items-center text-[11px] font-medium shrink-0 ${staff ? "bg-[#9db8d4] text-[color:var(--ink)]" : "bg-white/15 text-white"}`}>{(c.author_name || "?").slice(0, 1).toUpperCase()}</span>
         <span className="text-[13.5px] text-white">{c.mine ? "You" : c.author_name}</span>
-        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]" data-testid="sdu-badge"><ShieldCheck className="w-3 h-3" />SDU{c.author_title && c.author_title !== "SDU team" ? `, ${c.author_title}` : ""}</span>}
+        {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]" data-testid="sdu-badge"><ShieldCheck className="w-3 h-3" />SDU{c.author_title ? `, ${c.author_title}` : ""}</span>}
         {staff && (c.author_badges || []).map((b) => <span key={b} className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]" data-testid="staff-badge"><Award className="w-3 h-3" />{b}</span>)}
         <span className="lib-cond text-[11.5px] text-white/40">{fmtDate((c.created_at || "").slice(0, 10))}</span>
         {!reply && aud && <span className="ml-auto lib-cond text-[11px] text-white/50 flex items-center gap-1" title={aud.hint?.[viewer?.kind] || ""}><aud.icon className="w-3 h-3" />{c.status === "pending" ? "Waiting for SDU's review" : (aud.badge?.[viewer?.kind] || aud.badge?.staff)}</span>}

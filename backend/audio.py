@@ -40,7 +40,7 @@ SCRIPT_SCHEMA = {
 
 def script_prompt(firm: str, short: str, title: str, issue: str) -> str:
     return f"""You write the spoken audio briefing for "{title}", {issue}, a regulatory update published by {firm} ({short}), a firm of chartered accountants in India.
-It should sound like a senior partner at {short} giving colleagues and clients a quick heads-up on a call, not like a podcast host or an AI summary.
+It should sound like a senior professional at {short} giving colleagues and clients a quick heads-up on a call, not like a podcast host or an AI summary.
 Write a script that one person reads aloud in about 2 to 3 minutes (330 to 420 words in total), from the PAGES given.
 
 Structure, as sections:
