@@ -313,7 +313,9 @@ function HitGroup({ group, lib, terms, onOpen }) {
       {group.slice(0, 4).map((r) => (
         <button key={r.page} onClick={() => onOpen(meta, r.page, terms)} className="w-full text-left px-3 py-2.5 hover:bg-white/[0.07] focus-visible:bg-white/[0.07] focus:outline-none transition-colors flex gap-3" data-testid={`search-hit-${r.flipbook_id}-${r.page}`}>
           <span className="lib-cond shrink-0 w-11 text-[12px] text-[color:var(--mist)] pt-0.5">Page {r.page + 1}</span>
-          <span className="text-[13.5px] leading-relaxed text-white/80 line-clamp-3">{highlight(r.snippet, terms)}</span>
+          {r.locked
+            ? <span className="text-[13.5px] leading-relaxed text-white/60 flex items-center gap-1.5" data-testid="search-hit-locked"><Lock className="w-3.5 h-3.5 shrink-0" />A match in this past issue. Register for free to read it.</span>
+            : <span className="text-[13.5px] leading-relaxed text-white/80 line-clamp-3">{highlight(r.snippet, terms)}</span>}
         </button>
       ))}
     </section>
@@ -341,7 +343,8 @@ function useAsk(slug, current) {
       const { data } = await publicApi.post(`/public/libraries/${slug}/ask`, { question: q, history, flipbook_id: current?.flipbook_id || "" });
       setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, ...data } : t)));
     } catch (e) {
-      setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, error: errMsg(e) } : t)));
+      const join = e?.response?.status === 401 && e.response.data?.detail === "ask_register";
+      setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, error: join ? "" : errMsg(e), join } : t)));
     }
   }, [slug, current, thread, busy, setThread]);
   return { thread, ask, busy, reset: () => setThread([]) };
@@ -443,6 +446,17 @@ function KeepAnswer({ t }) {
   );
 }
 
+/* Ask has given a visitor a taste; registering keeps the answers coming. */
+function AskJoin() {
+  const desk = useDesk();
+  return (
+    <div className="rounded-xl bg-[rgba(157,184,212,0.1)] border border-[rgba(157,184,212,0.25)] p-3.5" data-testid="ask-join">
+      <p className="text-[14px] text-white/90 leading-snug">There's more to ask. Register for free to keep asking SDU, with answers drawn from every past issue.</p>
+      <button onClick={() => desk.need("ask")} className="mt-2.5 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="ask-join-btn">Register and keep asking</button>
+    </div>
+  );
+}
+
 function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "us";
   const [sent, setSentState] = useState(() => !!askThreads[`${slug}:sent`]);
@@ -460,6 +474,7 @@ function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
           <p className="text-[14px] text-white/60 leading-snug pl-3 border-l-2 border-[rgba(157,184,212,0.6)]">{t.q}</p>
           {t.loading && <p className="flex items-center gap-2 text-[13.5px] text-white/55"><Loader2 className="w-4 h-4 animate-spin" />Reading the issues...</p>}
           {t.error && <p className="text-[13.5px] text-amber-200/90" data-testid="ask-error">{t.error}</p>}
+          {t.join && <AskJoin />}
           {t.answer && (
             <div className="rounded-xl bg-white/[0.05] border border-white/[0.07] p-3.5 space-y-3 lib-swap" data-testid="ask-answer">
               <AnswerText text={t.answer} sources={t.sources} lib={lib} onOpen={onOpen} />
@@ -582,7 +597,7 @@ function SearchPanel({ slug, lib, current, readPage, onOpen, onClose, autoFocus 
                   <button key={r.flipbook_id + r.page} onClick={() => onOpen(meta, r.page, r.terms)} className="w-full text-left rounded-xl px-2.5 py-2.5 hover:bg-white/[0.07] focus-visible:bg-white/[0.07] focus:outline-none transition-colors flex gap-3 lib-swap" data-testid={`related-${r.flipbook_id}-${r.page}`}>
                     <img src={fileUrl(r.thumb)} alt="" className="w-9 shrink-0 self-start rounded-[2px] shadow-md bg-white" />
                     <span className="min-w-0">
-                      <span className="block text-[13.5px] font-medium">{issueName(meta)}<span className="lib-cond font-normal text-[12px] text-[color:var(--mist)] ml-2">Page {r.page + 1}</span></span>
+                      <span className="block text-[13.5px] font-medium">{issueName(meta)}<span className="lib-cond font-normal text-[12px] text-[color:var(--mist)] ml-2">Page {r.page + 1}</span>{r.locked && <Lock className="inline w-3 h-3 ml-1.5 -mt-0.5 text-white/45" aria-label="For registered readers" />}</span>
                       <span className="block text-[13px] leading-snug text-white/70 line-clamp-2 mt-0.5">{there ? there.title : highlight(r.snippet, r.terms)}</span>
                       {r.terms?.length > 0 && <span className="lib-cond block text-[11.5px] text-white/40 mt-1 truncate">Shared terms: {r.terms.slice(0, 3).join(", ")}</span>}
                     </span>
@@ -967,6 +982,7 @@ const JOIN_COPY = {
   highlight: ["Keep this passage", "Highlight what matters and find it again, with your notes, on any device."],
   save: ["Keep this page for later", "Save pages and write private notes beside them, ready on any device."],
   note: ["Make a note of it", "Write private notes beside any page and find them again on any device."],
+  ask: ["Keep asking SDU", "Ask anything about the Communique and get answers drawn from every issue, with the page each point comes from."],
   desk: ["Your own desk", "Save pages, highlight passages, keep notes and answers, all in one place on every device you use."],
 };
 const JOIN_PERKS = ["Highlights and private notes, on every device", "Ask SDU about any passage and get the reply on the page", "Updates on the topics you follow, first"];
