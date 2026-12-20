@@ -4695,7 +4695,7 @@ export default function Library({ embed = false }) {
 
               </div>
               {curShelf === "monthly" && (
-                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start" data-testid="deck-side">
+                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start lg:relative lg:z-30 lg:-mt-[49px] lg:pt-3 lg:top-0" data-testid="deck-side">
                   <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} narrow />
                   {deskOk && deskItems.length > 0 && (
                     <button onClick={desk.open} className="mt-5 w-full rounded-2xl lib-glass px-4 py-3 flex items-center gap-3 text-left hover:bg-white/[0.12]" data-testid="side-desk">
