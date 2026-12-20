@@ -1423,6 +1423,107 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
   );
 }
 
+/* ------------------------------------------------------------------ your profile
+   A registered reader's own page: their details, how they're shown, the industries and
+   topics that lead every visit, the issue emails, and their account. All of it can be
+   changed at any time. */
+function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin }) {
+  const own = profile?.own !== false;
+  const init = useCallback(() => ({
+    name: profile?.name || "", designation: profile?.designation || "", organisation: profile?.organisation || "", show_company: !!profile?.show_company,
+    industries: profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : [],
+    interests: profile?.interests || [], newsletter: !!profile?.newsletter,
+  }), [profile]);
+  const [f, setF] = useState(init);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const dirty = JSON.stringify(f) !== JSON.stringify(init());
+  // topics already on their profile stay pickable even if the shelf doesn't list them; topics their reading suggests are offered
+  const all = [...topics, ...f.interests.filter((t) => !topics.some(([x]) => x.toLowerCase() === t.toLowerCase())).map((t) => [t, 0])];
+  const suggested = (profile?.also || []).filter((t) => !f.interests.some((x) => x.toLowerCase() === t.toLowerCase())).slice(0, 5);
+  const save = async () => {
+    setBusy(true);
+    const body = own ? { ...f, name: f.name.trim() } : { industries: f.industries, interests: f.interests };
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, body); onSaved(data); toast.success("Saved. Your page now follows these choices."); }
+    catch (e) { if (e?.response?.status === 403) onJoin(); else toast.error(errMsg(e)); }
+    setBusy(false);
+  };
+  const field = "w-full h-10 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[14px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
+  const label = "lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)] mb-2";
+  const initials = (profile?.name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+  return (
+    <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Your profile" data-testid="profile-panel">
+      <button className="absolute inset-0 w-full h-full bg-[#081320]/70 backdrop-blur-[2px] cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
+      <aside className="lib-solid relative h-full w-[min(460px,100%)] flex flex-col rounded-l-3xl">
+        <div className="p-6 pb-4 flex items-start gap-4 border-b border-white/[0.07]">
+          <span className="w-12 h-12 rounded-full bg-[rgba(157,184,212,0.22)] grid place-items-center text-[17px] shrink-0">{initials}</span>
+          <div className="min-w-0 flex-1">
+            <p className="lib-cond text-[13px] text-[color:var(--mist)]">Your profile</p>
+            <h2 className="text-[22px] font-light leading-tight truncate">{profile?.name || "Reader"}</h2>
+            {profile?.email && <p className="text-[13px] text-white/50 truncate">{profile.email}</p>}
+          </div>
+          <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10 shrink-0" aria-label="Close"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto lib-scroll p-6 space-y-7">
+          {lib.industries?.length > 0 && (
+            <section>
+              <p className={label}>Your industries</p>
+              <IndustryPicker lib={lib} value={f.industries} onChange={(v) => setF({ ...f, industries: v })} />
+              <p className="text-[12.5px] text-white/45 mt-2">Up to 3. The first is your sector. Each update is retold for these, and Ask points out what matters for a business like yours.</p>
+            </section>
+          )}
+          {all.length > 0 && (
+            <section>
+              <p className={label}>Topics you follow</p>
+              <TopicPicker topics={all} value={f.interests} onChange={(v) => setF({ ...f, interests: v })} />
+              {suggested.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-[12.5px] text-white/45 mb-1.5">From what you've been reading</p>
+                  <div className="flex flex-wrap gap-2">
+                    {suggested.map((t) => <button key={t} type="button" onClick={() => setF({ ...f, interests: [...f.interests, t] })} className="h-8 px-3 rounded-full border border-dashed border-white/25 text-[13px] text-white/75 hover:bg-white/10" data-testid="profile-suggest">+ {t}</button>)}
+                  </div>
+                </div>
+              )}
+              <p className="text-[12.5px] text-white/45 mt-2">These lead every visit, the dates to act on, and your short audio briefing.</p>
+            </section>
+          )}
+          {own ? (<>
+            <section className="space-y-2">
+              <p className={label}>Your details</p>
+              <input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" maxLength={120} className={field} data-testid="profile-name" />
+              <input value={f.designation} onChange={(e) => setF({ ...f, designation: e.target.value })} placeholder="Designation, e.g. CFO" maxLength={80} className={field} data-testid="profile-designation" />
+              <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Company" maxLength={160} className={field} data-testid="profile-organisation" />
+              <label className="flex items-center gap-2.5 pt-1 text-[13.5px] text-white/80 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} className="w-4 h-4 accent-[#9db8d4]" />Show my company with my comments</label>
+              <p className="text-[12px] text-white/40">Other readers see your first name and initial. Your company stays private unless you tick this.</p>
+            </section>
+            <section>
+              <p className={label}>Issue emails</p>
+              <label className="flex items-center gap-2.5 text-[14px] text-white/85 cursor-pointer"><input type="checkbox" checked={f.newsletter} onChange={(e) => setF({ ...f, newsletter: e.target.checked })} className="w-4 h-4 accent-[#9db8d4]" data-testid="profile-news" />Send me each new issue as it's published</label>
+            </section>
+          </>) : (
+            <section className="rounded-2xl lib-glass p-4">
+              <p className="text-[14px]">Make this profile yours on every device</p>
+              <p className="text-[13px] text-white/60 mt-1">Register or sign in to keep your details, a desk and your questions, wherever you read.</p>
+              <button onClick={onJoin} className="mt-3 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="profile-join">Register or sign in</button>
+            </section>
+          )}
+          <section className="space-y-2.5 pt-1">
+            <p className={label}>Account</p>
+            {own && <AddPassword slug={slug} change={!!profile?.has_password} onDone={() => onSaved({ ...profile, has_password: true })} />}
+            {own && <DeviceLink slug={slug} />}
+            <button onClick={onSignOut} className="w-full h-10 rounded-full border border-white/15 text-[13.5px] text-white/85 hover:bg-white/10" data-testid="profile-signout">Sign out on this device</button>
+            {own && <ForgetMe slug={slug} />}
+          </section>
+        </div>
+        <div className="p-5 border-t border-white/[0.07] flex items-center gap-3">
+          <span className="flex-1 text-[12px] text-white/45">{dirty ? "You have unsaved changes." : "Change these whenever you like."}</span>
+          <button onClick={save} disabled={busy || !dirty || (own && !f.name.trim())} className="h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium disabled:opacity-50 flex items-center gap-2" data-testid="profile-save">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Save changes</button>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ comments
    Conversation on a page: readers ask SDU privately or share with everyone (after review);
    the SDU team talks among itself, for managers and above, or to every reader. */
@@ -2870,6 +2971,12 @@ export default function Library({ embed = false }) {
   const [resetAsk, setResetAsk] = useState(() => !!(params.get("k") && params.get("reset"))); // arrived from "Forgot password"
   const [pwLater, setPwLater] = useState(false);
   const [tune, setTune] = useState(false); // choosing topics
+  const [profileOpen, setProfileOpen] = useState(false);
+  const signOut = useCallback(() => {
+    try { localStorage.removeItem(READER_KEY(slug)); localStorage.removeItem(SUB_KEY(slug)); } catch { /* private mode */ }
+    setReaderToken(""); setReader(null); setProfile(null); setProfileOpen(false); setSubscribed(false);
+    toast.success("Signed out on this device. Sign in again whenever you like.");
+  }, [slug]);
   const remember = useCallback((r) => {
     try { localStorage.setItem(READER_KEY(slug), JSON.stringify(r)); } catch { /* private mode */ }
     setReaderToken(r.token); setReader(r);
@@ -3155,6 +3262,12 @@ export default function Library({ embed = false }) {
                 <UserPlus className="w-4 h-4" /><span className="hidden sm:inline">Register free</span>
               </button>
             )}
+            {items.length > 0 && !embed && reader && (
+              <button onClick={() => setProfileOpen(true)} className={`h-9 rounded-full flex items-center gap-2 text-[14px] pl-1 pr-1 sm:pr-3.5 hover:bg-white/10 ${profileOpen ? "bg-white/10" : ""}`} title="Your profile: topics, industries and account" data-testid="profile-open">
+                <span className="w-7 h-7 rounded-full bg-[rgba(157,184,212,0.25)] grid place-items-center text-[12px]">{((profile?.name || reader?.name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("")) || "?"}</span>
+                <span className="hidden sm:inline max-w-[110px] truncate">{(profile?.name || reader?.name || "Profile").split(" ")[0]}</span>
+              </button>
+            )}
             {items.length > 0 && !embed && (
               <button onClick={desk.open} className={`h-9 rounded-full flex items-center gap-2 text-[14px] px-2.5 sm:px-3.5 hover:bg-white/10 ${deskOpen ? "bg-white/10" : ""}`} title="Your saved pages, notes and answers" data-testid="desk-open">
                 <NotebookPen className="w-4 h-4" /><span className="hidden sm:inline">My desk</span>{deskOk && deskItems.length > 0 && <span className="lib-cond text-[11.5px] min-w-[18px] h-[18px] px-1 rounded-full bg-[rgba(157,184,212,0.25)] text-white grid place-items-center">{deskItems.length}</span>}
@@ -3183,8 +3296,8 @@ export default function Library({ embed = false }) {
             </main>
           ) : !open && mobile ? (
             <main className={`min-h-0 overflow-y-auto lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`}>
-              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} compact />
-              <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} compact />
+              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
+              <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
               <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
               <MobileBrowse items={shown} latest={latest} onOpen={(x, el) => fly(x, el)} onActive={setFocus} tagline={lib.pitch_title}
                 pitch={{ title: lib.pitch_title, text: lib.pitch_text }} onSubscribe={subscribed ? null : () => setSubOpen("subscribe")}
@@ -3236,8 +3349,8 @@ export default function Library({ embed = false }) {
                 </div>
               </section>
 
-              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} />}
-              {curShelf === "monthly" && <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} />}
+              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
+              {curShelf === "monthly" && <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
 
               {/* topics + shelves */}
               <div ref={shelvesRef} className="scroll-mt-4">
@@ -3339,6 +3452,8 @@ export default function Library({ embed = false }) {
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
         : <DeskJoin slug={slug} lib={lib} reason="edition" topics={topics} onClose={() => setTune(false)} onDone={(r, news) => { remember(r); if (news) setSubscribed(true); setTune(false); }} />)}
+      {profileOpen && profile && <ProfilePanel slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
+        onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }} />}
       {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}
       {profile?.own && (resetAsk || profile.must_change) && !pwLater && (
         <NewPassword slug={slug} onClose={() => { setPwLater(true); setResetAsk(false); }} onDone={() => { setResetAsk(false); setProfile((p) => ({ ...p, has_password: true, must_change: false })); }} />
