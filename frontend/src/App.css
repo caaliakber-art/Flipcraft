@@ -316,6 +316,12 @@
   .lens-card:hover::after { opacity: 1; }
 }
 
+/* full-screen brief deck: solid cards with depth; the top card warms as it is dragged away */
+.reel-card { background: linear-gradient(160deg, #1d3a5c 0%, #132a45 55%, #0f2239 100%); border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08); will-change: transform; }
+.reel-card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: rgba(157, 184, 212, 0.14); opacity: var(--tint, 0); }
+
 @media (prefers-reduced-motion: reduce) {
   .lib-cover, .lib-dock-item, .lib-backdrop, .lib-stack-item, .lib-ask, .lib-ask-inner { transition: none !important; }
   .lens-card { animation: none !important; transition: none !important; }
