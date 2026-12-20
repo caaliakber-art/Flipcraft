@@ -3234,7 +3234,7 @@ export default function Library({ embed = false }) {
   const [readPage, setReadPage] = useState(null);
   const [topic, setTopic] = useState("all");
   const [shelf, setShelf] = useState(() => params.get("shelf") || "");
-  const [view, setViewState] = useState(() => (params.get("view") === "issues" ? "issues" : "home")); // home | issues
+  const [view, setViewState] = useState(() => (params.get("view") === "issues" || (params.get("shelf") && !params.get("issue")) ? "issues" : "home")); // home | issues; a shelf link lands on Past issues
   const [readOnce, setReadOnce] = useState(false); // finished an issue this visit
   const [leaving, setLeaving] = useState(false);
   const [subOpen, setSubOpen] = useState(false); // false | "subscribe" | "credentials"
@@ -3352,6 +3352,12 @@ export default function Library({ embed = false }) {
     setParams((p) => { if (v === "issues") p.set("view", "issues"); else p.delete("view"); return p; }, { replace: true });
     browseRef.current?.scrollTo({ top: 0, behavior: "auto" });
   };
+  // This month is always the monthly issue: other shelves (special editions, articles) live
+  // under Past issues, so coming home from one of them goes back to the monthly shelf.
+  const homeShelf = shelfList[0]?.id;
+  useEffect(() => {
+    if (view === "home" && !open && homeShelf && curShelf !== homeShelf) pickShelf(homeShelf);
+  }, [view, open, homeShelf, curShelf]); // eslint-disable-line react-hooks/exhaustive-deps
   const switcher = (dir, cls) => (shelfList.length > 1 ? <ShelfSwitcher key={curShelf} shelves={shelfList} current={curShelf} items={all} onPick={(id) => { pickShelf(id); if (open) { const first = all.find((i) => i.shelf === id); if (first) openIssue(first, 0); } }} dir={dir} className={cls} /> : null);
   const topics = useMemo(() => {
     const c = {};
