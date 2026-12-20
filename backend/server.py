@@ -1182,11 +1182,11 @@ async def library_view(lib: dict, public: bool) -> dict:
                       "cover": (b.get("pages") or [""])[0], "thumb": (b.get("thumbs") or [""])[0],
                       "aspect": (b.get("page_width") or 595) / max(b.get("page_height") or 842, 1),
                       "toc": b.get("toc", []) if public else [], "title": b["title"], "cover_mask": b.get("cover_mask"), "shelf": shelf_of(it)})
-    audio = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lib["id"], "path": {"$nin": [None, ""]}}, {"_id": 0, "flipbook_id": 1, "path": 1, "duration": 1, "chapters": 1})}
+    audio = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lib["id"], "path": {"$nin": [None, ""]}}, {"_id": 0, "flipbook_id": 1, "path": 1, "duration": 1, "chapters": 1, "kind": 1})}
     for i in items:
         a = audio.get(i["flipbook_id"])
         if a:
-            i["audio"] = {"path": a["path"], "duration": a.get("duration", 0), "chapters": a.get("chapters", [])}
+            i["audio"] = {"path": a["path"], "duration": a.get("duration", 0), "chapters": a.get("chapters", []), "kind": a.get("kind", "briefing")}
     plan = await workspace_plan(lib["owner_hash"])
     brand = await get_brand(lib["owner_hash"])
     return {"id": lib["id"], "slug": lib["slug"], "title": lib["title"], "subtitle": lib.get("subtitle", ""),
@@ -3836,7 +3836,7 @@ MAX_AUDIO_BYTES = 60 * 1024 * 1024
 
 
 class AudioScript(BaseModel):
-    sections: List[AudioSection] = Field(min_length=1, max_length=16)
+    sections: List[AudioSection] = Field(min_length=1, max_length=120)  # a whole issue read page by page can run long
 
 
 async def audio_doc(lid: str, fid: str) -> dict:
@@ -3850,7 +3850,8 @@ async def audio_get(lid: str, fid: str, ohash: str = Depends(require_owner)):
 
 
 @api.post("/libraries/{lid}/items/{fid}/audio/draft")
-async def audio_draft(lid: str, fid: str, ohash: str = Depends(require_owner)):
+async def audio_draft(lid: str, fid: str, kind: str = "briefing", ohash: str = Depends(require_owner)):
+    """kind: "briefing" (two to three minutes) or "reading" (the whole issue, page by page)."""
     import audio as audio_mod
     lib = await owned_library(lid, ohash)
     item = next((i for i in lib.get("items", []) if i["flipbook_id"] == fid), None)
@@ -3859,11 +3860,13 @@ async def audio_draft(lid: str, fid: str, ohash: str = Depends(require_owner)):
     pages = [{**p, "text": clean_page_text(p["text"])} async for p in db.pagetext.find({"flipbook_id": fid}, {"_id": 0}).sort("page", 1)]
     brand = await get_brand(ohash) or {}
     firm = brand.get("name") or "the publisher"
+    kind = "reading" if kind == "reading" else "briefing"
+    draft = audio_mod.draft_reading if kind == "reading" else audio_mod.draft_script
     try:
-        sections = await audio_mod.draft_script(pages, firm=firm, short=firm_short(firm) or firm, title=lib["title"], issue=issue_name(item))
+        sections = await draft(pages, firm=firm, short=firm_short(firm) or firm, title=lib["title"], issue=issue_name(item))
     except audio_mod.AudioError as e:
         raise HTTPException(status_code=503, detail=str(e))
-    await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "draft", "script": sections, "updated_at": now_iso(), "error": ""}}, upsert=True)
+    await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "draft", "script": sections, "kind": kind, "updated_at": now_iso(), "error": ""}}, upsert=True)
     return await audio_doc(lid, fid)
 
 
@@ -3881,7 +3884,9 @@ async def audio_save(lid: str, fid: str, body: AudioScript, ohash: str = Depends
 async def audio_job(lid: str, fid: str, ohash: str, sections: list) -> None:
     import audio as audio_mod
     try:
-        out = await audio_mod.render(sections)
+        async def progress(done: int, total: int) -> None:
+            await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"progress": [done, total]}})
+        out = await audio_mod.render(sections, progress)
         path = await store_file(out["mp3"], "audio/mpeg", "mp3", f"audio/{fid}", ohash)
         old = (await audio_doc(lid, fid)).get("path")
         await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "ready", "path": path, "duration": out["duration"],
@@ -3899,7 +3904,7 @@ async def audio_approve(lid: str, fid: str, body: AudioScript, ohash: str = Depe
     if cur.get("status") == "generating":
         return cur
     sections = [x.model_dump() for x in body.sections]
-    await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "generating", "script": sections, "approved_at": now_iso(), "error": ""}}, upsert=True)
+    await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "generating", "script": sections, "approved_at": now_iso(), "error": "", "progress": [0, len(sections)]}}, upsert=True)
     asyncio.create_task(audio_job(lid, fid, ohash, sections))
     return await audio_doc(lid, fid)
 

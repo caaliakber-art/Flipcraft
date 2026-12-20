@@ -182,6 +182,8 @@ export function AudioDialog({ libraryId, item, onClose }) {
   const words = sections.reduce((n, s) => n + s.text.trim().split(/\s+/).filter(Boolean).length, 0);
   const set = (i, patch) => setSections((l) => l.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const fileRef = useRef(null);
+  const reading = a?.kind === "reading";
+  const draftKind = (kind) => run(kind === "reading" ? "draft-reading" : "draft", () => api.post(`${base}/draft`, null, { params: { kind }, timeout: 300000 }));
   const copyScript = () => { navigator.clipboard?.writeText(sections.map((x) => x.text.trim()).filter(Boolean).join("\n\n")).then(() => toast.success("Script copied"), () => toast.error("Couldn't copy")); };
   const upload = async (f) => {
     if (a?.path && !window.confirm("Replace the audio that's live now with this recording?")) return;
@@ -198,8 +200,10 @@ export function AudioDialog({ libraryId, item, onClose }) {
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-3xl bg-[#0B0F17] border-white/10 text-slate-50 max-h-[92vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><Headphones className="w-5 h-5" />Audio briefing: {item.label}</DialogTitle>
-          <DialogDescription className="text-slate-400">A short spoken briefing of about 2 to 3 minutes, with chapters that open the right page. Either approve the script for the AI voice (it reads exactly these words) or upload your own recording.</DialogDescription>
+          <DialogTitle className="flex items-center gap-2"><Headphones className="w-5 h-5" />Audio: {item.label}</DialogTitle>
+          <DialogDescription className="text-slate-400">{reading
+            ? "The whole issue read page by page, for readers to listen to like a podcast: the pages turn on their own as the reading moves on. Check each page's words, then approve them for the AI voice (it reads exactly these words), or upload your own recording."
+            : "A short spoken briefing of about 2 to 3 minutes, with chapters that open the right page. Either approve the script for the AI voice (it reads exactly these words) or upload your own recording."}</DialogDescription>
         </DialogHeader>
         {!a ? <p className="text-sm text-slate-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading...</p> : (
           <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
@@ -210,7 +214,7 @@ export function AudioDialog({ libraryId, item, onClose }) {
                 {a.status !== "generating" && <button className="text-xs text-red-300 hover:underline" disabled={!!busy} onClick={() => window.confirm("Take the audio off this issue? The script stays here.") && run("off", () => api.delete(`${base}?keep_script=1`).then(() => api.get(base)))}>Take audio off the issue</button>}
               </div>
             )}
-            {a.status === "generating" && <p className="rounded-lg border border-blue-400/30 bg-blue-400/5 p-3 text-sm text-blue-200 flex items-center gap-2" data-testid="audio-generating"><Loader2 className="w-4 h-4 animate-spin" />Making the audio from the approved script. This takes a few minutes; you can close this window.{a.path ? " Readers keep hearing the current version until the new one is ready." : ""}</p>}
+            {a.status === "generating" && <p className="rounded-lg border border-blue-400/30 bg-blue-400/5 p-3 text-sm text-blue-200 flex items-center gap-2" data-testid="audio-generating"><Loader2 className="w-4 h-4 animate-spin" />Making the audio from the approved script{a.progress?.[1] > 1 ? `: part ${a.progress[0]} of ${a.progress[1]}` : ""}. {reading ? "A whole issue takes a while, about half a minute a page" : "This takes a few minutes"}; you can close this window.{a.path ? " Readers keep hearing the current version until the new one is ready." : ""}</p>}
             {a.status === "failed" && <p className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">{a.error || "The audio couldn't be made."} You can approve again.{a.path ? " The earlier version is still live." : ""}</p>}
             {a.status !== "generating" && (
               <div className="rounded-lg border border-white/10 p-3 space-y-2" data-testid="audio-own">
@@ -225,9 +229,17 @@ export function AudioDialog({ libraryId, item, onClose }) {
             )}
             {a.path && a.status !== "generating" && <ChapterEditor base={base} a={a} sections={sections} onSaved={take} />}
             {!sections.length && a.status !== "generating" && (
-              <div className="text-center py-8">
-                <p className="text-sm text-slate-400 mb-4">Start with a draft written from this issue. It takes about half a minute.</p>
-                <Button onClick={() => run("draft", () => api.post(`${base}/draft`))} disabled={!!busy} data-testid="audio-draft">{busy === "draft" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}Draft the script</Button>
+              <div className="grid gap-3 sm:grid-cols-2 py-4">
+                <div className="rounded-lg border border-white/10 p-4">
+                  <p className="text-sm font-medium">The whole issue, page by page</p>
+                  <p className="text-xs text-slate-400 mt-1 mb-3">Every page read in turn, lightly adapted for listening. Readers can listen in the car while the pages turn on their own.</p>
+                  <Button onClick={() => draftKind("reading")} disabled={!!busy} data-testid="audio-draft-reading">{busy === "draft-reading" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}{busy === "draft-reading" ? "Preparing the pages..." : "Prepare the reading"}</Button>
+                </div>
+                <div className="rounded-lg border border-white/10 p-4">
+                  <p className="text-sm font-medium">A short briefing</p>
+                  <p className="text-xs text-slate-400 mt-1 mb-3">Two to three minutes on what matters most, with chapters that open the right page.</p>
+                  <Button variant="secondary" onClick={() => draftKind("briefing")} disabled={!!busy} data-testid="audio-draft">{busy === "draft" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}Draft the briefing</Button>
+                </div>
               </div>
             )}
             {sections.length > 0 && a.status !== "generating" && (
@@ -245,7 +257,8 @@ export function AudioDialog({ libraryId, item, onClose }) {
                 ))}
                 <div className="flex flex-wrap items-center gap-2 pt-1 pb-1">
                   <Button variant="secondary" size="sm" onClick={() => setSections((l) => [...l, { title: "", page: 0, text: "" }])}><Plus className="w-4 h-4 mr-1.5" />Add a part</Button>
-                  <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => run("redraft", () => api.post(`${base}/draft`))}>{busy === "redraft" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Draft again</Button>
+                  <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => draftKind(reading ? "reading" : "briefing")}>{busy.startsWith("draft") && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Draft again</Button>
+                  <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => window.confirm(reading ? "Replace these pages with a short briefing draft?" : "Replace this briefing with a page-by-page reading of the whole issue?") && draftKind(reading ? "briefing" : "reading")}>{reading ? "Make a short briefing instead" : "Read the whole issue instead"}</Button>
                   {a.status !== "none" && <Button variant="ghost" size="sm" className="text-red-300" disabled={!!busy} onClick={() => window.confirm("Remove the audio and script for this issue?") && api.delete(base).then(() => { setA({ status: "none" }); setSections([]); })}>Remove</Button>}
                   <Button variant="secondary" size="sm" className="ml-auto" disabled={!!busy} onClick={() => run("save", () => api.put(`${base}/script`, payload()))}>{busy === "save" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save draft</Button>
                   <Button size="sm" disabled={!!busy || !payload().sections.length} data-testid="audio-approve"
