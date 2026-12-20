@@ -1574,7 +1574,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   // glides on to show the whole stack, or back to where the reader came from.
   const snapRef = useRef(null);
   useEffect(() => {
-    if (!compact || reduceMotion()) return undefined;
+    if (!compact || PHONE_STACK || reduceMotion()) return undefined;
     const sc = scrollerOf(snapRef.current);
     if (!sc) return undefined;
     let t = 0; let last = sc.scrollTop; let gliding = false;
@@ -3059,6 +3059,58 @@ function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, childr
 }
 
 /* The latest issue as one compact card, so Read is on the first screen of a phone. */
+/* Phone home as stacked panels: the issue card shrinks into a slim bar that stays on top,
+   your space slides up under it and settles, and past issues then slide over your space with
+   the month dial held in place while the covers scroll beneath. */
+const PHONE_STACK = true;
+const BAR_H = 56;
+
+function useScrollOf(ref) {
+  // the scrolling element comes and goes with the view, so check after every render
+  const [y, setY] = useState(0);
+  const bound = useRef({ el: null, off: null });
+  useEffect(() => {
+    const sc = ref.current;
+    if (sc === bound.current.el) return;
+    bound.current.off?.();
+    if (!sc) { bound.current = { el: null, off: null }; return; }
+    let raf = 0;
+    const on = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setY(sc.scrollTop)); };
+    sc.addEventListener("scroll", on, { passive: true }); on();
+    bound.current = { el: sc, off: () => { sc.removeEventListener("scroll", on); cancelAnimationFrame(raf); } };
+  });
+  useEffect(() => () => bound.current.off?.(), []);
+  return y;
+}
+
+function IssueBar({ item, p, onRead, shelf }) {
+  if (!item) return null;
+  return (
+    <div className="sticky top-0 z-40 h-0" aria-hidden={p < 0.5}>
+      <div className="absolute inset-x-0 top-0 flex items-center gap-3 px-4 bg-[#0d1e31] border-b border-white/10 shadow-[0_8px_20px_-10px_rgba(0,0,0,0.8)]"
+        style={{ height: BAR_H, opacity: p, transform: `translateY(${((1 - p) * -12).toFixed(1)}px)`, pointerEvents: p > 0.5 ? "auto" : "none" }} data-testid="issue-bar">
+        <Cover src={item.thumb || item.cover} aspect={item.aspect} width="26px" />
+        <p className="flex-1 min-w-0 text-[17px] font-light truncate">{undated(item) ? item.label : <>{monthOf(item)} <span className="text-[color:var(--mist)]">{yearOf(item)}</span></>}</p>
+        <button onClick={(e) => onRead(e.currentTarget.parentElement.querySelector(".lib-cover"))} className="h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="issue-bar-read">{readWord(item, shelf)}</button>
+      </div>
+    </div>
+  );
+}
+
+/* Holds its child once its top reaches the bar, or, when it is taller than the screen,
+   once its bottom comes into view, so the whole of it can always be seen. */
+function Pin({ scroller, z = 10, children, testid }) {
+  const ref = useRef(null);
+  const [top, setTop] = useState(BAR_H);
+  useLayoutEffect(() => {
+    const fit = () => { const el = ref.current, sc = scroller.current; if (!el || !sc) return; setTop(Math.min(BAR_H, sc.clientHeight - 72 - el.offsetHeight)); };
+    fit();
+    const ro = new ResizeObserver(fit); if (ref.current) ro.observe(ref.current); if (scroller.current) ro.observe(scroller.current);
+    return () => ro.disconnect();
+  }, [scroller]);
+  return <div ref={ref} className="sticky" style={{ top, zIndex: z }} data-testid={testid}>{children}</div>;
+}
+
 function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) {
   if (!item) return null;
   const heads = (item.toc || []).flatMap((s) => s.items.slice(0, 1)).slice(0, 3);
@@ -3185,7 +3237,7 @@ const wheelLabel = (it) => (undated(it) ? it.label : it.special ? (it.kind || "S
 
 /* Past issues, a year at a time: a month and year dial (the clock from the earlier phone
    version) to jump anywhere, beside that year's covers, six to a row on a laptop. */
-function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false }) {
+function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false, pinAt = null }) {
   const [year, setYear] = useState("");
   const [month, setMonth] = useState(0);
   const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
@@ -3199,7 +3251,7 @@ function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false })
   const coverOf = (it) => grid.current?.querySelector(`[data-testid="shelf-${it.flipbook_id}"] .lib-cover`);
   return (
     <div className={`${pad} pb-12 ${compact ? "pt-3" : "pt-6"} lg:grid lg:grid-cols-[250px_minmax(0,1fr)] lg:gap-10 lg:items-start`} data-testid="issue-grid">
-      <div className="lg:sticky lg:top-[150px] flex flex-col items-center" data-testid="issue-dial">
+      <div className={`lg:sticky lg:top-[150px] flex flex-col items-center ${pinAt !== null ? "sticky z-10 -mx-4 px-4 pt-2 pb-3 bg-[#0b1a2c]/95 backdrop-blur-sm" : ""}`} style={pinAt !== null ? { top: pinAt } : undefined} data-testid="issue-dial">
         <div className="relative flex items-center justify-center gap-2 w-full max-w-[300px]">
           <div className="lib-wheel-band" aria-hidden="true" />
           <Wheel testid="dial-month" options={row.list.map((x) => ({ key: x.flipbook_id, label: wheelLabel(x) }))} index={mi} onPick={setMonth} row={44} align="right"
@@ -4145,6 +4197,8 @@ export default function Library({ embed = false }) {
   const focusTimer = useRef(0);
   const ghost = useRef(null);
   const browseRef = useRef(null);
+  const latestRef = useRef(null);
+  const stackY = useScrollOf(browseRef);
 
   useEffect(() => {
     // The free server sleeps when idle; the first visitor can wait up to a minute while it
@@ -4251,6 +4305,10 @@ export default function Library({ embed = false }) {
   }, [askOpen]);
 
   const latest = useMemo(() => items[0], [items]);
+  // phone home as stacked panels; the issue card's height sets how soon the bar takes over
+  const stack = PHONE_STACK && mobile && view === "home" && curShelf === "monthly" && !!latest;
+  const cardH = latestRef.current?.offsetHeight || 260;
+  const barP = stack ? Math.max(0, Math.min(1, (stackY - cardH * 0.55) / (cardH * 0.3))) : 0;
   const featured = focus || latest;
   useEffect(() => { prefetch(featured); }, [featured]);
   const shelves = useMemo(() => {
@@ -4448,12 +4506,29 @@ export default function Library({ embed = false }) {
           ) : !open && mobile ? (
             <main ref={browseRef} className={`min-h-0 overflow-y-auto lib-noscroll pb-24 transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`} data-testid="library-mobile">
               {view === "home" ? (
-                <div key="home" className="lib-swap">
+                <div key="home" className={`lib-swap ${stack ? "relative" : ""}`}>
+                  {stack && <IssueBar item={latest} p={barP} shelf={curShelf} onRead={(el) => fly(latest, el)} />}
+                  <div ref={latestRef} style={stack ? { transform: `scale(${(1 - 0.08 * barP).toFixed(3)})`, opacity: (1 - barP).toFixed(2), transformOrigin: "50% 0" } : undefined}>
                   <LatestCard item={latest} latest={latest} shelf={curShelf} locked={isLocked(latest)}
                     onRead={(el) => fly(latest, el)} onShare={() => setShareOf({ item: latest, page: 0 })}
                     onListen={() => (isLocked(latest) ? setGate({ it: latest, page: 0, then: () => setListen({ it: latest, autoplay: true }) }) : setListen({ it: latest, autoplay: true }))} />
-                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />}
-                  {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
+                  </div>
+                  {curShelf === "monthly" && (stack
+                    ? <Pin scroller={browseRef} z={10} testid="pin-space"><div className="pb-3"><TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact /></div></Pin>
+                    : <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />)}
+                  {stack && (
+                    <section className="relative z-20 mt-2 rounded-t-[28px] bg-[#0b1a2c] border-t border-white/10 shadow-[0_-24px_48px_-12px_rgba(0,0,0,0.7)] min-h-[calc(100dvh-120px)]" data-testid="stack-issues">
+                      <div className="mx-auto mt-2.5 w-10 h-1 rounded-full bg-white/20" aria-hidden="true" />
+                      <h2 className="px-4 pt-3 text-[13px] lib-cond uppercase tracking-[0.16em] text-[color:var(--mist)]">Past issues</h2>
+                      <IssueGrid key={`stack-${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact pinAt={BAR_H} />
+                      {upcoming(latest).length > 0 && <div className="px-4 pt-2"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
+                      <div className="flex justify-center pt-8 pb-4">
+                        <button onClick={() => browseRef.current?.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" })} className="h-10 px-5 rounded-full lib-glass text-[13.5px] flex items-center gap-2" data-testid="stack-top">
+                          <ArrowLeft className="w-4 h-4 rotate-90" />Back to {latest ? monthOf(latest) : "the latest issue"}</button>
+                      </div>
+                    </section>
+                  )}
+                  {!stack && upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
                   {lib.pitch_title && (
                     <section className="mx-4 mt-10 pt-8 border-t border-[rgba(157,184,212,0.18)] text-center" data-testid="pitch-mobile">
                       <h2 className="text-[26px] font-light leading-[1.1] tracking-[-0.02em]">{lib.pitch_title}</h2>
