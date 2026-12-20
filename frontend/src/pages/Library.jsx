@@ -918,6 +918,77 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   const [cur, setCur] = useState("");
   const industry = options.includes(cur) ? cur : options[0] || "";
   const [res, setRes] = useState(null);
+  // On a phone the cards read one at a time, Inshorts style: a full-width card, swipe for the next.
+  const deck = useRef(null);
+  const [at, setAt] = useState(0);
+  // Phones and portrait tablets: one wide card in the middle with its neighbours peeking in.
+  // Wider screens: a row of cards with arrows. Either way one swipe moves exactly one card.
+  const cardW = compact ? "snap-center snap-always shrink-0 w-[calc(100vw-48px)] max-w-[440px] min-h-[300px]"
+    : "snap-center md:snap-start snap-always shrink-0 w-[min(560px,80vw)] md:w-[340px] min-h-[290px]";
+  const frame = useRef(0);
+  const [edge, setEdge] = useState({ start: true, end: false });
+  const onDeck = () => {
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const el = deck.current; if (!el) return;
+      const kids = [...el.children]; if (!kids.length) return;
+      const row = !compact && window.matchMedia("(min-width: 768px)").matches;
+      // a row reads from its left edge; a single centred card from the middle
+      const spot = row ? el.scrollLeft : el.scrollLeft + el.clientWidth / 2;
+      let best = 0, gap = Infinity;
+      kids.forEach((k, i) => { const d = Math.abs((row ? k.offsetLeft - kids[0].offsetLeft : k.offsetLeft + k.offsetWidth / 2) - spot); if (d < gap) { gap = d; best = i; } });
+      setAt(best);
+      setEdge({ start: el.scrollLeft <= 4, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 4 });
+    });
+  };
+  const go = (i) => {
+    const el = deck.current; const kids = el ? [...el.children] : []; const k = kids[Math.max(0, Math.min(i, kids.length - 1))]; if (!k) return;
+    const center = compact || !window.matchMedia("(min-width: 768px)").matches;
+    el.scrollTo({ left: center ? k.offsetLeft - (el.clientWidth - k.offsetWidth) / 2 : k.offsetLeft - kids[0].offsetLeft, behavior: reduceMotion() ? "auto" : "smooth" });
+  };
+  // Mouse: drag the row like a touch swipe; a short flick moves one card.
+  const drag = useRef(null);
+  const onDown = (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    const el = deck.current; if (!el) return;
+    drag.current = { x: e.clientX, left: el.scrollLeft, moved: false, at };
+  };
+  const onMove = (e) => {
+    const d = drag.current; const el = deck.current; if (!d || !el) return;
+    const dx = e.clientX - d.x;
+    if (!d.moved && Math.abs(dx) > 5) { d.moved = true; el.style.scrollSnapType = "none"; el.style.cursor = "grabbing"; el.setPointerCapture?.(e.pointerId); }
+    if (d.moved) el.scrollLeft = d.left - dx;
+  };
+  const onUp = (e) => {
+    const d = drag.current; const el = deck.current; drag.current = null; if (!d || !el) return;
+    el.style.cursor = "";
+    if (!d.moved) return;
+    const dx = e.clientX - d.x;
+    el.style.scrollSnapType = "";
+    go(Math.abs(dx) > 60 ? d.at + (dx < 0 ? 1 : -1) * Math.max(1, Math.round(Math.abs(dx) / 340)) : d.at);
+    const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    el.addEventListener("click", stop, { capture: true, once: true }); // a drag never counts as a click on a card
+    setTimeout(() => el.removeEventListener("click", stop, { capture: true }), 0);
+  };
+  // A slight tilt toward the pointer, so the card answers the mouse.
+  const tilt = (e) => {
+    if (drag.current?.moved || reduceMotion()) return;
+    const c = e.currentTarget; const r = c.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
+    c.style.transform = `perspective(900px) rotateX(${(-y * 4).toFixed(2)}deg) rotateY(${(x * 5).toFixed(2)}deg) translateY(-3px)`;
+    c.style.setProperty("--gx", `${((x + 0.5) * 100).toFixed(0)}%`); c.style.setProperty("--gy", `${((y + 0.5) * 100).toFixed(0)}%`);
+  };
+  const untilt = (e) => { e.currentTarget.style.transform = ""; };
+  const onKey = (e) => { if (e.key === "ArrowRight") { e.preventDefault(); go(at + 1); } else if (e.key === "ArrowLeft") { e.preventDefault(); go(at - 1); } };
+  // a one-time nudge on touch screens, so it's clear the cards move sideways
+  const ready = res?.status === "ready" && (res?.cards || []).length > 1;
+  useEffect(() => {
+    if (!ready || reduceMotion() || !window.matchMedia("(hover: none)").matches) return undefined;
+    try { if (localStorage.getItem("fc_lens_hint")) return undefined; localStorage.setItem("fc_lens_hint", "1"); } catch { return undefined; }
+    const t1 = setTimeout(() => deck.current?.scrollBy({ left: 56, behavior: "smooth" }), 900);
+    const t2 = setTimeout(() => deck.current?.scrollBy({ left: -56, behavior: "smooth" }), 1500);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [ready]);
   const all = (lib.industries || []).filter((x) => x !== "Other");
   useEffect(() => {
     if (!industry || !lib.ask_ai) { setRes(null); return; }
@@ -990,9 +1061,12 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
       ) : cards.length === 0 ? (
         <p className={`${pad} text-[14.5px] text-white/60`}>Nothing in this issue is specific to {industry.toLowerCase()}. The general updates below still apply.</p>
       ) : (
-        <div className={`lib-shelf flex gap-3 overflow-x-auto snap-x snap-mandatory ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
+        <>
+        <div className="relative group/deck">
+        <div ref={deck} onScroll={onDeck} onKeyDown={onKey} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onDragStart={(e) => e.preventDefault()} tabIndex={0} role="region" aria-roledescription="carousel" aria-label={`Briefs for ${industry}. Use the arrow keys to move between them.`}
+          className={`lib-shelf flex gap-3 overflow-x-auto overscroll-x-contain snap-x [@media(hover:hover)]:cursor-grab select-none snap-mandatory focus:outline-none ${pad} ${compact ? "scroll-px-4 lib-noscroll" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12 max-md:lib-noscroll"} pb-2`} data-testid="lens-deck">
           {cards.map((c, i) => c.locked ? (
-            <article key={`${industry}-${c.idx}`} className="snap-start shrink-0 w-[300px] sm:w-[340px] rounded-2xl lib-glass p-5 flex flex-col lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`} data-locked="1">
+            <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} className={`${cardW} lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`} data-locked="1">
               <div className="flex items-center gap-2">
                 <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
                 {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
@@ -1004,7 +1078,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-2" data-testid={`lens-join-${i}`}><Sparkles className="w-3.5 h-3.5" />Read it free</button>
             </article>
           ) : (
-            <article key={`${industry}-${c.idx}`} className="snap-start shrink-0 w-[300px] sm:w-[340px] rounded-2xl lib-glass p-5 flex flex-col lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
+            <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} className={`${cardW} lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
               <div className="flex items-center gap-2">
                 <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
                 {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
@@ -1015,7 +1089,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
             </article>
           ))}
           {cards.some((c) => c.locked) ? (
-            <div className="shrink-0 w-[260px] rounded-2xl border border-[rgba(157,184,212,0.35)] bg-[rgba(157,184,212,0.08)] p-5 flex flex-col justify-center" data-testid="lens-invite-more">
+            <div className="snap-start shrink-0 w-[260px] rounded-2xl border border-[rgba(157,184,212,0.35)] bg-[rgba(157,184,212,0.08)] p-5 flex flex-col justify-center" data-testid="lens-invite-more">
               <p className="text-[16px] leading-snug">{cards.filter((c) => c.locked).length} more {cards.filter((c) => c.locked).length === 1 ? "brief" : "briefs"} for {industry.toLowerCase()} this month</p>
               <p className="mt-2 text-[13.5px] text-white/65 leading-relaxed">Register free and read every one, plus each past issue and your own edition of the {lib.title}.</p>
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="lens-join">Register free</button>
@@ -1026,6 +1100,22 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
           </div>
           )}
         </div>
+        {!compact && cards.length > 1 && <>
+          <button onClick={() => go(at - 1)} disabled={edge.start} aria-label="Previous brief" data-testid="lens-prev"
+            className="hidden [@media(hover:hover)]:grid absolute left-2 lg:left-5 top-1/2 -translate-y-1/2 w-11 h-11 place-items-center rounded-full lib-solid shadow-xl opacity-0 group-hover/deck:opacity-100 focus:opacity-100 disabled:!opacity-0 transition-opacity"><ChevronLeft className="w-5 h-5" /></button>
+          <button onClick={() => go(at + 1)} disabled={edge.end} aria-label="Next brief" data-testid="lens-next"
+            className="hidden [@media(hover:hover)]:grid absolute right-2 lg:right-5 top-1/2 -translate-y-1/2 w-11 h-11 place-items-center rounded-full lib-solid shadow-xl opacity-0 group-hover/deck:opacity-100 focus:opacity-100 disabled:!opacity-0 transition-opacity"><ChevronRight className="w-5 h-5" /></button>
+        </>}
+        </div>
+        {cards.length > 1 && (
+          <div className={`mt-2.5 flex items-center justify-center gap-3 ${compact ? "" : "md:hidden"}`} data-testid="lens-dots">
+            <div className="flex items-center gap-1">
+              {cards.map((c, i) => <button key={c.idx} onClick={() => go(i)} aria-label={`Brief ${i + 1}`} aria-current={i === Math.min(at, cards.length - 1)} className="h-6 grid place-items-center px-0.5"><span className={`block h-1.5 rounded-full transition-all duration-300 ${i === Math.min(at, cards.length - 1) ? "w-5 bg-white/85" : "w-1.5 bg-white/25"}`} /></button>)}
+            </div>
+            <span className="lib-cond text-[12px] text-white/45 tabular-nums" aria-live="polite">{Math.min(at, cards.length - 1) + 1} / {cards.length}</span>
+          </div>
+        )}
+        </>
       )}
     </section>
   );
@@ -3296,8 +3386,8 @@ export default function Library({ embed = false }) {
             </main>
           ) : !open && mobile ? (
             <main className={`min-h-0 overflow-y-auto lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`}>
-              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
               <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
+              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
               <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
               <MobileBrowse items={shown} latest={latest} onOpen={(x, el) => fly(x, el)} onActive={setFocus} tagline={lib.pitch_title}
                 pitch={{ title: lib.pitch_title, text: lib.pitch_text }} onSubscribe={subscribed ? null : () => setSubOpen("subscribe")}
@@ -3349,8 +3439,8 @@ export default function Library({ embed = false }) {
                 </div>
               </section>
 
-              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
               {curShelf === "monthly" && <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
+              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
 
               {/* topics + shelves */}
               <div ref={shelvesRef} className="scroll-mt-4">
