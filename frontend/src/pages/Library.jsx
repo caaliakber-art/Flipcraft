@@ -910,6 +910,187 @@ const LENS_KEY = (slug) => `fc_lens_${slug}`;
 const LENS_QUICK = ["Real estate and construction", "Mining and metals", "Banking and NBFC", "Manufacturing", "IT and IT-enabled services", "Healthcare and pharma"];
 const lensShort = (x) => x.replace(/ and .*$/, "").replace(/,.*$/, "");
 
+/* The briefs as a deck of cards, full screen, the way short-news apps read: flick the top
+   card off to the left, right or up and the next one rises. When an issue runs out, the deck
+   carries on into the issue before it, so there is always another card. */
+const lensFetch = async (slug, industry, fid, alive) => {
+  for (let i = 0; i < 25 && alive(); i++) {
+    const { data } = await publicApi.get(`/public/libraries/${slug}/lens`, { params: { industry, fid }, timeout: 70000 });
+    if (data.status !== "preparing") return data;
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+  return { status: "off", cards: [] };
+};
+
+function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin, onClose }) {
+  const brand = shortName(lib.brand?.name) || "SDU";
+  // monthly issues, newest first, starting from the one the cards came from
+  const issues = useMemo(() => {
+    const m = items.filter((i) => i.shelf === "monthly" && !undated(i));
+    const k = m.findIndex((i) => i.flipbook_id === first.fid);
+    return k >= 0 ? m.slice(k) : m;
+  }, [items, first.fid]);
+  const build = (issue, data) => {
+    const cards = (data.cards || []).map((c) => ({ kind: c.locked ? "locked" : "card", c, issue }));
+    if (cards.some((x) => x.kind === "locked")) cards.push({ kind: "join", issue });
+    return cards;
+  };
+  const [queue, setQueue] = useState(() => build(issues[0], first));
+  const [pos, setPos] = useState(start);
+  const [next, setNext] = useState(1); // index in issues of the next one to load
+  const [loading, setLoading] = useState(false);
+  const [done, setDone] = useState(false);
+  const top = useRef(null);
+  const drag = useRef(null);
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
+  // keep two issues' worth of cards ahead of the reader
+  useEffect(() => {
+    if (loading || done || queue.some((x) => x.kind === "join") || pos < queue.length - 3) return;
+    if (next >= issues.length) { setDone(true); return; }
+    const issue = issues[next];
+    setLoading(true);
+    lensFetch(slug, industry, issue.flipbook_id, () => live.current)
+      .then((data) => {
+        if (!live.current) return;
+        const more = build(issue, data);
+        setQueue((q) => (more.length ? [...q, { kind: "issue", issue, n: more.filter((x) => x.kind !== "join").length }, ...more] : q));
+        setNext((n) => n + 1);
+      })
+      .catch((e) => { if (!live.current) return; if (e?.response?.status === 401) setQueue((q) => [...q, { kind: "join", issue, past: true }]); else setNext((n) => n + 1); })
+      .finally(() => live.current && setLoading(false));
+  }, [pos, queue, loading, done, next, issues, slug, industry]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const atEnd = pos >= queue.length;
+  const fly = (dir) => {
+    const el = top.current;
+    if (atEnd) return;
+    if (!el || reduceMotion()) { setPos((p) => p + 1); return; }
+    const w = window.innerWidth;
+    const [x, y, r] = dir === "up" ? [0, -window.innerHeight, 0] : [(dir === "left" ? -1 : 1) * (w * 0.75 + 300), 40, dir === "left" ? -24 : 24];
+    el.style.transition = "transform 320ms cubic-bezier(0.3, 0.7, 0.4, 1), opacity 320ms ease";
+    el.style.transform = `translate(${x}px, ${y}px) rotate(${r}deg)`;
+    el.style.opacity = "0";
+    setTimeout(() => live.current && setPos((p) => p + 1), 230);
+  };
+  const back = () => setPos((p) => Math.max(0, p - 1));
+  useEffect(() => {
+    const k = (e) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); fly("right"); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); fly("left"); }
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); e.key === "ArrowUp" ? fly("up") : back(); }
+      else if (e.key === "Backspace") back();
+    };
+    window.addEventListener("keydown", k);
+    const prev = document.body.style.overflow; document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", k); document.body.style.overflow = prev; };
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the top card follows the finger or the mouse, then flies off or springs back
+  const down = (e) => {
+    if (e.button > 0 || e.target.closest("button, a")) return;
+    drag.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    e.currentTarget.style.transition = "none";
+  };
+  const move = (e) => {
+    const d = drag.current; if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    e.currentTarget.style.transform = `translate(${dx}px, ${Math.min(dy, 40) * (Math.abs(dy) > Math.abs(dx) ? 1 : 0.25)}px) rotate(${dx / 18}deg)`;
+    const tint = Math.min(1, Math.abs(dx) / 160);
+    e.currentTarget.style.setProperty("--tint", tint.toFixed(2));
+  };
+  const up = (e) => {
+    const d = drag.current; drag.current = null; if (!d) return;
+    const el = e.currentTarget; const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    const v = Math.hypot(dx, dy) / Math.max(1, performance.now() - d.t);
+    el.style.setProperty("--tint", "0");
+    if (-dy > Math.abs(dx) && (-dy > 110 || (v > 0.6 && -dy > 40))) return fly("up");
+    if (Math.abs(dx) > Math.min(140, el.offsetWidth * 0.3) || (v > 0.6 && Math.abs(dx) > 40)) return fly(dx < 0 ? "left" : "right");
+    el.style.transition = "transform 420ms cubic-bezier(0.2, 1.4, 0.4, 1)";
+    el.style.transform = "";
+  };
+
+  const item = queue[pos];
+  const inIssue = item && item.kind !== "issue" ? queue.slice(0, pos + 1).filter((x) => x.issue?.flipbook_id === item.issue?.flipbook_id && (x.kind === "card" || x.kind === "locked")).length : 0;
+  const ofIssue = item ? queue.filter((x) => x.issue?.flipbook_id === item.issue?.flipbook_id && (x.kind === "card" || x.kind === "locked")).length : 0;
+  const face = (x) => {
+    if (x.kind === "issue") return (
+      <div className="flex-1 flex flex-col justify-center items-start">
+        <p className="lib-cond uppercase tracking-[0.18em] text-[12px] text-[color:var(--mist)]">Earlier</p>
+        <p className="mt-2 text-[40px] font-light leading-none tracking-[-0.02em]">{issueName(x.issue)}</p>
+        <p className="mt-4 text-[15px] text-white/65 leading-relaxed">{x.n} {x.n === 1 ? "brief" : "briefs"} for {industry.toLowerCase()} from this issue. Keep swiping.</p>
+      </div>
+    );
+    if (x.kind === "join") return (
+      <div className="flex-1 flex flex-col justify-center items-start">
+        <Sparkles className="w-6 h-6 text-[color:var(--mist)]" />
+        <p className="mt-3 text-[26px] font-light leading-tight">{x.past ? "Keep going through past issues" : "Read every brief, free"}</p>
+        <p className="mt-3 text-[15px] text-white/65 leading-relaxed">Register once to read all the briefs for {industry.toLowerCase()}, every past issue, and your own edition of the {lib.title}.</p>
+        <button onClick={() => { onClose(); onJoin?.(); }} className="mt-6 h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium" data-testid="reel-join">Register free</button>
+      </div>
+    );
+    const c = x.c;
+    return (<>
+      <div className="flex items-center gap-2">
+        <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[55%]">{sectionTopic(c.section) || c.section}</span>
+        {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
+        <span className="ml-auto lib-cond text-[12px] text-white/40 shrink-0">{issueName(x.issue)}</span>
+      </div>
+      <h3 className="mt-5 text-[23px] sm:text-[25px] leading-[1.2] font-normal tracking-[-0.01em] text-white">{c.headline}</h3>
+      {x.kind === "locked" ? (
+        <div className="mt-5 flex-1 space-y-2.5" aria-hidden="true">{[94, 100, 88, 97, 62].map((w, k) => <span key={k} className="block h-3 rounded-full bg-white/[0.08]" style={{ width: `${w}%` }} />)}</div>
+      ) : <p className="mt-4 text-[16.5px] sm:text-[17px] leading-[1.6] text-white/80 flex-1">{c.brief}</p>}
+      <div className="mt-6 flex items-center justify-between gap-3">
+        {x.kind === "locked"
+          ? <button onClick={() => { onClose(); onJoin?.(); }} className="h-10 px-4 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium flex items-center gap-2"><Sparkles className="w-4 h-4" />Read it free</button>
+          : <button onClick={() => { onClose(); onOpen(x.issue, c.page); }} className="lib-cond text-[14px] text-[color:var(--mist)] hover:text-white" data-testid="reel-open">Read the full update, page {(c.page ?? 0) + 1} →</button>}
+      </div>
+    </>);
+  };
+  return createPortal(
+    <div className="lib fixed inset-0 z-[90] flex flex-col text-white lib-spot-in select-none" style={{ background: "radial-gradient(120% 80% at 50% 0%, #16304d 0%, #0a1626 55%, #060d18 100%)" }} role="dialog" aria-modal="true" aria-label={`In short, for ${industry}`} data-testid="lens-reel">
+      <div className="shrink-0 flex items-center gap-3 px-4 sm:px-6 pt-[max(14px,env(safe-area-inset-top))] pb-2">
+        <div className="min-w-0 flex-1">
+          <p className="lib-cond uppercase tracking-[0.16em] text-[11.5px] text-[color:var(--mist)] truncate">In short · {industry}</p>
+          {item && item.kind !== "issue" && item.kind !== "join" && <p className="text-[13px] text-white/55 mt-0.5 tabular-nums">{issueName(item.issue)} · {inIssue} of {ofIssue}</p>}
+        </div>
+        <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full bg-white/10 hover:bg-white/20" aria-label="Close" data-testid="reel-close"><X className="w-5 h-5" /></button>
+      </div>
+      <div className="flex-1 min-h-0 grid place-items-center px-4 py-3 relative">
+        <div className="relative w-[min(92vw,460px)] h-[min(100%,600px)]">
+          {atEnd ? (
+            <div className="absolute inset-0 rounded-[28px] border border-white/10 p-7 flex flex-col justify-center items-start" data-testid="reel-end">
+              {loading ? <p className="text-[16px] text-white/70 flex items-center gap-2"><Loader2 className="w-5 h-5 animate-spin" />Reading the previous issue for {industry.toLowerCase()}...</p> : (<>
+                <p className="text-[26px] font-light leading-tight">You're all caught up</p>
+                <p className="mt-3 text-[15px] text-white/65 leading-relaxed">That's every brief for {industry.toLowerCase()} in the issues here. The full issues are in the library, and {brand} is a call away if any of this touches you.</p>
+                <div className="mt-6 flex gap-2"><button onClick={() => setPos(0)} className="h-10 px-4 rounded-full bg-white/10 text-[14px] hover:bg-white/20">Start again</button><button onClick={onClose} className="h-10 px-4 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium">Back to the library</button></div>
+              </>)}
+            </div>
+          ) : queue.slice(pos, pos + 3).map((x, k) => (
+            <article key={`${pos + k}-${x.kind}-${x.c?.idx ?? x.issue?.flipbook_id}`} ref={k === 0 ? top : null}
+              onPointerDown={k === 0 ? down : undefined} onPointerMove={k === 0 ? move : undefined} onPointerUp={k === 0 ? up : undefined} onPointerCancel={k === 0 ? up : undefined}
+              className={`reel-card absolute inset-0 rounded-[28px] p-6 sm:p-7 flex flex-col ${k === 0 ? "cursor-grab active:cursor-grabbing touch-none" : "pointer-events-none"}`}
+              style={{ zIndex: 3 - k, transform: k ? `translateY(${k * 16}px) scale(${1 - k * 0.05})` : undefined, opacity: k === 2 ? 0.6 : 1, transition: "transform 300ms cubic-bezier(0.2, 0.8, 0.3, 1), opacity 300ms ease" }}
+              data-testid={k === 0 ? "reel-top" : undefined}>
+              {k < 2 ? face(x) : <div className="flex-1" />}
+            </article>
+          )).reverse()}
+        </div>
+      </div>
+      <div className="shrink-0 flex items-center justify-center gap-3 px-4 pb-[max(18px,env(safe-area-inset-bottom))] pt-1">
+        <button onClick={back} disabled={pos === 0} className="h-11 px-4 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1.5 text-[14px]" data-testid="reel-back"><ChevronLeft className="w-4 h-4" />Back</button>
+        <p className="text-[12.5px] text-white/45 text-center hidden sm:block w-[220px]">Flick a card left, right or up for the next. Arrow keys work too.</p>
+        <p className="text-[12.5px] text-white/45 text-center sm:hidden">Flick a card away for the next</p>
+        <button onClick={() => fly("left")} disabled={atEnd} className="h-11 px-4 rounded-full bg-white text-[color:var(--ink)] disabled:opacity-30 flex items-center gap-1.5 text-[14px] font-medium" data-testid="reel-next">Next<ChevronRight className="w-4 h-4" /></button>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin, compact = false }) {
   const theirs = useMemo(() => (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other"), [profile]);
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
@@ -918,6 +1099,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   const [cur, setCur] = useState("");
   const industry = options.includes(cur) ? cur : options[0] || "";
   const [res, setRes] = useState(null);
+  const [reel, setReel] = useState(null); // the card to open the full-screen deck at
   // On a phone the cards read one at a time, Inshorts style: a full-width card, swipe for the next.
   const deck = useRef(null);
   const [at, setAt] = useState(0);
@@ -1033,6 +1215,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
           <h2 className={`${compact ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>For {industry.toLowerCase()}</h2>
         </div>
         <div className="shrink-0 flex items-center gap-1">
+          {cards.length > 0 && !waiting && <button onClick={() => setReel(0)} className="h-9 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-1.5 mr-1" data-testid="lens-reel-open"><Play className="w-3.5 h-3.5 fill-current" /><span className="hidden sm:inline">Swipe through</span><span className="sm:hidden">Swipe</span></button>}
           {options.length > 1 && options.map((x) => (
             <button key={x} onClick={() => setCur(x)} aria-pressed={x === industry} className={`hidden sm:inline-flex h-8 px-3 rounded-full text-[13px] items-center ${x === industry ? "bg-white text-[color:var(--ink)]" : "text-white/75 hover:bg-white/10"}`}>{lensShort(x)}</button>
           ))}
@@ -1066,7 +1249,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
         <div ref={deck} onScroll={onDeck} onKeyDown={onKey} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onDragStart={(e) => e.preventDefault()} tabIndex={0} role="region" aria-roledescription="carousel" aria-label={`Briefs for ${industry}. Use the arrow keys to move between them.`}
           className={`lib-shelf flex gap-3 overflow-x-auto overscroll-x-contain snap-x [@media(hover:hover)]:cursor-grab select-none snap-mandatory focus:outline-none ${pad} ${compact ? "scroll-px-4 lib-noscroll" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12 max-md:lib-noscroll"} pb-2`} data-testid="lens-deck">
           {cards.map((c, i) => c.locked ? (
-            <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} className={`${cardW} lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`} data-locked="1">
+            <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} onClick={(e) => { if (!e.target.closest("button")) setReel(i); }} className={`${cardW} cursor-pointer lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`} data-locked="1">
               <div className="flex items-center gap-2">
                 <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
                 {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
@@ -1078,7 +1261,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-2" data-testid={`lens-join-${i}`}><Sparkles className="w-3.5 h-3.5" />Read it free</button>
             </article>
           ) : (
-            <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} className={`${cardW} lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
+            <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} onClick={(e) => { if (!e.target.closest("button")) setReel(i); }} className={`${cardW} cursor-pointer lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
               <div className="flex items-center gap-2">
                 <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
                 {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
@@ -1117,6 +1300,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
         )}
         </>
       )}
+      {reel !== null && cards.length > 0 && <LensReel slug={slug} lib={lib} items={items} industry={industry} first={res} start={reel} onOpen={onOpen} onJoin={onJoin} onClose={() => setReel(null)} />}
     </section>
   );
 }
