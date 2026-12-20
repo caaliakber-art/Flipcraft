@@ -1680,13 +1680,15 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const move = (e) => {
     const g = drag.current; if (!g) return;
     const dx = e.clientX - g.x;
-    // the first few pixels decide the gesture: mostly sideways reveals Share, mostly up or down moves the cards
+    // the first few pixels decide the gesture. Share wins the doubt: anything that leans sideways,
+    // even a rough diagonal, slides the card for Share; only a clearly upright swipe changes the card.
     if (compact && !g.moved && !g.side) {
       const ax = Math.abs(dx), ay = Math.abs(e.clientY - g.y);
       if (Math.max(ax, ay) < 8) return;
-      if (ax > ay) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+      if (ay < ax * 1.7) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
     }
-    g.vy = (e.clientY - (g.ly ?? g.y)) / Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16)); g.ly = e.clientY; g.lt = e.timeStamp;
+    const dt = Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16));
+    g.vy = (e.clientY - (g.ly ?? g.y)) / dt; g.vx = (e.clientX - (g.lx ?? g.x)) / dt; g.ly = e.clientY; g.lx = e.clientX; g.lt = e.timeStamp;
     if (g.side) { setSlide(Math.max(0, Math.min(SHARE_W, (g.peek ? SHARE_W : 0) + dx))); return; }
     const d = compact ? e.clientY - g.y : e.clientX - g.x;
     if (!g.moved && Math.abs(d) > 6) { g.moved = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
@@ -1694,7 +1696,12 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   };
   const up = () => {
     const g = drag.current; drag.current = null;
-    if (g?.side) { const open = slideRef.current > SHARE_W / 2; setPeek(open); setSlide(open ? SHARE_W : 0); return; }
+    if (g?.side) {
+      // a short or quick push is enough: right opens Share, left puts it away
+      const flick = Math.abs(g.vx || 0) > 0.25 ? Math.sign(g.vx) : 0;
+      const open = flick ? flick > 0 : g.peek ? slideRef.current > SHARE_W * 0.7 : slideRef.current > SHARE_W * 0.3;
+      setPeek(open); setSlide(open ? SHARE_W : 0); return;
+    }
     if (g && !g.moved && g.peek) { setPeek(false); setSlide(0); return; } // a tap on the card puts Share away
     if (!g || !g.moved) return;
     setPeek(false); setSlide(0);
