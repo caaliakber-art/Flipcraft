@@ -71,7 +71,7 @@ SCHEMA = {
             "relevance": {"type": "STRING", "enum": list(LEVELS)},
             "headline": {"type": "STRING", "description": "At most 12 words, written to the reader."},
             "brief": {"type": "STRING", "description": "At most 60 words."},
-            "act": {"type": "STRING", "description": "At most 25 words: what the firm would do or check first."},
+            "act": {"type": "STRING", "description": "At most 25 words: the first thing worth checking, as a step the reader's own team can take."},
             "part": {"type": "STRING", "description": "Which of the reader's industries the card is for, or empty."},
         }, "required": ["n", "relevance", "headline", "brief", "act"]}}},
     "required": ["note", "cards"],
@@ -118,7 +118,7 @@ Return a note and one card for every update in UPDATES:
 - relevance: "high" when the update directly changes something {lens} does, pays, files or decides; "some" when it applies as it does to most businesses; "none" when it has nothing to do with them. Be honest; most updates are "some".
 - headline: at most 12 words, written to the reader, for example "Your e-way bills change number on 1 January". No clickbait, no colon-led labels like "Builders:".
 - brief: 30 to 50 words, spoken to the reader. Open with what changes for {lens} ("You will need...", "Your refunds now..."), then the change itself in one plain sentence, then the date if the page gives one. Never open by restating the circular, notification or form number; mention a form only if the reader has to use it.
-- act: at most 25 words, what we would do or check first, offered as a practical next step in the firm's voice ("Ask your ERP vendor to confirm...", "Send us your next refund working and we'll check it..."). Never a conclusion on their own tax position.
+- act: at most 25 words, the first thing worth checking, as a practical step the reader's own team can take ("Ask your ERP vendor to confirm...", "Check whether your refund claims for the quarter use the new form..."). Never offer the firm's services, never ask them to send anything to the firm or contact it, and never give a conclusion on their own tax position.
   For "none": brief is one short sentence on what the update is about, and act is empty.
 
 Rules:
@@ -188,6 +188,8 @@ def parse_cards(data: dict, updates: List[dict]) -> List[dict]:
         rel = c.get("relevance") if c.get("relevance") in LEVELS else "some"
         head = clip_words(str(c.get("headline", "")), 14).rstrip("…") or u["title"]
         act = "" if rel == "none" else clip_words(str(c.get("act", "") or ""), MAX_ACT)[:300]
+        if pitchy(act):
+            act = ""
         out.append({"idx": u["idx"], "page": u["page"], "section": u["section"], "title": u["title"],
                     "relevance": rel, "headline": head[:140], "brief": brief[:600], "act": act, "part": str(c.get("part", "") or "")[:60],
                     "hidden": False, "edited": False})
@@ -195,12 +197,21 @@ def parse_cards(data: dict, updates: List[dict]) -> List[dict]:
     return out
 
 
+PITCH = re.compile(r"\b(send (it |them |this )?(to )?us|share (it |them )?with us|we('ll| will|'d| would) (check|review|help|look|list|move|run|send|prepare|confirm)|talk to us|speak to us|call us|write to us|email us|"
+                   r"contact us|reach out|get in touch|our team can|let us)\b", re.I)
+
+
+def pitchy(text: str) -> bool:
+    """A next step that leads to the firm rather than one the reader's team can take."""
+    return bool(PITCH.search(text or ""))
+
+
 def for_readers(cards: List[dict], limit: int = 12) -> List[dict]:
     """What a reader sees: the updates that touch their industry most first, then the
     ones that touch every business, in issue order within each; hidden and unrelated ones left out."""
     shown = [c for c in cards if not c.get("hidden") and c.get("relevance") != "none"]
     shown.sort(key=lambda c: (0 if c["relevance"] == "high" else 1, c["idx"]))
-    return [{**{k: c[k] for k in ("idx", "page", "section", "title", "relevance", "headline", "brief")}, "act": c.get("act", ""), "part": c.get("part", "")}
+    return [{**{k: c[k] for k in ("idx", "page", "section", "title", "relevance", "headline", "brief")}, "act": "" if pitchy(c.get("act", "")) and not c.get("edited") else c.get("act", ""), "part": c.get("part", "")}
             for c in shown[:limit]]
 
 
