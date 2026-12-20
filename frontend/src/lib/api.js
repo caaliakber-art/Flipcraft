@@ -45,10 +45,21 @@ export function visitorId() {
   return v;
 }
 
+// Phone, tablet or laptop, from the screen's shorter side and touch: counted per issue, never stored with a name.
+function deviceKind() {
+  try {
+    const short = Math.min(window.screen.width, window.screen.height);
+    const touch = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+    if (touch && short < 600) return "phone";
+    if (touch && short < 1100) return "tablet";
+    return "laptop";
+  } catch { return ""; }
+}
+
 export function track(id, body) {
   try {
     const t = getToken();
-    publicApi.post(`/flipbooks/${id}/track`, { visitor: visitorId(), reader: readerToken || "", ...body }, { headers: t ? { Authorization: `Bearer ${t}` } : {} }).catch(() => {});
+    publicApi.post(`/flipbooks/${id}/track`, { visitor: visitorId(), reader: readerToken || "", ...(body?.open ? { device: deviceKind() } : {}), ...body }, { headers: t ? { Authorization: `Bearer ${t}` } : {} }).catch(() => {});
   } catch {
     /* storage blocked in some embeds */
   }

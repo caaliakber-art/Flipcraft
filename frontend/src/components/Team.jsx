@@ -92,7 +92,7 @@ export function Team({ account }) {
   };
   const setRole = async (m, patch) => {
     setT((x) => ({ ...x, members: x.members.map((y) => (y.user_id === m.user_id ? { ...y, ...patch } : y)) }));
-    try { await api.put(`/team/${m.user_id}`, patch); toast.success("Saved"); } catch (err) { toast.error(errMsg(err)); load(); }
+    try { const { role, ...send } = patch; await api.put(`/team/${m.user_id}`, send); if (role) load(); toast.success("Saved"); } catch (err) { toast.error(errMsg(err)); load(); }
   };
   const remove = async (m) => {
     if (!window.confirm(`Remove ${m.name}? They won't be able to sign in any more.`)) return;
@@ -122,6 +122,11 @@ export function Team({ account }) {
                   <input type="checkbox" checked={!!m.moderator} onChange={(e) => setRole(m, { moderator: e.target.checked })} data-testid={`mod-${m.email}`} />Moderator
                 </label>
               </> : <span className="text-xs text-slate-500">{LEVELS.find(([k]) => k === m.level)?.[1]}{m.moderator ? ", moderator" : ""}</span>}
+              {t.can_manage && m.user_id !== t.me && (
+                <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Owners add and remove people, reset passwords and download backups. Have at least two.">
+                  <input type="checkbox" checked={m.role === "owner"} onChange={(e) => { if (window.confirm(e.target.checked ? `Make ${m.name} an owner? They will be able to add and remove people and download backups.` : `Make ${m.name} a regular member again?`)) setRole(m, { owner: e.target.checked, role: e.target.checked ? "owner" : "member" }); }} data-testid={`owner-${m.email}`} />Owner
+                </label>
+              )}
               {t.can_manage && m.role !== "owner" && <>
                 <Button variant="secondary" size="sm" onClick={() => reset(m)} data-testid={`reset-${m.email}`}>Reset password</Button>
                 <Button variant="ghost" size="icon" onClick={() => remove(m)} aria-label={`Remove ${m.name}`}><Trash2 className="w-4 h-4" /></Button>
@@ -137,7 +142,7 @@ export function Team({ account }) {
           )}
         </div>
       )}
-      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate and only decides which team comments they see: comments for "Managers and above" are hidden from team members. Moderators approve reader comments before every reader sees them.</p>}
+      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate and only decides which team comments they see: comments for "Managers and above" are hidden from team members. Moderators approve reader comments before every reader sees them. Keep at least two owners, so the workspace never depends on one login.</p>}
       {requests && requests.length > 0 && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" data-testid="access-requests">
           <p className="text-sm font-medium text-amber-200">Access requests</p>

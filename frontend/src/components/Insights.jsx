@@ -140,6 +140,8 @@ export function Insights({ id, onOpenReaders }) {
         <Card title="Issue opens, last 90 days" hint="Spikes usually follow the issue email and shares."><OpensLine days={d.days} /></Card>
       </div>
 
+      <WhoCame issues={d.issues} latest={d.latest} />
+
       <Card title="Every issue" hint="Read-through is the average share of pages each reader got through. Finished means 80% or more." testid="insights-table">
         <div className="overflow-x-auto -mx-4">
           <table className="w-full text-sm min-w-[560px]">
@@ -242,5 +244,41 @@ export function Insights({ id, onOpenReaders }) {
         </Card>
       </div>
     </div>
+  );
+}
+
+
+/* One issue's readers, each counted once: who they are to the firm, first visit or back again,
+   the screen they read on, and the industries of the readers the firm knows by name. */
+const KINDS = [["registered", "Registered"], ["named", "Gave their name"], ["anonymous", "Not signed in"]];
+const DEVICES = [["phone", "Phone"], ["tablet", "Tablet"], ["laptop", "Laptop or desktop"]];
+function WhoCame({ issues, latest }) {
+  const list = (issues || []).filter((i) => i.readers || i.opens);
+  const [fid, setFid] = useState(latest?.flipbook_id || list[0]?.flipbook_id || "");
+  const it = list.find((i) => i.flipbook_id === fid) || list[0];
+  if (!it) return null;
+  const rows = (pairs, src) => pairs.map(([k, name]) => ({ name, n: src?.[k] || 0 }));
+  const kinds = rows(KINDS, it.kinds);
+  const counted = kinds.reduce((a, r) => a + r.n, 0);
+  const back = [{ name: "First issue with us", n: it.first_time || 0 }, { name: "Read an earlier issue too", n: it.returning || 0 }];
+  const dev = rows(DEVICES, it.devices);
+  const sum = (all) => all.reduce((a, x) => a + x.n, 0) || 1;
+  const share = (r, all) => { const t = all.reduce((a, x) => a + x.n, 0); return t ? `${r} (${Math.round((100 * r) / t)}%)` : r; };
+  return (
+    <Card title="Who came" hint="Each reader counted once per issue. Devices count every open." testid="insights-who">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <select value={it.flipbook_id} onChange={(e) => setFid(e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Issue" data-testid="who-issue">
+          {list.map((i) => <option key={i.flipbook_id} value={i.flipbook_id}>{i.label}</option>)}
+        </select>
+        <span className="text-sm text-slate-400">{it.readers} readers, {it.opens} opens{it.known ? `, ${it.known} known by name` : ""}</span>
+      </div>
+      {!counted && <p className="text-sm text-slate-500 mb-3">The reader mix is counted from 21 December 2026, so earlier issues show readers and opens only.</p>}
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-6">
+        <div><h3 className="text-xs uppercase tracking-wider text-slate-400 mb-2">Who they are</h3><Bars rows={kinds} max={sum(kinds)} fmt={(v) => share(v, kinds)} empty="Not counted yet" /></div>
+        <div><h3 className="text-xs uppercase tracking-wider text-slate-400 mb-2">New or returning</h3><Bars rows={back} max={sum(back)} fmt={(v) => share(v, back)} empty="Not counted yet" /></div>
+        <div><h3 className="text-xs uppercase tracking-wider text-slate-400 mb-2">Read on</h3><Bars rows={dev} max={sum(dev)} fmt={(v) => share(v, dev)} empty="Not counted yet" /></div>
+        <div><h3 className="text-xs uppercase tracking-wider text-slate-400 mb-2">Known readers' industries</h3><Bars rows={it.industries || []} empty="No known readers yet" /></div>
+      </div>
+    </Card>
   );
 }

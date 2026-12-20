@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Search, SearchCheck, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -326,7 +326,7 @@ function useAsk(slug, current) {
 }
 
 // "... from 1 October [2]." -> text with a small page button where each [n] sits.
-function AnswerText({ text, sources, lib, onOpen }) {
+function AnswerText({ text, sources, lib, onOpen, light = false }) {
   const byN = Object.fromEntries((sources || []).map((s) => [s.n, s]));
   const inline = (line, key) => line.split(/(\[\d+(?:\s*,\s*\d+)*\])/g).map((part, i) => {
     const m = part.match(/^\[(.+)\]$/);
@@ -338,7 +338,7 @@ function AnswerText({ text, sources, lib, onOpen }) {
       const meta = lib.items.find((it) => it.flipbook_id === s.flipbook_id) || {};
       return (
         <button key={`${key}-${i}-${n}`} onClick={() => onOpen(meta, s.page)} title={`${issueName(meta) || s.label}, page ${s.page + 1}`}
-          className="lib-cite inline-flex items-center align-baseline mx-0.5 h-[18px] px-1.5 rounded-md bg-white/15 text-[11px] font-medium text-[color:var(--mist)] hover:bg-white hover:text-[color:var(--ink)] transition-colors">{n}</button>
+          className={`lib-cite inline-flex items-center align-baseline mx-0.5 h-[18px] px-1.5 rounded-md text-[11px] font-medium transition-colors ${light ? "bg-[#dbe8f5] text-[#1d4f7c] hover:bg-[#1d4f7c] hover:text-white" : "bg-white/15 text-[color:var(--mist)] hover:bg-white hover:text-[color:var(--ink)]"}`}>{n}</button>
       );
     });
   });
@@ -346,11 +346,11 @@ function AnswerText({ text, sources, lib, onOpen }) {
   const bullets = lines.filter((l) => /^[-*•]\s+/.test(l));
   const prose = lines.filter((l) => !/^[-*•]\s+/.test(l));
   return (
-    <div className="text-[14.5px] leading-relaxed text-white/90 space-y-2">
+    <div className={`text-[14.5px] leading-relaxed space-y-2 ${light ? "text-[#1b2a3a]" : "text-white/90"}`}>
       {prose.map((l, i) => <p key={`p${i}`}>{inline(l, `p${i}`)}</p>)}
       {bullets.length > 0 && (
         <ul className="space-y-1.5 pl-1">
-          {bullets.map((l, i) => <li key={`b${i}`} className="flex gap-2"><span className="mt-[9px] w-1 h-1 rounded-full bg-[color:var(--mist)] shrink-0" /><span>{inline(l.replace(/^[-*•]\s+/, ""), `b${i}`)}</span></li>)}
+          {bullets.map((l, i) => <li key={`b${i}`} className="flex gap-2"><span className={`mt-[9px] w-1 h-1 rounded-full shrink-0 ${light ? "bg-[#5d86ad]" : "bg-[color:var(--mist)]"}`} /><span>{inline(l.replace(/^[-*•]\s+/, ""), `b${i}`)}</span></li>)}
         </ul>
       )}
     </div>
@@ -381,7 +381,7 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
     return (
       <div className="rounded-xl bg-white/[0.06] border border-white/10 p-4 lib-swap" data-testid="handover-done">
         <div className="flex items-center gap-2 text-[14.5px] font-medium"><Check className="w-4 h-4" />Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</div>
-        <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">Our team will be in touch shortly to find a convenient time.</p>
+        <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">Someone from our team will write to you within two working days to find a convenient time.{lib.brand?.contact ? <> If it is urgent, write to <a href={`mailto:${lib.brand.contact}`} className="underline">{lib.brand.contact}</a>.</> : null}</p>
       </div>
     );
   }
@@ -394,11 +394,11 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
       <div className="grid grid-cols-2 gap-2">
         <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="handover-name" />
         <input required type="email" value={f.email} onChange={set("email")} placeholder="Work email" autoComplete="email" className={field} data-testid="handover-email" />
-        <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation" autoComplete="organization" className={field} />
+        <input required value={f.organisation} onChange={set("organisation")} placeholder="Organisation" autoComplete="organization" className={field} data-testid="handover-org" />
         <input value={f.phone} onChange={set("phone")} placeholder="Phone (optional)" autoComplete="tel" className={field} />
       </div>
       <input value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
-      <textarea value={f.message} onChange={set("message")} rows={2} placeholder="Anything else? Please don't include confidential details." className={`${field} h-auto py-2 resize-none`} />
+      <textarea value={f.message} onChange={set("message")} rows={2} placeholder="What would you like to discuss? Please don't include confidential details." className={`${field} h-auto py-2 resize-none`} />
       <label className="flex items-center gap-2 text-[13px] text-white/75 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />Also send me each new issue</label>
       <div className="flex gap-2 pt-1">
         <button disabled={state === "sending"} className="flex-1 h-10 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="handover-submit">
@@ -599,6 +599,110 @@ function SearchPanel({ slug, lib, current, readPage, onOpen, onClose, autoFocus 
         </div>
       </div>
     </aside>
+  );
+}
+
+/* Ask on a phone, as a chat: the reader's question on the right, the firm's answer on the
+   left with page links, and the box fixed at the bottom where thumbs expect it. Light paper
+   and soft blue, so long answers read calmly. One tick means the question has been sent; it
+   never pretends a person has read it. */
+const chatTime = (id) => { try { return new Date(id).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); } catch { return ""; } };
+function AskChat({ slug, lib, onOpen, onClose }) {
+  const { thread, ask, busy, reset } = useAsk(slug, null);
+  const [q, setQ] = useState("");
+  const [talk, setTalk] = useState(false);
+  const firm = shortName(lib.brand?.name) || lib.brand?.name || "the firm";
+  const endRef = useRef(null);
+  const inputRef = useRef(null);
+  const last = thread[thread.length - 1];
+  useEffect(() => { endRef.current?.scrollIntoView({ block: "end", behavior: reduceMotion() ? "auto" : "smooth" }); }, [thread.length, last?.loading, talk]);
+  useEffect(() => { if (last?.handover) setTalk(true); }, [last?.handover]);
+  useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const send = () => { if (q.trim().length >= 2 && !busy) { ask(q); setQ(""); setTalk(false); } };
+  const bubbleIn = "max-w-[86%] rounded-2xl rounded-tl-md bg-white border border-[#dfe8f1] shadow-[0_1px_1px_rgba(16,42,67,0.06)] px-3.5 py-2.5";
+  return createPortal(
+    <div className="fixed inset-0 z-[70] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ height: "100dvh" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
+      <header className="shrink-0 flex items-center gap-3 px-2 h-14 bg-white border-b border-[#dfe8f1]" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+        <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full hover:bg-[#eef3f8]" aria-label="Back" data-testid="ask-chat-close"><ArrowLeft className="w-5 h-5" /></button>
+        <div className="w-9 h-9 rounded-full bg-[#1d4f7c] text-white grid place-items-center text-[12px] font-semibold tracking-wide shrink-0">{firm.slice(0, 3).toUpperCase()}</div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[15.5px] font-semibold leading-tight truncate">Ask {firm}</div>
+          <div className="text-[12px] text-[#5b7086] leading-tight truncate">{busy ? "checking the issues..." : "Answers from our published issues"}</div>
+        </div>
+        {thread.length > 0 && <button onClick={() => { reset(); setTalk(false); inputRef.current?.focus(); }} className="h-8 px-3 rounded-full text-[13px] text-[#1d4f7c] hover:bg-[#eef3f8]" data-testid="ask-chat-new">New chat</button>}
+      </header>
+
+      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-3" data-testid="ask-chat-thread">
+        <div className={bubbleIn}>
+          <p className="text-[14.5px] leading-relaxed">Hello. Ask anything about our communiques and we'll answer from what {firm} has published, with links to the pages.</p>
+          <p className="mt-1.5 text-[11.5px] text-[#6b7f93] leading-relaxed">For information, not advice. Please keep client details out of your questions.</p>
+        </div>
+        {!thread.length && (
+          <div className="flex flex-wrap gap-2 pt-1 pl-1">
+            {STARTERS.map((x) => <button key={x} onClick={() => ask(x)} className="px-3.5 py-2 rounded-full bg-white border border-[#c9daea] text-[14px] text-[#1d4f7c] active:bg-[#dbe8f5]" data-testid="ask-chat-starter">{x}</button>)}
+          </div>
+        )}
+        {thread.map((t) => (
+          <div key={t.id} className="space-y-3">
+            <div className="flex justify-end">
+              <div className="max-w-[82%] rounded-2xl rounded-tr-md bg-[#d6e7f7] px-3.5 py-2 shadow-[0_1px_1px_rgba(16,42,67,0.06)]" data-testid="ask-chat-q">
+                <p className="text-[14.5px] leading-snug">{t.q}</p>
+                <p className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-[#5b7086]">{chatTime(t.id)}<Check className="w-3.5 h-3.5" aria-label="Sent" /></p>
+              </div>
+            </div>
+            {t.loading && (
+              <div className={`${bubbleIn} w-fit flex items-center gap-2`} data-testid="ask-chat-typing">
+                <span className="flex gap-1" aria-hidden="true">{[0, 1, 2].map((i) => <span key={i} className="w-1.5 h-1.5 rounded-full bg-[#7c98b4] animate-bounce" style={{ animationDelay: `${i * 140}ms` }} />)}</span>
+                <span className="text-[13px] text-[#5b7086]">{firm} is checking the issues</span>
+              </div>
+            )}
+            {t.error && <div className={bubbleIn}><p className="text-[14px] text-[#8a4b00]" data-testid="ask-error">{t.error}</p></div>}
+            {t.join && <div className="max-w-[90%] rounded-2xl bg-[color:var(--ink)] text-white p-1"><AskJoin /></div>}
+            {t.answer && (
+              <div className={`${bubbleIn} space-y-2.5`} data-testid="ask-answer">
+                <AnswerText text={t.answer} sources={t.sources} lib={lib} onOpen={onOpen} light />
+                {t.sources?.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {t.sources.map((src) => {
+                      const meta = lib.items.find((it) => it.flipbook_id === src.flipbook_id) || {};
+                      return <button key={src.n} onClick={() => onOpen(meta, src.page)} className="h-7 px-2.5 rounded-full bg-[#eef3f8] border border-[#dfe8f1] text-[12px] text-[#1d4f7c]" data-testid={`ask-source-${src.n}`}>{src.n}. {shortLabel(meta) || src.label}, p{src.page + 1}</button>;
+                    })}
+                  </div>
+                )}
+                <div className="flex items-center gap-2 pt-0.5">
+                  {t.covered !== false && <ChatKeep t={t} />}
+                  <span className="ml-auto text-[11px] text-[#6b7f93]">{chatTime(t.id)}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+        {last && !last.loading && (last.answer || last.error) && (
+          talk ? <div className="rounded-2xl bg-[color:var(--ink)] text-white p-1"><HandoverForm slug={slug} lib={lib} thread={thread} issue={null} onDone={() => {}} onCancel={() => setTalk(false)} /></div>
+            : <div className="flex justify-center"><button onClick={() => setTalk(true)} className="px-4 py-2 rounded-full bg-white border border-[#c9daea] text-[13.5px] text-[#1d4f7c] font-medium" data-testid="ask-talk">Discuss this with {firm}</button></div>
+        )}
+        <div ref={endRef} />
+      </div>
+
+      <div className="shrink-0 flex items-end gap-2 px-2 pt-2 bg-[#eef3f8]" style={{ paddingBottom: "max(8px, env(safe-area-inset-bottom))" }}>
+        <textarea ref={inputRef} value={q} rows={1} onChange={(e) => setQ(e.target.value)} placeholder={thread.length ? "Ask a follow-up" : "Ask a question"}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} enterKeyHint="send" maxLength={500}
+          className="flex-1 min-h-11 max-h-32 resize-none rounded-3xl bg-white border border-[#dfe8f1] px-4 py-2.5 text-[16px] leading-snug placeholder:text-[#8a9bb0] focus:outline-none focus:border-[#7c98b4]" data-testid="ask-chat-input" />
+        <button onClick={send} disabled={busy || q.trim().length < 2} className="w-11 h-11 shrink-0 rounded-full bg-[#1d4f7c] text-white grid place-items-center disabled:opacity-40" aria-label="Send" data-testid="ask-chat-send"><Send className="w-5 h-5 -ml-0.5" /></button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function ChatKeep({ t }) {
+  const desk = useDesk();
+  const kept = desk.items.some((d) => d.kind === "answer" && d.q === t.q && d.a === t.answer);
+  return (
+    <button onClick={() => !kept && desk.add({ kind: "answer", q: t.q, a: t.answer, sources: (t.sources || []).map((x) => ({ flipbook_id: x.flipbook_id, page: x.page, n: x.n })) }, "Answer kept on your desk")}
+      className="h-7 px-2.5 rounded-full text-[12px] flex items-center gap-1.5 border border-[#c9daea] text-[#1d4f7c]" data-testid="ask-keep">
+      {kept ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{kept ? "On your desk" : "Keep"}
+    </button>
   );
 }
 
@@ -1756,7 +1860,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
     e.preventDefault(); setBusy(true); setErr("");
     if (mode === "forgot") {
       try { await publicApi.post(`/public/libraries/${slug}/desk/email`, { email: f.email, website: f.website, reset: true }); setSent(true); }
-      catch (x) { setErr(x?.response?.status === 503 ? `Please write to ${lib.brand?.name || "the firm"} and we'll set up a new password for you straight away.` : errMsg(x)); }
+      catch (x) { setErr(x?.response?.status === 503 ? `Please write to ${lib.brand?.contact || lib.brand?.name || "the firm"} and we'll set up a new password for you straight away.` : errMsg(x)); }
       setBusy(false); return;
     }
     try {
@@ -3779,6 +3883,7 @@ export default function Library({ embed = false }) {
   const [searchSheet, setSearchSheet] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
   const [askMounted, setAskMounted] = useState(false);
+  const phone = useIsMobile();
   const [spot, setSpot] = useState(null); // null | "open" | "closing"
   const [readPage, setReadPage] = useState(null);
   const [topic, setTopic] = useState("all");
@@ -4298,7 +4403,9 @@ export default function Library({ embed = false }) {
       <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />
       {lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
 
-      {spot && !open && <Spotlight slug={slug} lib={lib} topics={topics} closing={spot === "closing"} onOpen={(it, p, t) => openIssue(it, p, t)} onTopic={pickTopic} onClose={closeSpot} />}
+      {spot && !open && (phone && lib.ask_ai
+        ? <AskChat slug={slug} lib={lib} onOpen={(it, p, t) => openIssue(it, p, t)} onClose={() => setSpot(null)} />
+        : <Spotlight slug={slug} lib={lib} topics={topics} closing={spot === "closing"} onOpen={(it, p, t) => openIssue(it, p, t)} onTopic={pickTopic} onClose={closeSpot} />)}
 
       {searchSheet && (
         <div className="xl:hidden fixed inset-0 z-50 bg-[#0a1626]/80 backdrop-blur-sm p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true">

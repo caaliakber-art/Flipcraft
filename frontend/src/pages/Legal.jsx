@@ -1,8 +1,16 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { publicApi } from "../lib/api";
 import { BookOpen } from "lucide-react";
 
 export const TERMS_VERSION = "26 October 2026";
-const CONTACT = "[contact email to be added]";
+// The firm's own address, set in Brand settings. Until it is set, readers are pointed to
+// the firm that shared the issue rather than shown a placeholder.
+function Contact() {
+  const [c, setC] = useState("");
+  useEffect(() => { publicApi.get("/public/contact").then((r) => setC(r.data?.contact || "")).catch(() => {}); }, []);
+  return c ? <a href={`mailto:${c}`} className="text-blue-400 hover:underline">{c}</a> : <span>the firm that shared the communique with you</span>;
+}
 
 const S = ({ h, children }) => (
   <section className="space-y-2">
@@ -25,7 +33,7 @@ function Page({ title, children }) {
       <main className="max-w-3xl mx-auto px-6 py-12 space-y-8">
         <div>
           <h1 className="font-display text-3xl font-bold">{title}</h1>
-          <p className="text-sm text-slate-500 mt-2">Version dated {TERMS_VERSION}. Draft for review.</p>
+          <p className="text-sm text-slate-500 mt-2">Version dated {TERMS_VERSION}.</p>
         </div>
         {children}
       </main>
@@ -64,7 +72,7 @@ export function Terms() {
         <p>You may close your workspace at any time. We may suspend accounts that breach these terms. On closure, Customer Content is deleted within 30 days unless the law requires us to keep it.</p>
       </S>
       <S h="10. Law and contact">
-        <p>These terms are governed by the laws of India, and courts at Bengaluru have jurisdiction. Questions: {CONTACT}.</p>
+        <p>These terms are governed by the laws of India, and courts at Bengaluru have jurisdiction. Questions: <Contact />.</p>
       </S>
     </Page>
   );
@@ -93,7 +101,7 @@ export function Privacy() {
         <p>Account data for as long as the account is open, and up to 30 days after closure. A known reader's details and reading history until the reader deletes them or the publisher removes the reader. Anonymous reader statistics for as long as the related flipbook exists.</p>
       </S>
       <S h="Your choices">
-        <p>A reader can delete their details, desk, comments and reading history at any time from My desk ("Delete my details and everything on my desk"). You can also ask to see, correct or delete your personal data, or raise a concern, by writing to {CONTACT}; we reply within 30 days. Customers are responsible for requests from readers they have identified through their own lists.</p>
+        <p>A reader can delete their details, desk, comments and reading history at any time from My desk ("Delete my details and everything on my desk"). You can also ask to see, correct or delete your personal data, or raise a concern, by writing to <Contact />; we reply within 30 days. Customers are responsible for requests from readers they have identified through their own lists.</p>
       </S>
     </Page>
   );

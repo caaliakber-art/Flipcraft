@@ -112,6 +112,9 @@ export const BrandDialog = ({ open, onOpenChange, brand, onSaved }) => {
               {form.stripe && <Button variant="ghost" size="icon" onClick={() => setForm((f) => ({ ...f, stripe: "" }))}><X className="w-4 h-4" /></Button>}
             </div>
           </Field>
+          <Field label="Contact email for readers (privacy page, lost passwords)">
+            <Input type="email" value={form.contact || ""} onChange={set("contact")} placeholder="communique@yourfirm.com" data-testid="brand-contact-input" />
+          </Field>
           <Field label="Footer text (e.g. firm name and cities)">
             <Input value={form.footer || ""} onChange={set("footer")} placeholder="Singhvi Dev & Unni LLP, Bengaluru and Mumbai" />
           </Field>

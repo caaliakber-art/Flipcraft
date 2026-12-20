@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 
 import pymupdf as fitz
@@ -312,6 +313,15 @@ class Brand(BaseModel):
     theme: Literal["dark", "light"] = "dark"
     stripe: str = Field("", max_length=500)
     footer: str = Field("", max_length=200)
+    contact: str = Field("", max_length=200)  # where readers write: privacy requests, a lost password, a conversation
+
+    @field_validator("contact")
+    @classmethod
+    def check_contact(cls, v):
+        v = v.strip()
+        if v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+            raise ValueError("Contact must be an email address")
+        return v
 
     @field_validator("color", "color2")
     @classmethod
@@ -386,6 +396,7 @@ class TrackEvent(BaseModel):
     seconds: float = Field(0, ge=0, le=120)
     channel: str = Field("", max_length=20)
     reader: str = Field("", max_length=600)
+    device: Literal["phone", "tablet", "laptop", ""] = ""
 
 
 class LeadIn(BaseModel):
@@ -710,6 +721,7 @@ class MemberRoleIn(BaseModel):
     level: Optional[Literal["staff", "manager", "partner"]] = None
     moderator: Optional[bool] = None
     title: Optional[str] = Field(None, max_length=60)
+    owner: Optional[bool] = None  # a second owner, so the workspace never rests on one login
 
 
 class TitleIn(BaseModel):
@@ -734,6 +746,10 @@ async def team_role(uid: str, body: MemberRoleIn, authorization: Optional[str] =
     if not mem:
         raise HTTPException(status_code=404, detail="Member not found")
     upd = {} if mem.get("role") == "owner" else {k: v for k, v in (("level", body.level), ("moderator", body.moderator)) if v is not None}
+    if body.owner is not None and uid != user["id"]:
+        upd["role"] = "owner" if body.owner else "member"
+        if not body.owner:
+            upd["level"] = "partner"
     if body.title is not None:
         upd["title"] = " ".join(body.title.split())
     if upd:
@@ -897,10 +913,26 @@ async def track(fid: str, body: TrackEvent, authorization: Optional[str] = Heade
         if region:
             inc[f"regions.{region}"] = 1
         inc[f"channels.{body.channel if body.channel in CHANNELS else 'direct'}"] = 1
+        if body.device:
+            inc[f"devices.{body.device}"] = 1
+        rd0 = read_reader(body.reader)
         try:
-            res = await db.visitors.update_one({"flipbook_id": fid, "visitor": body.visitor}, {"$setOnInsert": {"at": now_iso()}}, upsert=True)
+            first = {"at": now_iso()}
+            if body.device:
+                first["device"] = body.device
+            if rd0:
+                first["sid"] = rd0["sid"]
+            res = await db.visitors.update_one({"flipbook_id": fid, "visitor": body.visitor}, {"$setOnInsert": first}, upsert=True)
             if res.upserted_id:
                 inc["unique"] = 1
+                # who this new reader of the issue is: counted once per person per issue
+                kind = "anonymous"
+                if rd0:
+                    sub = await db.subscribers.find_one({"id": rd0["sid"]}, {"_id": 0, "password_hash": 1})
+                    kind = "registered" if sub and sub.get("password_hash") else "named"
+                inc[f"kinds.{kind}"] = 1
+                seen = await db.visitors.find_one({"visitor": body.visitor, "flipbook_id": {"$ne": fid}}, {"_id": 1})
+                inc["returning" if seen else "first_time"] = 1
         except DuplicateKeyError:
             pass
     if pages or body.seconds:
@@ -1220,6 +1252,8 @@ async def update_library(lid: str, body: LibraryUpdate, ohash: str = Depends(req
         mine = {b["id"] async for b in db.flipbooks.find({"id": {"$in": [i.flipbook_id for i in body.items]}, "owner_hash": ohash}, {"_id": 0, "id": 1})}
         changes["items"] = [i.model_dump() for i in body.items if i.flipbook_id in mine]
     changes["updated_at"] = now_iso()
+    library_cache.clear()
+
     await db.libraries.update_one({"id": lid}, {"$set": changes})
     lib.update(changes)
     search_cache.pop(lib["slug"], None)
@@ -1238,6 +1272,8 @@ async def add_library_item(lid: str, body: AddItem, ohash: str = Depends(require
         if body.shelf != "monthly" and not info.get("kind"):
             info["kind"] = {"special": "Special edition", "articles": "Article", "presentations": "Presentation"}[body.shelf]
     items.append({"flipbook_id": body.flipbook_id, **info})
+    library_cache.clear()
+
     await db.libraries.update_one({"id": lid}, {"$set": {"items": items, "updated_at": now_iso()}})
     lib["items"] = items
     search_cache.pop(lib["slug"], None)
@@ -1247,6 +1283,8 @@ async def add_library_item(lid: str, body: AddItem, ohash: str = Depends(require
 @api.delete("/libraries/{lid}")
 async def delete_library(lid: str, ohash: str = Depends(require_manager)):
     lib = await owned_library(lid, ohash)
+    library_cache.clear()
+
     await db.libraries.update_one({"id": lid}, {"$set": {"is_deleted": True}})
     search_cache.pop(lib["slug"], None)
     return {"ok": True}
@@ -1350,7 +1388,10 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
                        "readthrough": round(100 * sum(through) / len(through)) if through else 0,
                        "finished": sum(1 for t in through if t >= 0.8),
                        "avg_seconds": round(sum(v.get("seconds", 0) for v in vs) / len(vs)) if vs else 0,
-                       "useful": useful.get(fid, 0)})
+                       "useful": useful.get(fid, 0),
+                       # who came: counted once per person per issue, from the day this was added
+                       "devices": st.get("devices", {}), "kinds": st.get("kinds", {}),
+                       "returning": st.get("returning", 0), "first_time": st.get("first_time", 0)})
     monthly = sorted([i for i in issues if i["shelf"] == "monthly"], key=lambda i: i["date"], reverse=True)
     latest, prev = (monthly + [None, None])[:2]
 
@@ -1372,7 +1413,9 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
                                                           "describes": 1, "password_hash": 1, "personal": 1, "source": 1, "wants_credentials": 1,
                                                           "status": 1, "created_at": 1, "interests": 1}).to_list(5000)
     reads: Dict[str, dict] = {}
-    async for r in db.readlog.find({"library_id": lid}, {"_id": 0, "sid": 1, "opens": 1, "pages": 1, "last": 1}):
+    issue_sids: Dict[str, set] = {}
+    async for r in db.readlog.find({"library_id": lid}, {"_id": 0, "sid": 1, "flipbook_id": 1, "opens": 1, "pages": 1, "last": 1}):
+        issue_sids.setdefault(r.get("flipbook_id", ""), set()).add(r["sid"])
         x = reads.setdefault(r["sid"], {"opens": 0, "pages": 0, "issues": 0, "last": ""})
         x["opens"] += r.get("opens", 0); x["pages"] += len(r.get("pages", [])); x["issues"] += 1
         x["last"] = max(x["last"], r.get("last") or "")
@@ -1411,6 +1454,15 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
     warm = sorted((x for x in subs if x.get("status", "new") == "new" and heat(x) > 0), key=heat, reverse=True)[:6]
     people = len({v["visitor"] for vs in vis.values() for v in vs})
     deep = len({v["visitor"] for vs in vis.values() for v in vs if len(v.get("pages", [])) >= 3})
+    # each issue's known readers by industry, from the readers the firm knows by name
+    by_id = {x["id"]: x for x in subs}
+    for i in issues:
+        ind: Dict[str, int] = {}
+        for sid in issue_sids.get(i["flipbook_id"], ()):
+            for name in personal.industries_of(by_id.get(sid, {})) or ["Not given"]:
+                ind[name] = ind.get(name, 0) + 1
+        i["known"] = len(issue_sids.get(i["flipbook_id"], ()))
+        i["industries"] = sorted(({"name": k, "n": n} for k, n in ind.items()), key=lambda r: -r["n"])[:8]
     return {
         "latest": latest, "prev": prev,
         "kpis": {
@@ -1444,6 +1496,63 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
                   "wants_talk": x.get("source") == "ask" or bool(x.get("wants_credentials")),
                   "last": reads.get(x["id"], {}).get("last", "") or x.get("created_at", "")} for x in warm],
     }
+
+
+@api.get("/public/contact")
+async def public_contact():
+    """The firm's contact address for the privacy page, from the first brand that has one."""
+    b = await db.brands.find_one({"contact": {"$nin": ["", None]}}, {"_id": 0, "contact": 1, "name": 1})
+    return {"contact": (b or {}).get("contact", ""), "name": (b or {}).get("name", "")}
+
+
+# ---------------------------------------------------------------- backup
+# The free database plan keeps no backups of its own, so an owner can download everything
+# the site knows as one zip of JSON files. Passwords, sign-in links and secrets stay out:
+# after a restore, people choose a new password. Issue PDFs and page images live in file
+# storage, which is listed in files.json but not copied.
+BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
+BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
+                      "reactions", "desk", "asks", "lens", "lens_personal", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests")
+
+
+@api.get("/backup")
+async def backup(authorization: Optional[str] = Header(None)):
+    import io
+    import zipfile
+    user, m = await caller(authorization)
+    if m.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Only an owner can download a backup")
+    ohash = ws_owner(m["workspace_id"])
+    libs = [x["id"] async for x in db.libraries.find({"owner_hash": ohash}, {"_id": 0, "id": 1})]
+    fids = [x["id"] async for x in db.flipbooks.find({"owner_hash": ohash}, {"_id": 0, "id": 1})]
+    uids = [x["user_id"] async for x in db.members.find({"workspace_id": m["workspace_id"]}, {"_id": 0, "user_id": 1})]
+    scope = {"workspaces": {"id": m["workspace_id"]}, "members": {"workspace_id": m["workspace_id"]}, "users": {"id": {"$in": uids}},
+             "brands": {"owner_hash": ohash}, "libraries": {"owner_hash": ohash}, "flipbooks": {"owner_hash": ohash},
+             "pagetext": {"flipbook_id": {"$in": fids}}, "stats": {"flipbook_id": {"$in": fids}}, "visitors": {"flipbook_id": {"$in": fids}},
+             "files": {"owner_hash": ohash}, "campaigns": {"library_id": {"$in": libs}},
+             "access_requests": {"_none": True}}
+    def clean(d):
+        if isinstance(d, dict):
+            return {k: clean(v) for k, v in d.items() if k != "_id" and k not in BACKUP_SKIP}
+        if isinstance(d, list):
+            return [clean(v) for v in d]
+        return d if isinstance(d, (str, int, float, bool, type(None))) else str(d)
+    buf = io.BytesIO()
+    counts = {}
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in BACKUP_COLLECTIONS:
+            q = scope.get(name, {"$or": [{"library_id": {"$in": libs}}, {"flipbook_id": {"$in": fids}}]})
+            rows = [clean(x) async for x in db[name].find(q)]
+            counts[name] = len(rows)
+            z.writestr(f"{name}.json", json.dumps(rows, ensure_ascii=False, indent=1))
+        z.writestr("README.txt", "FlipCraft backup made " + now_iso() + " by " + user.get("email", "") + "\n\n"
+                   "One JSON file per collection. Passwords and sign-in links are not included, so after a restore\n"
+                   "every colleague and reader sets a new password. Issue PDFs and page images stay in file storage\n"
+                   "(Backblaze B2); keep the original PDFs in the firm's drive as well.\n\n"
+                   + "\n".join(f"{k}: {v}" for k, v in counts.items()))
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    await db.workspaces.update_one({"id": m["workspace_id"]}, {"$set": {"last_backup": now_iso()}})
+    return Response(buf.getvalue(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="flipcraft-backup-{stamp}.zip"'})
 
 
 # ---------------------------------------------------------------- "Was this useful?"
@@ -2092,13 +2201,26 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
 
 
+# The library page is the same for every reader, and on an issue day hundreds open it within
+# minutes. Built once and kept for 30 seconds, the small server answers it from memory instead
+# of rebuilding it from the database for each reader. Staff changes show within 30 seconds.
+LIBRARY_TTL = 30
+library_cache: Dict[str, tuple] = {}
+
+
 @api.get("/public/libraries/{slug}")
 async def public_library(slug: str):
+    key = (id(db), slug)
+    hit = library_cache.get(key)
+    if hit and time.monotonic() - hit[0] < LIBRARY_TTL:
+        return hit[1]
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
     asyncio.create_task(warm_ask(slug))  # a reader who opens the library may ask next: have the pages ready
-    return await library_view(lib, public=True)
+    view = await library_view(lib, public=True)
+    library_cache[key] = (time.monotonic(), view)
+    return view
 
 
 async def warm_ask(slug: str) -> None:
@@ -3359,6 +3481,8 @@ async def personal_status(lid: str, ohash: str = Depends(require_manager)):
 @api.put("/libraries/{lid}/personal")
 async def personal_set_cap(lid: str, body: PersonalCap, ohash: str = Depends(require_manager)):
     await owned_library(lid, ohash)
+    library_cache.clear()
+
     await db.libraries.update_one({"id": lid}, {"$set": {"personal_cap": body.cap}})
     return await personal_status(lid, ohash)
 
