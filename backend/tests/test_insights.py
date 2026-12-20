@@ -55,3 +55,43 @@ def test_insights():
         assert {"name": "Mining and metals", "n": 1} in r["industries"]
     finally:
         server.app.dependency_overrides.clear()
+
+
+def test_reader_mix_per_issue():
+    """Each issue counts its readers once by device, by who they are, and new against returning."""
+    mm = pytest.importorskip("mongomock_motor")
+    os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+    os.environ.setdefault("DB_NAME", "test")
+    os.environ.setdefault("JWT_SECRET", "test-secret")
+    from fastapi.testclient import TestClient
+    import server
+    server.db = mm.AsyncMongoMockClient()["mix"]
+    run = asyncio.new_event_loop().run_until_complete
+    d = server.db
+    run(d.libraries.insert_one({"id": "L1", "slug": "c", "title": "C", "owner_hash": "ws:1", "is_deleted": False, "created_at": "2026-01-01",
+                                "items": [{"flipbook_id": "F12", "label": "December 2026", "date": "2026-12"}, {"flipbook_id": "F11", "label": "November 2026", "date": "2026-11"}]}))
+    for f in ("F11", "F12"):
+        run(d.flipbooks.insert_one({"id": f, "owner_hash": "ws:1", "toc": TOC, "page_count": 6, "is_deleted": False, "status": "ready"}))
+    run(d.subscribers.insert_many([{"id": "s1", "library_id": "L1", "name": "A", "password_hash": "x", "industries": ["Mining and metals"]},
+                                   {"id": "s2", "library_id": "L1", "name": "B"}]))
+    run(d.workspaces.insert_one({"id": "1", "name": "SDU", "slug": "sdu"}))
+    run(d.users.insert_one({"id": "u1", "email": "o@example.com", "name": "O"}))
+    run(d.members.insert_one({"workspace_id": "1", "user_id": "u1", "role": "owner"}))
+    c = TestClient(server.app)
+    a, b, z = "a" * 16, "b" * 16, "c" * 16
+    tok = lambda sid: server.make_reader_token(sid, "L1")
+    c.post("/api/flipbooks/F11/track", json={"visitor": a, "open": True, "device": "phone"})
+    c.post("/api/flipbooks/F12/track", json={"visitor": a, "open": True, "device": "phone", "reader": tok("s1")})
+    c.post("/api/flipbooks/F12/track", json={"visitor": a, "open": True, "device": "phone", "reader": tok("s1")})  # a second open: same person
+    c.post("/api/flipbooks/F12/track", json={"visitor": b, "open": True, "device": "laptop", "reader": tok("s2")})
+    c.post("/api/flipbooks/F12/track", json={"visitor": z, "open": True, "device": "tablet"})
+    st = run(d.stats.find_one({"flipbook_id": "F12"}))
+    assert st["devices"] == {"phone": 2, "laptop": 1, "tablet": 1}  # opens
+    assert st["kinds"] == {"registered": 1, "named": 1, "anonymous": 1}  # people
+    assert st["returning"] == 1 and st["first_time"] == 2
+    owner = {"Authorization": "Bearer " + server.make_token("u1", "1")}
+    ins = c.get("/api/libraries/L1/insights", headers=owner).json()
+    dec = [i for i in ins["issues"] if i["flipbook_id"] == "F12"][0]
+    assert dec["kinds"]["registered"] == 1 and dec["returning"] == 1
+    assert dec["known"] == 2
+    assert {"name": "Mining and metals", "n": 1} in dec["industries"]

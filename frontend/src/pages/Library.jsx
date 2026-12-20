@@ -381,7 +381,7 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
     return (
       <div className="rounded-xl bg-white/[0.06] border border-white/10 p-4 lib-swap" data-testid="handover-done">
         <div className="flex items-center gap-2 text-[14.5px] font-medium"><Check className="w-4 h-4" />Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</div>
-        <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">Our team will be in touch shortly to find a convenient time.</p>
+        <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">Someone from our team will write to you within two working days to find a convenient time.{lib.brand?.contact ? <> If it is urgent, write to <a href={`mailto:${lib.brand.contact}`} className="underline">{lib.brand.contact}</a>.</> : null}</p>
       </div>
     );
   }
@@ -394,11 +394,11 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
       <div className="grid grid-cols-2 gap-2">
         <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="handover-name" />
         <input required type="email" value={f.email} onChange={set("email")} placeholder="Work email" autoComplete="email" className={field} data-testid="handover-email" />
-        <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation" autoComplete="organization" className={field} />
+        <input required value={f.organisation} onChange={set("organisation")} placeholder="Organisation" autoComplete="organization" className={field} data-testid="handover-org" />
         <input value={f.phone} onChange={set("phone")} placeholder="Phone (optional)" autoComplete="tel" className={field} />
       </div>
       <input value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
-      <textarea value={f.message} onChange={set("message")} rows={2} placeholder="Anything else? Please don't include confidential details." className={`${field} h-auto py-2 resize-none`} />
+      <textarea value={f.message} onChange={set("message")} rows={2} placeholder="What would you like to discuss? Please don't include confidential details." className={`${field} h-auto py-2 resize-none`} />
       <label className="flex items-center gap-2 text-[13px] text-white/75 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />Also send me each new issue</label>
       <div className="flex gap-2 pt-1">
         <button disabled={state === "sending"} className="flex-1 h-10 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="handover-submit">
@@ -1756,7 +1756,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
     e.preventDefault(); setBusy(true); setErr("");
     if (mode === "forgot") {
       try { await publicApi.post(`/public/libraries/${slug}/desk/email`, { email: f.email, website: f.website, reset: true }); setSent(true); }
-      catch (x) { setErr(x?.response?.status === 503 ? `Please write to ${lib.brand?.name || "the firm"} and we'll set up a new password for you straight away.` : errMsg(x)); }
+      catch (x) { setErr(x?.response?.status === 503 ? `Please write to ${lib.brand?.contact || lib.brand?.name || "the firm"} and we'll set up a new password for you straight away.` : errMsg(x)); }
       setBusy(false); return;
     }
     try {

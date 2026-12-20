@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, CalendarPlus, Code2, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
+import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
+import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -271,6 +272,7 @@ export default function LibraryEditor() {
           </section>
           </div>
           <aside className="space-y-4">
+          <BackupCard />
           <div className="rounded-xl border border-white/10 p-5 space-y-3">
             <h2 className="font-semibold flex items-center gap-2"><Link2 className="w-4 h-4" />Public link</h2>
             <p className="text-sm text-slate-400">Anyone with this link can browse and search the library.</p>
@@ -291,6 +293,35 @@ export default function LibraryEditor() {
       {datesFor && <DatesDialog libraryId={id} item={datesFor} onClose={() => setDatesFor(null)} onChange={(ds) => setItem(datesFor.flipbook_id, { deadlines: ds })} />}
       {lensFor && <LensDialog libraryId={id} item={lensFor} onClose={() => setLensFor(null)} />}
       {audioFor && <AudioDialog libraryId={id} item={audioFor} onClose={() => { setAudioFor(null); load(true); }} />}
+    </div>
+  );
+}
+
+
+/* Owners download everything the site knows as one zip, because the free database plan keeps no
+   backups of its own. Passwords stay out of the file. */
+function BackupCard() {
+  const user = useAuth()?.account?.user;
+  const [busy, setBusy] = useState(false);
+  if (user?.role !== "owner") return null;
+  const get = async () => {
+    setBusy(true);
+    try {
+      const r = await api.get("/backup", { responseType: "blob" });
+      const url = URL.createObjectURL(r.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `flipcraft-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast.success("Backup downloaded. Keep it in the firm's drive.");
+    } catch (err) { toast.error(errMsg(err, "Could not make the backup")); } finally { setBusy(false); }
+  };
+  return (
+    <div className="rounded-xl border border-white/10 p-5 space-y-3" data-testid="backup-card">
+      <h2 className="font-semibold flex items-center gap-2"><Download className="w-4 h-4" />Backup</h2>
+      <p className="text-sm text-slate-400">Download readers, comments, desks, questions, cards and reading history as one file. Do it once a month and keep it in the firm's drive. Passwords are not included.</p>
+      <Button variant="secondary" onClick={get} disabled={busy} data-testid="backup-download">{busy && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Download a backup</Button>
     </div>
   );
 }
