@@ -1703,7 +1703,13 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">Personal edition</span>}
       </p>
       <h2 className={`${compact ? "text-[22px]" : "text-[26px]"} font-light leading-tight mt-1`} data-testid="space-title">{compact && name ? `Here is ${month} for ${whoFor}` : title}</h2>
-      {first?.note && <p className="mt-2 text-[14.5px] leading-relaxed text-white/80 max-w-[60ch]" data-testid="space-note">{first.note}</p>}
+      {first?.team_note ? (
+        <figure className="mt-3 max-w-[62ch] rounded-2xl bg-[#fbf8f2] text-[#1b2f45] px-4 py-3.5 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.6)]" data-testid="space-team-note">
+          <p className="lib-cond text-[11px] uppercase tracking-[0.14em] text-[#5b6b7d]">A note for you this month</p>
+          <blockquote className="mt-1.5 text-[14.5px] leading-relaxed whitespace-pre-line">{first.team_note.text}</blockquote>
+          <figcaption className="mt-2.5 text-[12.5px] text-[#44546a]"><span className="font-medium text-[#1b2f45]">{first.team_note.by}</span>{first.team_note.title ? `, ${first.team_note.title}` : ""} · {firm}</figcaption>
+        </figure>
+      ) : first?.note && <p className="mt-2 text-[14.5px] leading-relaxed text-white/80 max-w-[60ch]" data-testid="space-note">{first.note}</p>}
       <div className="mt-2 flex items-center gap-3 text-[12.5px]">
         <span className="text-[color:var(--mist)] flex items-center gap-1.5"><Check className="w-3.5 h-3.5" />Prepared for you by {firm}</span>
         {onTune && <button onClick={onTune} className="ml-auto h-8 px-3 rounded-full text-white/70 hover:text-white hover:bg-white/10 flex items-center gap-1.5" data-testid="space-tune"><SlidersHorizontal className="w-3.5 h-3.5" />Change</button>}
