@@ -2429,7 +2429,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
   return (
     <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="My desk" data-testid="desk-panel">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/70 backdrop-blur-[2px] cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <aside className="lib-solid relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
+      <aside className="lib-solid lib-desk-aside relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
         <div className="p-6 pb-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -2797,7 +2797,7 @@ function CommentsPanel({ slug, lib, item, pages, comments, draft, onDraftUsed, o
   return (
     <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Comments" data-testid="comments-panel">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/60 cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <aside className="lib-solid relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
+      <aside className="lib-solid lib-desk-aside relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
         <div className="p-6 pb-3 flex items-start justify-between gap-3">
           <div>
             <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><MessageSquare className="w-3.5 h-3.5" />{issueName(item)}, {pageLabel.toLowerCase()}</p>
@@ -3142,7 +3142,7 @@ function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, o
     </button>
   );
   return (
-    <nav className="md:hidden fixed inset-x-0 z-50 lib-bottombar border-t border-white/10 bg-[#0b1828]/95 backdrop-blur-md flex px-1"
+    <nav className="md:hidden fixed inset-x-0 z-[60] lib-bottombar border-t border-white/10 bg-[#0b1828]/95 backdrop-blur-md flex px-1"
       style={{ bottom: lift ? 68 : 0, paddingBottom: lift ? 0 : "env(safe-area-inset-bottom)" }} aria-label="Library sections" data-testid="bottom-bar">
       {tab("home", "This month", Newspaper, view === "home" && !askOn && !deskOn, () => onView("home"))}
       {tab("issues", "Issues", LibraryIcon, view === "issues" && !askOn && !deskOn, () => onView("issues"))}
