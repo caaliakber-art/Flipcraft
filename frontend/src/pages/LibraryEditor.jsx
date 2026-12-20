@@ -12,7 +12,7 @@ import { Comments, Questions, Subscribers } from "../components/LibraryInsights"
 import { Insights } from "../components/Insights";
 import { NextIssue } from "../components/NextIssue";
 import EmailLink from "../components/EmailLink";
-import { AudioDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
+import { AudioDialog, AudioQueueDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
 
 const Field = ({ label, children }) => (
   <label className="block space-y-1.5">
@@ -57,6 +57,7 @@ export default function LibraryEditor() {
   const [queue, setQueue] = useState([]);
   const [datesFor, setDatesFor] = useState(null);
   const [audioFor, setAudioFor] = useState(null);
+  const [audioQueue, setAudioQueue] = useState(false);
   const [lensFor, setLensFor] = useState(null);
   const [upShelf, setUpShelf] = useState("");
   const [view, setView] = useState("all");
@@ -191,6 +192,7 @@ export default function LibraryEditor() {
           <section className="space-y-3">
             <div className="flex items-center gap-3">
               <h2 className="font-display font-semibold">Issues <span className="text-slate-500 text-sm ml-1">{items.length}</span></h2>
+              {items.some((i) => i.status === "ready") && <Button variant="ghost" size="sm" onClick={() => setAudioQueue(true)} data-testid="audio-queue"><Headphones className="w-4 h-4 mr-1.5" />Read every issue aloud</Button>}
               {items.some((i) => i.status === "failed") && (
                 <Button variant="secondary" size="sm" className="ml-auto" data-testid="remove-failed"
                   onClick={() => { setItems((l) => l.filter((i) => i.status !== "failed")); setDirty(true); toast.message("Interrupted uploads removed. Save changes, then upload those PDFs again."); }}>
@@ -296,6 +298,7 @@ export default function LibraryEditor() {
       </main>
       {datesFor && <DatesDialog libraryId={id} item={datesFor} onClose={() => setDatesFor(null)} onChange={(ds) => setItem(datesFor.flipbook_id, { deadlines: ds })} />}
       {lensFor && <LensDialog libraryId={id} item={lensFor} onClose={() => setLensFor(null)} />}
+      {audioQueue && <AudioQueueDialog libraryId={id} onClose={() => { setAudioQueue(false); load(true); }} />}
       {audioFor && <AudioDialog libraryId={id} item={audioFor} onClose={() => { setAudioFor(null); load(true); }} />}
     </div>
   );

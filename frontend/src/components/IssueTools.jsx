@@ -164,6 +164,59 @@ function ChapterEditor({ base, a, sections, onSaved }) {
   );
 }
 
+const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+
+const QUEUE_LABEL = { queued: "In the queue", waiting: "Paused till the allowance is back", generating: "Being read now", ready: "Read aloud", draft: "Words ready to check", failed: "Didn't work", none: "No audio" };
+
+/* Every issue read aloud, a little each day: the server works through the list within
+   Google's free daily allowance and carries on by itself after it resets. */
+export function AudioQueueDialog({ libraryId, onClose }) {
+  const [q, setQ] = useState(null);
+  const [auto, setAuto] = useState(true);
+  const [busy, setBusy] = useState("");
+  const base = `/libraries/${libraryId}/audio/queue`;
+  const load = () => api.get(base).then((r) => setQ(r.data)).catch((e) => toast.error(errMsg(e)));
+  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const act = async (k, fn) => { setBusy(k); try { setQ((await fn()).data); } catch (e) { toast.error(errMsg(e)); } setBusy(""); };
+  const rows = q?.items || [];
+  const active = rows.filter((r) => ["queued", "waiting", "generating"].includes(r.status)).length;
+  const done = rows.filter((r) => r.has_audio && r.kind === "reading" && r.status === "ready").length;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-2xl bg-[#0B0F17] border-white/10 text-slate-50 max-h-[92vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Headphones className="w-5 h-5" />Read every issue aloud</DialogTitle>
+          <DialogDescription className="text-slate-400">The server works through the issues one by one, page by page. The free voice allowance covers part of an issue a day, so a long issue can take a few days. When the day's allowance runs out it stops, keeps what it has made, and carries on by itself the next morning. Nothing else needs to be done.</DialogDescription>
+        </DialogHeader>
+        {!q ? <p className="text-sm text-slate-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading...</p> : (
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
+            <p className="text-sm text-slate-300">{done} of {rows.length} issues read aloud{active ? `, ${active} in progress` : ""}.{q.paused_until ? ` Paused for today; carries on ${when(q.paused_until)}.` : ""}</p>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} className="mt-1" data-testid="queue-auto" />
+              <span>Voice each reading as soon as it's drafted<span className="block text-xs text-slate-400">The reading keeps each page's own words. You can open any issue later, correct the words and make it again. Untick to check each issue's words first; drafts then wait in that issue's Audio window.</span></span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={!!busy} onClick={() => act("start", () => api.post(base, { auto }))} data-testid="queue-start">{busy === "start" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Read the remaining issues</Button>
+              {active > 0 && <Button variant="ghost" className="text-red-300" disabled={!!busy} onClick={() => window.confirm("Stop the queue? Issues already read aloud stay as they are.") && act("stop", () => api.delete(base))}>Stop the queue</Button>}
+            </div>
+            <div className="divide-y divide-white/5 rounded-xl border border-white/10 text-sm">
+              {rows.map((r) => (
+                <div key={r.flipbook_id} className="flex items-center gap-3 p-2.5" data-testid={`queue-row-${r.flipbook_id}`}>
+                  <span className="flex-1 truncate">{r.label || "Issue"}</span>
+                  <span className={`text-xs ${r.status === "failed" ? "text-amber-300" : r.status === "ready" ? "text-emerald-300" : "text-slate-400"}`}>
+                    {r.status === "ready" && r.kind !== "reading" ? "Short briefing" : QUEUE_LABEL[r.status] || r.status}
+                    {r.status === "generating" && r.progress?.[1] > 1 ? ` (${r.progress[0]}/${r.progress[1]})` : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /* Audio briefing: Gemini drafts a spoken script from the issue; nothing is voiced until
    someone here has read, corrected and approved the words. */
 export function AudioDialog({ libraryId, item, onClose }) {
@@ -175,7 +228,7 @@ export function AudioDialog({ libraryId, item, onClose }) {
   useEffect(() => { api.get(base).then((r) => take(r.data)).catch((e) => toast.error(errMsg(e))); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (a?.status !== "generating") return undefined;
-    const t = setInterval(() => api.get(base).then((r) => { if (r.data.status !== "generating") { take(r.data); if (r.data.status === "ready") toast.success("Audio ready"); else toast.error(r.data.error || "The audio couldn't be made"); } }), 5000);
+    const t = setInterval(() => api.get(base).then((r) => { if (r.data.status !== "generating") { take(r.data); if (r.data.status === "ready") toast.success("Audio ready"); else if (r.data.status === "waiting") toast.message("Paused for today's voice allowance; it carries on by itself"); else toast.error(r.data.error || "The audio couldn't be made"); } }), 5000);
     return () => clearInterval(t);
   }, [a?.status]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async (kind, fn) => { setBusy(kind); try { take((await fn()).data); } catch (e) { toast.error(errMsg(e)); } setBusy(""); };
@@ -215,6 +268,9 @@ export function AudioDialog({ libraryId, item, onClose }) {
               </div>
             )}
             {a.status === "generating" && <p className="rounded-lg border border-blue-400/30 bg-blue-400/5 p-3 text-sm text-blue-200 flex items-center gap-2" data-testid="audio-generating"><Loader2 className="w-4 h-4 animate-spin" />Making the audio from the approved script{a.progress?.[1] > 1 ? `: part ${a.progress[0]} of ${a.progress[1]}` : ""}. {reading ? "A whole issue takes a while, about half a minute a page" : "This takes a few minutes"}; you can close this window.{a.path ? " Readers keep hearing the current version until the new one is ready." : ""}</p>}
+            {a.status === "queued" && <p className="rounded-lg border border-blue-400/30 bg-blue-400/5 p-3 text-sm text-blue-200" data-testid="audio-queued">In the reading queue: the server drafts this issue's reading on its own{a.auto ? " and voices it straight away" : " and leaves the words here for you to check"}.{a.resume_at ? ` Next try ${when(a.resume_at)}, once the day's allowance is back.` : ""}</p>}
+            {a.status === "waiting" && <p className="rounded-lg border border-blue-400/30 bg-blue-400/5 p-3 text-sm text-blue-200" data-testid="audio-waiting">Paused for today's voice allowance{a.progress?.[1] > 1 ? ` after part ${a.progress[0]} of ${a.progress[1]}` : ""}. The finished parts are kept and it carries on by itself {a.resume_at ? when(a.resume_at) : "tomorrow"}.{a.path ? " Readers keep hearing the current version until then." : ""}</p>}
+            {a.status === "draft" && a.for_review && <p className="rounded-lg border border-emerald-400/30 bg-emerald-400/5 p-3 text-sm text-emerald-200">Drafted from the reading queue. Check the words below, then approve.</p>}
             {a.status === "failed" && <p className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">{a.error || "The audio couldn't be made."} You can approve again.{a.path ? " The earlier version is still live." : ""}</p>}
             {a.status !== "generating" && (
               <div className="rounded-lg border border-white/10 p-3 space-y-2" data-testid="audio-own">
