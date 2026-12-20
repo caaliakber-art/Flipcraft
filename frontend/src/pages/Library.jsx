@@ -918,6 +918,11 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   const [cur, setCur] = useState("");
   const industry = options.includes(cur) ? cur : options[0] || "";
   const [res, setRes] = useState(null);
+  // On a phone the cards read one at a time, Inshorts style: a full-width card, swipe for the next.
+  const deck = useRef(null);
+  const [at, setAt] = useState(0);
+  const cardW = compact ? "snap-center shrink-0 w-[calc(100vw-48px)] max-w-[420px]" : "snap-start shrink-0 w-[300px] sm:w-[340px]";
+  const onDeck = () => { const el = deck.current; const first = el?.firstElementChild; if (!first) return; setAt(Math.round(el.scrollLeft / (first.getBoundingClientRect().width + 12))); };
   const all = (lib.industries || []).filter((x) => x !== "Other");
   useEffect(() => {
     if (!industry || !lib.ask_ai) { setRes(null); return; }
@@ -990,9 +995,10 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
       ) : cards.length === 0 ? (
         <p className={`${pad} text-[14.5px] text-white/60`}>Nothing in this issue is specific to {industry.toLowerCase()}. The general updates below still apply.</p>
       ) : (
-        <div className={`lib-shelf flex gap-3 overflow-x-auto snap-x snap-mandatory ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
+        <>
+        <div ref={deck} onScroll={onDeck} className={`lib-shelf flex gap-3 overflow-x-auto snap-x snap-mandatory ${pad} ${compact ? "scroll-px-4 lib-noscroll" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`} data-testid="lens-deck">
           {cards.map((c, i) => c.locked ? (
-            <article key={`${industry}-${c.idx}`} className="snap-start shrink-0 w-[300px] sm:w-[340px] rounded-2xl lib-glass p-5 flex flex-col lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`} data-locked="1">
+            <article key={`${industry}-${c.idx}`} className={`${cardW} rounded-2xl lib-glass p-5 flex flex-col lib-swap`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`} data-locked="1">
               <div className="flex items-center gap-2">
                 <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
                 {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
@@ -1004,7 +1010,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-2" data-testid={`lens-join-${i}`}><Sparkles className="w-3.5 h-3.5" />Read it free</button>
             </article>
           ) : (
-            <article key={`${industry}-${c.idx}`} className="snap-start shrink-0 w-[300px] sm:w-[340px] rounded-2xl lib-glass p-5 flex flex-col lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
+            <article key={`${industry}-${c.idx}`} className={`${cardW} rounded-2xl lib-glass p-5 flex flex-col lib-swap`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
               <div className="flex items-center gap-2">
                 <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
                 {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
@@ -1015,7 +1021,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
             </article>
           ))}
           {cards.some((c) => c.locked) ? (
-            <div className="shrink-0 w-[260px] rounded-2xl border border-[rgba(157,184,212,0.35)] bg-[rgba(157,184,212,0.08)] p-5 flex flex-col justify-center" data-testid="lens-invite-more">
+            <div className="snap-start shrink-0 w-[260px] rounded-2xl border border-[rgba(157,184,212,0.35)] bg-[rgba(157,184,212,0.08)] p-5 flex flex-col justify-center" data-testid="lens-invite-more">
               <p className="text-[16px] leading-snug">{cards.filter((c) => c.locked).length} more {cards.filter((c) => c.locked).length === 1 ? "brief" : "briefs"} for {industry.toLowerCase()} this month</p>
               <p className="mt-2 text-[13.5px] text-white/65 leading-relaxed">Register free and read every one, plus each past issue and your own edition of the {lib.title}.</p>
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="lens-join">Register free</button>
@@ -1026,6 +1032,12 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
           </div>
           )}
         </div>
+        {compact && cards.length > 1 && (
+          <div className="mt-2 flex items-center justify-center gap-1.5" aria-label={`Card ${at + 1} of ${cards.length}`} data-testid="lens-dots">
+            {cards.map((c, i) => <span key={c.idx} className={`h-1.5 rounded-full transition-all ${i === at ? "w-5 bg-white/80" : "w-1.5 bg-white/25"}`} />)}
+          </div>
+        )}
+        </>
       )}
     </section>
   );
@@ -3296,8 +3308,8 @@ export default function Library({ embed = false }) {
             </main>
           ) : !open && mobile ? (
             <main className={`min-h-0 overflow-y-auto lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`}>
-              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
               <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
+              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
               <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
               <MobileBrowse items={shown} latest={latest} onOpen={(x, el) => fly(x, el)} onActive={setFocus} tagline={lib.pitch_title}
                 pitch={{ title: lib.pitch_title, text: lib.pitch_text }} onSubscribe={subscribed ? null : () => setSubOpen("subscribe")}
@@ -3349,8 +3361,8 @@ export default function Library({ embed = false }) {
                 </div>
               </section>
 
-              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
               {curShelf === "monthly" && <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
+              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
 
               {/* topics + shelves */}
               <div ref={shelvesRef} className="scroll-mt-4">
