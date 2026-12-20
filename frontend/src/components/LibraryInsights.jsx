@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, EyeOff, Eye, KeyRound, Sparkles, Trash2 } from "lucide-react";
+import { ChevronRight, Download, EyeOff, Eye, KeyRound, Search, Sparkles, Trash2 } from "lucide-react";
 import { PasswordShown } from "./Team";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
@@ -174,7 +174,7 @@ function PersonalMeter({ id, stamp }) {
         </span>
       </div>
       <div className="h-1.5 rounded-full bg-white/10 overflow-hidden"><div className={`h-full ${pct >= 100 ? "bg-amber-400" : "bg-sky-400"}`} style={{ width: `${pct}%` }} /></div>
-      <p className="text-xs text-slate-400">{st.used} of {st.cap} written this month. Each one is one reader's space for one issue, written to them and their company. Past the limit, readers get the standard space until next month. Switch it on per reader below.</p>
+      <p className="text-xs text-slate-400">{st.used} of {st.cap} written this month (one per reader per issue). Past the limit, readers see the standard space until next month.</p>
     </div>
   );
 }
@@ -224,18 +224,78 @@ function PersonalCards({ id, sid }) {
   );
 }
 
+const norm = (s) => (s || "").toLowerCase().replace(/[^a-z]/g, "");
+const lastSeen = (x) => x.reads?.[0]?.last || x.updated_at || x.created_at;
+const indsOf = (x) => (x.industries?.length ? x.industries : x.industry ? [x.industry] : []);
+const FILTERS = [
+  ["all", "Everyone", () => true],
+  ["registered", "Registered", (x) => x.has_password],
+  ["personal", "Personal edition", (x) => x.personal],
+  ["asked", "Asked questions", (x) => (x.asked?.length || 0) + (x.transcript?.length || 0) > 0],
+  ["talk", "Want a conversation", (x) => x.source === "ask" || x.wants_credentials],
+  ["dupes", "Possible duplicates", (x, d) => d.has(x.id)],
+];
+
+/* One reader's details, opened from their row: what they read and asked, and the actions. */
+function ReaderDetail({ id, x, onReset, onRemove }) {
+  const tag = "inline-block text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5";
+  return (
+    <div className="px-3 pb-3 pt-1 grid md:grid-cols-2 gap-x-6 gap-y-2 text-sm bg-white/[0.02]" data-testid={`reader-detail-${x.id}`}>
+      <div className="space-y-1.5">
+        <div className="text-slate-300"><a href={`mailto:${x.email}`} className="hover:underline">{x.email}</a>{x.phone && <span className="text-slate-400">  ·  {x.phone}</span>}</div>
+        <div className="flex flex-wrap gap-1">
+          {x.source === "email" && <span className={tag}>From the issue email</span>}
+          {x.newsletter === false && <span className={`${tag} text-slate-400`}>Not on the issue email</span>}
+          {x.wants_credentials && <span className={`${tag} bg-amber-400/15 text-amber-300`}>Requested credentials</span>}
+          {x.source === "ask" && <span className={`${tag} bg-blue-400/15 text-blue-300`}>Asked for a conversation{x.asked_at ? `, ${fmtDate(x.asked_at)}` : ""}</span>}
+          {DESCRIBES[x.describes] && <span className={tag}>{DESCRIBES[x.describes]}</span>}
+        </div>
+        {x.interests?.length > 0 && <div className="text-xs text-slate-400">Chose {x.interests.join(", ")}</div>}
+        {x.follows?.length > 0 && <div className="text-xs text-slate-400">Keeps reading about {x.follows.join(", ")}</div>}
+        {x.reads?.length > 0 && <div className="text-xs text-slate-400">Read {x.reads.map((r) => `${r.label}${r.opens > 1 ? ` (${r.opens}×)` : ""}${r.downloads ? ", downloaded" : ""}`).join(" · ")}</div>}
+        {x.message && <div className="text-slate-300 italic">“{x.message}”</div>}
+        <div className="text-xs text-slate-500">Joined {fmtDate(x.created_at)}</div>
+      </div>
+      <div className="space-y-2">
+        {[...(x.transcript || []).map((t) => ({ q: t.q, a: t.a })), ...(x.asked || [])].length > 0 && (
+          <details className="text-sm" open>
+            <summary className="cursor-pointer text-xs text-slate-400 hover:text-slate-200">Their questions ({(x.transcript?.length || 0) + (x.asked?.length || 0)})</summary>
+            <ul className="mt-1 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+              {(x.transcript || []).map((t, i) => <li key={`t${i}`}><div className="text-slate-200">{t.q}</div><div className="text-slate-400 text-xs whitespace-pre-line">{t.a}</div></li>)}
+              {(x.asked || []).map((q, i) => <li key={`a${i}`} className="text-slate-300">{q.q}<span className="text-xs text-slate-500 ml-2">{fmtDate(q.at)}</span></li>)}
+            </ul>
+          </details>
+        )}
+        {x.personal && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-xs text-sky-300 hover:text-sky-200">Their personal cards</summary>
+            <PersonalCards id={id} sid={x.id} />
+          </details>
+        )}
+        <div className="flex gap-2 pt-1">
+          {x.has_password && <Button variant="secondary" size="sm" onClick={() => onReset(x)} data-testid={`reset-reader-${x.id}`}><KeyRound className="w-3.5 h-3.5 mr-1.5" />Reset password</Button>}
+          <Button variant="ghost" size="sm" className="text-red-300 hover:text-red-200" onClick={() => { if (window.confirm(`Remove ${x.name || x.email}? Their desk, notes and comments go too.`)) onRemove(x.id); }}><Trash2 className="w-3.5 h-3.5 mr-1.5" />Remove</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Subscribers({ id, title, slug = "" }) {
   const [list, setList] = useState(null);
   const [temp, setTemp] = useState(null); // { who, pw }
   const [topic, setTopic] = useState("");
   const [industry, setIndustry] = useState("");
+  const [q, setQ] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [openId, setOpenId] = useState("");
+  const [stamp, setStamp] = useState(0);
   const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch((e) => setList(e?.response?.status === 403 ? "denied" : false));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const setStatus = async (sid, status) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, status } : x)));
     try { await api.put(`/libraries/${id}/subscribers/${sid}`, { status }); } catch (e) { toast.error(errMsg(e)); load(); }
   };
-  const [stamp, setStamp] = useState(0);
   const setPersonal = async (sid, on) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, personal: on } : x)));
     try { await api.put(`/libraries/${id}/subscribers/${sid}/personal`, { on }); setStamp((n) => n + 1); toast.success(on ? "Personal edition on. Their next visit is written to them." : "Personal edition off. They'll see the standard space."); }
@@ -249,7 +309,7 @@ export function Subscribers({ id, title, slug = "" }) {
     catch (e) { toast.error(errMsg(e)); }
   };
   const exportCsv = () => {
-    const cols = ["name", "email", "organisation", "industry", "phone", "interests", "follows", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
+    const cols = ["name", "email", "organisation", "industry", "industries", "describes", "personal", "phone", "interests", "follows", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
     const flat = (v) => (Array.isArray(v) ? v.map((t) => (t && typeof t === "object" ? (t.q ? `Q: ${t.q} A: ${t.a}` : `${t.label} (${t.opens || 0} opens${t.downloads ? `, ${t.downloads} downloads` : ""})`) : t)).join("; ") : v ?? "");
     const esc = (v) => `"${String(flat(v)).replace(/"/g, '""')}"`;
     const csv = [cols.join(","), ...list.map((x) => cols.map((c) => esc(x[c])).join(","))].join("\n");
@@ -264,98 +324,111 @@ export function Subscribers({ id, title, slug = "" }) {
     (list || []).forEach((x) => [...(x.interests || []), ...(x.follows || [])].forEach((t) => { c[t] = (c[t] || 0) + 1; }));
     return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([t]) => t);
   }, [list]);
-  const industries = useMemo(() => [...new Set((list || []).map((x) => x.industry).filter(Boolean))].sort(), [list]);
+  const industries = useMemo(() => [...new Set((list || []).flatMap(indsOf))].sort(), [list]);
+  // the same person registered under different emails: same name, more than one row
+  const dupes = useMemo(() => {
+    const by = {};
+    (Array.isArray(list) ? list : []).forEach((x) => { const k = norm(x.name); if (k.length > 2) (by[k] = by[k] || []).push(x.id); });
+    return new Set(Object.values(by).filter((ids) => ids.length > 1).flat());
+  }, [list]);
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map(([k, , f]) => [k, (Array.isArray(list) ? list : []).filter((x) => f(x, dupes)).length])), [list, dupes]);
   const shown = useMemo(() => {
-    let l = list || [];
-    if (industry) l = l.filter((x) => x.industry === industry);
+    let l = (Array.isArray(list) ? list : []).filter((x) => FILTERS.find(([k]) => k === filter)[2](x, dupes));
+    if (industry) l = l.filter((x) => indsOf(x).includes(industry));
+    if (q.trim()) { const s = q.trim().toLowerCase(); l = l.filter((x) => [x.name, x.email, x.organisation, x.phone].some((v) => (v || "").toLowerCase().includes(s))); }
     if (topic) l = l.filter((x) => follows(x, topic) > 0).sort((a, b) => follows(b, topic) - follows(a, topic));
+    else if (filter === "dupes") l = [...l].sort((a, b) => norm(a.name).localeCompare(norm(b.name)));
     return l;
-  }, [list, topic, industry]);
+  }, [list, topic, industry, q, filter, dupes]);
   if (list === "denied") return <p className="text-sm text-slate-400" data-testid="subscribers-denied">Readers' details are visible to the workspace owner and to colleagues with Manager or Senior leadership access. Ask the owner if you need them.</p>;
   if (list === false) return <p className="text-sm text-slate-400">Subscribers couldn't be loaded.</p>;
-  if (!list) return <p className="text-sm text-slate-500">Loading subscribers...</p>;
+  if (!list) return <p className="text-sm text-slate-500">Loading readers...</p>;
+  const sel = "h-8 rounded-md bg-black/30 border border-white/10 px-2 text-sm";
   return (
     <div className="space-y-3" data-testid="library-subscribers">
       {temp && <PasswordShown who={temp.who} pw={temp.pw} where={slug ? `${window.location.origin}/library/${slug}` : ""} onClose={() => setTemp(null)} />}
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-slate-400">Everyone the library knows: subscribers, readers who came from the issue email or gave their email to open older issues (with what they read and asked), and readers who asked for a conversation.</p>
-        <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}><Download className="w-4 h-4 mr-2" />Export CSV</Button>
-      </div>
       {list.length > 0 && <PersonalMeter id={id} stamp={stamp} />}
-      {topicList.length > 0 && (
-        <div className="rounded-xl border border-white/10 p-3 flex flex-wrap items-center gap-2" data-testid="who-follows">
-          <span className="text-sm text-slate-300 mr-1">Who to call about a new circular on</span>
-          <select value={topic} onChange={(e) => setTopic(e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Topic">
-            <option value="">any topic</option>
-            {topicList.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-          {industries.length > 0 && (
-            <select value={industry} onChange={(e) => setIndustry(e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Sector">
-              <option value="">in any sector</option>
-              {industries.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-          )}
-          {(topic || industry) && <span className="text-xs text-slate-400 ml-auto">{shown.length} {shown.length === 1 ? "person" : "people"}, most engaged first</span>}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-4 h-4 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, email or company" className={`${sel} w-full pl-8`} data-testid="readers-search" />
         </div>
-      )}
-      {list.length === 0 ? <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">No subscribers yet. They'll appear here as soon as someone subscribes.</p> : (
-        <div className="divide-y divide-white/5 rounded-xl border border-white/10">
-          {shown.map((x) => (
-            <div key={x.id} className="p-3 flex flex-wrap items-start gap-3">
-              <div className="flex-1 min-w-[200px]">
-                <div className="font-medium">{x.name}<span className="text-slate-400 font-normal">{x.organisation && `, ${x.organisation}`}</span></div>
-                <div className="text-sm text-slate-300"><a href={`mailto:${x.email}`} className="hover:underline">{x.email}</a>{x.phone && <span className="text-slate-400">  ·  {x.phone}</span>}</div>
-                {(x.reader || x.source === "archive") && <div className="inline-block mt-1 mr-1 text-[11px] font-medium rounded-full bg-emerald-400/15 text-emerald-300 px-2 py-0.5">Archive reader</div>}
-                {x.reads?.length > 0 && (
-                  <div className="text-xs text-slate-400 mt-1" data-testid={`reads-${x.id}`}>
-                    Read {x.reads.slice(0, 4).map((r) => `${r.label}${r.opens > 1 ? ` (${r.opens}×)` : ""}${r.downloads ? ", downloaded" : ""}`).join(" · ")}{x.reads.length > 4 ? ` and ${x.reads.length - 4} more` : ""}
-                  </div>
-                )}
-                {x.source === "ask" && <div className="inline-block mt-1 mr-1 text-[11px] font-medium rounded-full bg-blue-400/15 text-blue-300 px-2 py-0.5">Asked for a conversation{x.asked_at ? `, ${fmtDate(x.asked_at)}` : ""}</div>}
-                {x.newsletter === false && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-400 px-2 py-0.5">Not on the issue email</div>}
-                {x.wants_credentials && <div className="inline-block mt-1 text-[11px] font-medium rounded-full bg-amber-400/15 text-amber-300 px-2 py-0.5">Requested credentials</div>}
-                {x.transcript?.length > 0 && (
-                  <details className="mt-2 text-sm">
-                    <summary className="cursor-pointer text-slate-400 hover:text-slate-200">Their questions ({x.transcript.length})</summary>
-                    <div className="mt-2 space-y-2 rounded-lg bg-white/[0.03] p-3">
-                      {x.transcript.map((t, i) => <div key={i}><div className="text-slate-200">{t.q}</div><div className="text-slate-400 text-xs mt-0.5 whitespace-pre-line">{t.a}</div></div>)}
+        {industries.length > 0 && (
+          <select value={industry} onChange={(e) => setIndustry(e.target.value)} className={sel} aria-label="Industry">
+            <option value="">Any industry</option>
+            {industries.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        )}
+        {topicList.length > 0 && (
+          <select value={topic} onChange={(e) => setTopic(e.target.value)} className={sel} aria-label="Follows topic" title="Who to call about a new circular on this topic" data-testid="who-follows">
+            <option value="">Any topic</option>
+            {topicList.map((t) => <option key={t} value={t}>Follows {t}</option>)}
+          </select>
+        )}
+        <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}><Download className="w-4 h-4 mr-1.5" />CSV</Button>
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show">
+        {FILTERS.filter(([k]) => k === "all" || counts[k] > 0).map(([k, n]) => (
+          <button key={k} onClick={() => setFilter(k)} aria-pressed={filter === k} data-testid={`readers-filter-${k}`}
+            className={`h-7 px-3 rounded-full text-xs ${filter === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"} ${k === "dupes" && filter !== k ? "border-amber-400/40 text-amber-200" : ""}`}>
+            {n} <span className="opacity-60">{counts[k]}</span>
+          </button>
+        ))}
+      </div>
+      {list.length === 0 ? <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">No readers yet. They'll appear here as soon as someone registers or subscribes.</p> : (
+        <div className="rounded-xl border border-white/10 overflow-hidden">
+          <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_90px_90px_118px_128px] gap-3 px-3 py-2 text-[11px] uppercase tracking-wide text-slate-500 border-b border-white/10 bg-white/[0.02]">
+            <span>Reader</span><span>Industries</span><span>Read</span><span>Last seen</span><span>Personal</span><span>Status</span>
+          </div>
+          {shown.length === 0 && <p className="p-4 text-sm text-slate-500">No one matches.</p>}
+          {shown.map((x) => {
+            const on = openId === x.id;
+            const inds = indsOf(x);
+            return (
+              <div key={x.id} className="border-b border-white/5 last:border-0" data-testid={`reader-row-${x.id}`}>
+                <div className={`grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_90px_90px_118px_128px] gap-x-3 gap-y-1 items-center px-3 py-2 ${on ? "bg-white/[0.04]" : "hover:bg-white/[0.02]"}`}>
+                  <button onClick={() => setOpenId(on ? "" : x.id)} className="min-w-0 text-left flex items-center gap-2" aria-expanded={on}>
+                    <ChevronRight className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform ${on ? "rotate-90" : ""}`} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm">
+                        <span className="font-medium">{x.name || x.email}</span>
+                        {x.organisation && <span className="text-slate-400">, {x.organisation}</span>}
+                        {x.has_password && <span className="ml-1.5 text-[10px] rounded bg-emerald-400/15 text-emerald-300 px-1 py-px align-middle">Registered</span>}
+                        {dupes.has(x.id) && <span className="ml-1.5 text-[10px] rounded bg-amber-400/15 text-amber-300 px-1 py-px align-middle" title="Same name as another reader">Duplicate?</span>}
+                      </span>
+                      <span className="block truncate text-xs text-slate-500">{x.email}</span>
+                    </span>
+                  </button>
+                  <span className="hidden md:block truncate text-xs text-slate-300" title={inds.join(", ")}>{inds.join(", ") || <span className="text-slate-600">None</span>}</span>
+                  <span className="hidden md:block text-xs text-slate-400">{x.reads?.length ? `${x.reads.length} issue${x.reads.length === 1 ? "" : "s"}` : "None"}</span>
+                  <span className="hidden md:block text-xs text-slate-400">{fmtDate(lastSeen(x))}</span>
+                  <label className="hidden md:flex items-center gap-2 text-xs text-slate-300 cursor-pointer" title="Write this reader's space to them and their company">
+                    <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)} data-testid={`personal-${x.id}`}
+                      className={`relative w-8 h-[18px] rounded-full transition-colors shrink-0 ${x.personal ? "bg-sky-500" : "bg-white/15"}`}>
+                      <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} />
+                    </button>
+                    {x.personal ? "On" : "Off"}
+                  </label>
+                  <select value={x.status} onChange={(e) => setStatus(x.id, e.target.value)} className="h-8 rounded-md bg-black/30 border border-white/10 px-1.5 text-xs" aria-label="Status">
+                    {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </div>
+                {on && (
+                  <>
+                    <div className="md:hidden px-3 pb-2 flex items-center gap-3 text-xs text-slate-300">
+                      <label className="flex items-center gap-2">
+                        <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)}
+                          className={`relative w-8 h-[18px] rounded-full ${x.personal ? "bg-sky-500" : "bg-white/15"}`}><span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} /></button>
+                        Personal edition
+                      </label>
+                      {inds.length > 0 && <span className="truncate">{inds.join(", ")}</span>}
                     </div>
-                  </details>
+                    <ReaderDetail id={id} x={x} onReset={resetPw} onRemove={remove} />
+                  </>
                 )}
-                {(x.industries?.length ? x.industries : x.industry ? [x.industry] : []).map((t) => <div key={t} className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">{t}</div>)}
-                {DESCRIBES[x.describes] && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-400 px-2 py-0.5">{DESCRIBES[x.describes]}</div>}
-                {x.personal && (
-                  <details className="mt-1 text-sm">
-                    <summary className="cursor-pointer text-xs text-sky-300 hover:text-sky-200">Their personal cards</summary>
-                    <PersonalCards id={id} sid={x.id} />
-                  </details>
-                )}
-                {x.source === "email" && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">From the issue email</div>}
-                {x.interests?.length > 0 && <div className="text-xs text-slate-400 mt-1">Chose {x.interests.join(", ")}</div>}
-                {x.follows?.length > 0 && <div className="text-xs text-slate-400 mt-1" data-testid={`follows-${x.id}`}>Keeps reading about {x.follows.join(", ")}</div>}
-                {x.asked?.length > 0 && (
-                  <details className="mt-1 text-sm">
-                    <summary className="cursor-pointer text-xs text-slate-400 hover:text-slate-200">Asked {x.asked.length} question{x.asked.length === 1 ? "" : "s"}</summary>
-                    <ul className="mt-1 space-y-1 rounded-lg bg-white/[0.03] p-3 text-slate-300">{x.asked.map((q, i) => <li key={i}>{q.q}<span className="text-xs text-slate-500 ml-2">{fmtDate(q.at)}</span></li>)}</ul>
-                  </details>
-                )}
-                {x.message && <div className="text-sm text-slate-300 mt-1 italic">“{x.message}”</div>}
-                <div className="text-xs text-slate-500 mt-1">{fmtDate(x.created_at)}</div>
               </div>
-              <label className="flex items-center gap-2 h-9 px-2 rounded-md border border-white/10 text-xs text-slate-300 cursor-pointer" title="Write this reader's space to them and their company">
-                <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)} data-testid={`personal-${x.id}`}
-                  className={`relative w-8 h-[18px] rounded-full transition-colors ${x.personal ? "bg-sky-500" : "bg-white/15"}`}>
-                  <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} />
-                </button>
-                Personal edition
-              </label>
-              <select value={x.status} onChange={(e) => setStatus(x.id, e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Status">
-                {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
-              {x.has_password && <Button variant="ghost" size="icon" onClick={() => resetPw(x)} title="Reset password" aria-label={`Reset ${x.name || x.email}'s password`} data-testid={`reset-reader-${x.id}`}><KeyRound className="w-4 h-4" /></Button>}
-              <Button variant="ghost" size="icon" onClick={() => remove(x.id)} aria-label="Remove subscriber"><Trash2 className="w-4 h-4" /></Button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

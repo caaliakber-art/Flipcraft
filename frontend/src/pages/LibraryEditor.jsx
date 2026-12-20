@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CalendarPlus, Code2, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
@@ -41,6 +41,8 @@ function SharpenPages({ id }) {
 const SHELF_OPTS = [["monthly", "Monthly Communique"], ["special", "Special Communiques"], ["articles", "Articles"], ["presentations", "Presentations & Budget"]];
 const shelfOf = (i) => i.shelf || (i.special ? "special" : "monthly");
 
+const TABS = [["issues", "Issues"], ["readers", "Readers"], ["conversations", "Questions and comments"], ["stats", "Reading stats"], ["settings", "Settings and sharing"]];
+
 export default function LibraryEditor() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -54,6 +56,9 @@ export default function LibraryEditor() {
   const [lensFor, setLensFor] = useState(null);
   const [upShelf, setUpShelf] = useState("");
   const [view, setView] = useState("all");
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "issues";
+  const setTab = (k) => setParams((p) => { p.set("tab", k); return p; }, { replace: true });
   const fileRef = useRef(null);
 
   const apply = (data, keepEdits = false) => {
@@ -129,42 +134,43 @@ export default function LibraryEditor() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-6 py-10 grid lg:grid-cols-[1fr_340px] gap-10">
-        <div className="space-y-8">
-          <section className="grid sm:grid-cols-2 gap-4">
-            <Field label="Library name"><Input value={form.title} onChange={(e) => { setForm({ ...form, title: e.target.value }); setDirty(true); }} data-testid="library-title-input" /></Field>
-            <Field label="Short description (optional)"><Input value={form.subtitle} onChange={(e) => { setForm({ ...form, subtitle: e.target.value }); setDirty(true); }} placeholder="e.g. Monthly Communique" /></Field>
-          </section>
+      <nav className="border-b border-white/10 bg-[#0B0F17]">
+        <div className="max-w-6xl mx-auto px-6 flex gap-6" role="tablist" aria-label="Library sections">
+          {TABS.map(([k, n]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`editor-tab-${k}`}
+              className={`relative h-11 text-sm transition-colors ${tab === k ? "text-white font-medium" : "text-slate-400 hover:text-slate-200"}`}>
+              {n}{k === "issues" && <span className="ml-1.5 text-xs text-slate-500">{items.length}</span>}
+              <span className={`absolute inset-x-0 bottom-0 h-0.5 rounded-full ${tab === k ? "bg-white" : "bg-transparent"}`} />
+            </button>
+          ))}
+        </div>
+      </nav>
 
-          <section className="rounded-xl border border-white/10 p-5 space-y-4">
-            <div>
-              <h2 className="font-display font-semibold">Why read it</h2>
-              <p className="text-sm text-slate-400 mt-1">The headline runs as a masthead above the latest issue; with the supporting line it also closes the page with a Subscribe button. Leave the headline empty to hide both.</p>
-            </div>
-            <Field label="Headline"><Input value={form.pitch_title} maxLength={80} onChange={(e) => { setForm({ ...form, pitch_title: e.target.value }); setDirty(true); }} placeholder="e.g. Know Early. Act Wisely." data-testid="pitch-title-input" /></Field>
-            <Field label="Supporting line"><textarea value={form.pitch_text} maxLength={400} rows={2} onChange={(e) => { setForm({ ...form, pitch_text: e.target.value }); setDirty(true); }} placeholder="What readers get out of each issue" className="w-full rounded-md bg-transparent border border-input px-3 py-2 text-sm" /></Field>
-            <label className="flex items-center gap-3 text-sm"><Switch checked={form.archive_gate} onCheckedChange={(v) => { setForm({ ...form, archive_gate: v }); setDirty(true); }} data-testid="archive-gate-switch" />Only the latest issue is open to all; readers give their name and email once to open older issues (they appear under Subscribers)</label>
-            <label className="flex items-center gap-3 text-sm"><Switch checked={form.offer_credentials} onCheckedChange={(v) => { setForm({ ...form, offer_credentials: v }); setDirty(true); }} />Let readers request your firm's credentials (requests arrive as subscribers)</label>
-          </section>
-
+      <main className="max-w-6xl mx-auto px-6 py-6">
+        {tab === "issues" && (
+        <div className="space-y-4">
           <section
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}
-            className="rounded-xl border border-dashed border-white/20 p-8 text-center hover:border-blue-400/60 transition-colors"
+            className="rounded-xl border border-dashed border-white/20 px-4 py-3 hover:border-blue-400/60 transition-colors"
           >
-            <FileUp className="w-6 h-6 mx-auto text-slate-400" />
-            <p className="mt-3 font-medium">Drop issues here, or choose several PDFs at once</p>
-            <p className="text-sm text-slate-400 mt-1">Month and year are read from the file name, e.g. “Monthly Communique_October 2026.pdf”.</p>
+            <div className="flex flex-wrap items-center gap-3">
+            <FileUp className="w-5 h-5 text-slate-400 shrink-0" />
+            <div className="flex-1 min-w-[220px]">
+              <p className="text-sm font-medium">Drop PDFs here to add issues</p>
+              <p className="text-xs text-slate-400">Month and year are read from the file name, e.g. “Monthly Communique_October 2026.pdf”.</p>
+            </div>
             <input ref={fileRef} type="file" accept="application/pdf" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} data-testid="library-file-input" />
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select value={upShelf} onChange={(e) => setUpShelf(e.target.value)} className="h-10 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Add to shelf" data-testid="upload-shelf">
                 <option value="">Shelf: decide from file name</option>
                 {SHELF_OPTS.map(([k, n]) => <option key={k} value={k}>Add to {n}</option>)}
               </select>
-              <Button variant="secondary" onClick={() => fileRef.current.click()}>Choose PDFs</Button>
+              <Button variant="secondary" size="sm" onClick={() => fileRef.current.click()}>Choose PDFs</Button>
+            </div>
             </div>
             {queue.length > 0 && (
-              <ul className="mt-5 text-left text-sm space-y-1 max-h-40 overflow-y-auto">
+              <ul className="mt-3 text-left text-sm space-y-1 max-h-40 overflow-y-auto">
                 {queue.map((q) => (
                   <li key={q.name} className="flex justify-between gap-3">
                     <span className="truncate text-slate-300">{q.name}</span>
@@ -223,29 +229,47 @@ export default function LibraryEditor() {
               ))}
             </div>
           </section>
+        </div>
+        )}
 
-          <section className="space-y-3">
-            <h2 className="font-display font-semibold">Readers</h2>
-            <LibraryStats id={id} />
-          </section>
+        {tab === "readers" && (
+        <Subscribers id={id} title={lib.title} slug={lib.slug} />
+        )}
 
-          <section className="space-y-3">
-            <h2 className="font-display font-semibold">Questions readers asked</h2>
-            <Questions id={id} lib={lib} />
-          </section>
+        {tab === "stats" && <LibraryStats id={id} />}
 
+        {tab === "conversations" && (
+        <div className="space-y-8">
           <section className="space-y-3">
             <h2 className="font-display font-semibold">Comments from readers</h2>
             <Comments id={id} lib={lib} />
           </section>
-
           <section className="space-y-3">
-            <h2 className="font-display font-semibold">Readers, subscribers and conversation requests</h2>
-            <Subscribers id={id} title={lib.title} slug={lib.slug} />
+            <h2 className="font-display font-semibold">Questions readers typed into Ask</h2>
+            <Questions id={id} lib={lib} />
           </section>
         </div>
+        )}
 
-        <aside className="space-y-6">
+        {tab === "settings" && (
+        <div className="grid lg:grid-cols-[1fr_340px] gap-6 items-start">
+          <div className="space-y-5">
+          <section className="grid sm:grid-cols-2 gap-4">
+            <Field label="Library name"><Input value={form.title} onChange={(e) => { setForm({ ...form, title: e.target.value }); setDirty(true); }} data-testid="library-title-input" /></Field>
+            <Field label="Short description (optional)"><Input value={form.subtitle} onChange={(e) => { setForm({ ...form, subtitle: e.target.value }); setDirty(true); }} placeholder="e.g. Monthly Communique" /></Field>
+          </section>
+          <section className="rounded-xl border border-white/10 p-5 space-y-4">
+            <div>
+              <h2 className="font-display font-semibold">Why read it</h2>
+              <p className="text-sm text-slate-400 mt-1">The headline runs as a masthead above the latest issue; with the supporting line it also closes the page with a Subscribe button. Leave the headline empty to hide both.</p>
+            </div>
+            <Field label="Headline"><Input value={form.pitch_title} maxLength={80} onChange={(e) => { setForm({ ...form, pitch_title: e.target.value }); setDirty(true); }} placeholder="e.g. Know Early. Act Wisely." data-testid="pitch-title-input" /></Field>
+            <Field label="Supporting line"><textarea value={form.pitch_text} maxLength={400} rows={2} onChange={(e) => { setForm({ ...form, pitch_text: e.target.value }); setDirty(true); }} placeholder="What readers get out of each issue" className="w-full rounded-md bg-transparent border border-input px-3 py-2 text-sm" /></Field>
+            <label className="flex items-center gap-3 text-sm"><Switch checked={form.archive_gate} onCheckedChange={(v) => { setForm({ ...form, archive_gate: v }); setDirty(true); }} data-testid="archive-gate-switch" />Only the latest issue is open to all; readers give their name and email once to open older issues (they appear under Subscribers)</label>
+            <label className="flex items-center gap-3 text-sm"><Switch checked={form.offer_credentials} onCheckedChange={(v) => { setForm({ ...form, offer_credentials: v }); setDirty(true); }} />Let readers request your firm's credentials (requests arrive as subscribers)</label>
+          </section>
+          </div>
+          <aside className="space-y-4">
           <div className="rounded-xl border border-white/10 p-5 space-y-3">
             <h2 className="font-semibold flex items-center gap-2"><Link2 className="w-4 h-4" />Public link</h2>
             <p className="text-sm text-slate-400">Anyone with this link can browse and search the library.</p>
@@ -259,7 +283,9 @@ export default function LibraryEditor() {
             <textarea readOnly value={embed} rows={5} className="w-full rounded-md bg-black/30 border border-white/10 p-2 font-mono text-[11px] text-slate-300" onFocus={(e) => e.target.select()} data-testid="library-embed-code" />
             <Button variant="secondary" className="w-full" onClick={async () => { await copyText(embed); toast.success("Embed code copied"); }}>Copy embed code</Button>
           </div>
-        </aside>
+          </aside>
+        </div>
+        )}
       </main>
       {datesFor && <DatesDialog libraryId={id} item={datesFor} onClose={() => setDatesFor(null)} onChange={(ds) => setItem(datesFor.flipbook_id, { deadlines: ds })} />}
       {lensFor && <LensDialog libraryId={id} item={lensFor} onClose={() => setLensFor(null)} />}
