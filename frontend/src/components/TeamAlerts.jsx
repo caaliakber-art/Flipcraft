@@ -1,0 +1,80 @@
+import { useEffect, useRef, useState } from "react";
+import { Bell, Check } from "lucide-react";
+import { toast } from "sonner";
+import { api, errMsg } from "../lib/api";
+
+const ago = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+
+/* A colleague's bell: readers' comments and private questions on pages in the areas they look
+   after, until a colleague replies. Each person picks their own areas; none picked means all. */
+export function TeamAlerts({ me }) {
+  const [d, setD] = useState({ items: [], unread: 0, areas: [] });
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState(null);
+  const box = useRef(null);
+  const load = () => api.get("/team/alerts").then((r) => setD(r.data)).catch(() => {});
+  useEffect(() => { load(); const t = setInterval(load, 3 * 60 * 1000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    if (!open) return undefined;
+    const off = (e) => { if (!box.current?.contains(e.target)) { setOpen(false); setPick(null); } };
+    document.addEventListener("pointerdown", off);
+    return () => document.removeEventListener("pointerdown", off);
+  }, [open]);
+  const toggle = () => {
+    setOpen((o) => !o);
+    if (!open && d.unread) { api.post("/team/alerts/seen").catch(() => {}); setTimeout(() => setD((x) => ({ ...x, unread: 0 })), 1500); }
+  };
+  const choose = async () => {
+    if (pick) return setPick(null);
+    try { const r = await api.get("/team/areas"); setPick({ all: r.data.areas, mine: r.data.mine || [] }); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const save = async (mine) => {
+    try { await api.put(`/team/${me}/areas`, { areas: mine }); setPick(null); load(); toast.success(mine.length ? "Areas saved" : "You'll see every area"); } catch (e) { toast.error(errMsg(e)); }
+  };
+  return (
+    <div ref={box} className="relative">
+      <button onClick={toggle} aria-expanded={open} aria-label={d.unread ? `Reader comments, ${d.unread} new` : "Reader comments"} className={`relative w-10 h-10 rounded-md grid place-items-center hover:bg-white/10 ${open ? "bg-white/10" : ""}`} data-testid="team-bell">
+        <Bell className="w-4 h-4" />
+        {d.unread > 0 && <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-500 text-white text-[10px] grid place-items-center">{d.unread}</span>}
+      </button>
+      {open && (
+        <div className="absolute right-0 top-12 w-[min(400px,calc(100vw-24px))] rounded-xl border border-white/10 bg-[#111827] shadow-2xl p-3 z-50 space-y-2" data-testid="team-bell-panel">
+          <div className="flex items-center gap-2">
+            <p className="text-sm font-medium">Waiting for a reply</p>
+            <span className="text-xs text-slate-500 truncate">{d.areas?.length ? d.areas.join(", ") : "All areas"}</span>
+            <button onClick={choose} className="ml-auto text-xs text-blue-400 hover:underline shrink-0" data-testid="team-areas-open">{pick ? "Close" : "My areas"}</button>
+          </div>
+          {pick ? (
+            <div className="space-y-2">
+              <p className="text-xs text-slate-400">Pick the areas you look after. You'll see readers' comments on those pages until a colleague replies.</p>
+              <div className="flex flex-wrap gap-1.5">
+                {pick.all.map((a) => {
+                  const on = pick.mine.includes(a);
+                  return <button key={a} onClick={() => setPick({ ...pick, mine: on ? pick.mine.filter((x) => x !== a) : [...pick.mine, a] })} className={`h-8 px-3 rounded-full text-xs border flex items-center gap-1 ${on ? "bg-blue-500/20 border-blue-400/50 text-blue-200" : "border-white/15 text-slate-300"}`}>{on && <Check className="w-3 h-3" />}{a}</button>;
+                })}
+                {!pick.all.length && <p className="text-xs text-slate-500">Areas come from the contents pages of your issues.</p>}
+              </div>
+              <button onClick={() => save(pick.mine)} className="h-8 px-3 rounded-md bg-blue-500 text-white text-xs" data-testid="team-areas-save">Save</button>
+            </div>
+          ) : !d.items.length ? <p className="text-sm text-slate-400 py-2">Nothing waiting. Readers' comments in your areas show here until someone replies.</p> : (
+            <ul className="max-h-[60vh] overflow-y-auto divide-y divide-white/5">
+              {d.items.map((x) => (
+                <li key={x.id}>
+                  <a href={`/libraries/${x.library_id}?tab=conversations`} className="block py-2 px-1 rounded hover:bg-white/5">
+                    <span className="flex items-center gap-2 text-xs text-slate-400">
+                      {x.new && <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />}
+                      <span className="truncate">{[x.area, x.topic].filter(Boolean).join(" · ") || `Page ${x.page + 1}`}</span>
+                      <span className="ml-auto shrink-0">{ago(x.at)}</span>
+                    </span>
+                    <span className="block text-sm text-slate-100 mt-0.5 line-clamp-2">{x.text}</span>
+                    <span className="block text-xs text-slate-500 mt-0.5">{x.who}{x.audience === "public" ? " · for all readers" : " · private question"}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

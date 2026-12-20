@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, UploadFile, File, Form, Header, HTTPException, BackgroundTasks, Request, Depends
+from fastapi import FastAPI, APIRouter, UploadFile, File, Form, Header, HTTPException, BackgroundTasks, Request, Depends, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -1503,6 +1503,130 @@ async def public_contact():
     """The firm's contact address for the privacy page, from the first brand that has one."""
     b = await db.brands.find_one({"contact": {"$nin": ["", None]}}, {"_id": 0, "contact": 1, "name": 1})
     return {"contact": (b or {}).get("contact", ""), "name": (b or {}).get("name", "")}
+
+
+# ---------------------------------------------------------------- shareable insight card
+# The text for a card a reader shares as an image: written once per update in a neutral voice
+# and kept, so every share of the same update reads the same.
+@api.get("/public/libraries/{slug}/share")
+async def share_card(slug: str, request: Request, flipbook_id: str = Query(max_length=40), page: int = Query(0, ge=0, le=5000),
+                     title: str = Query("", max_length=300), section: str = Query("", max_length=120)):
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "items": 1, "owner_hash": 1, "title": 1})
+    if not lib or not any(i.get("flipbook_id") == flipbook_id for i in lib.get("items", [])):
+        raise HTTPException(status_code=404, detail="Not found")
+    it = next(i for i in lib["items"] if i.get("flipbook_id") == flipbook_id)
+    brand = await get_brand(lib["owner_hash"]) or {}
+    base = {"issue": issue_name(it), "page": page, "section": section, "firm": brand.get("name", ""), "library": lib.get("title", "")}
+    key = {"flipbook_id": flipbook_id, "page": page, "title": title[:300]}
+    hit = await db.share_cards.find_one(key, {"_id": 0, "headline": 1, "summary": 1})
+    if hit:
+        return {**base, **hit}
+    if await over_limit(f"share:{client_ip(request)}", 30, 3600):
+        return {**base, "headline": title, "summary": ""}
+    t = await db.pagetext.find_one({"flipbook_id": flipbook_id, "page": page}, {"_id": 0, "text": 1})
+    out = await lens_mod.write_share(clean_page_text((t or {}).get("text", "")), title, section, brand.get("name", "") or "the firm")
+    if not out:
+        return {**base, "headline": title, "summary": ""}
+    await db.share_cards.update_one(key, {"$set": {**out, "created_at": now_iso()}}, upsert=True)
+    return {**base, "headline": out["headline"], "summary": out["summary"]}
+
+
+# ---------------------------------------------------------------- reader notifications
+# A bell in the reader's header: a new issue, and the firm's replies to their own comments.
+# Nothing is sent anywhere; the reader sees them the next time they open the site.
+@api.get("/public/libraries/{slug}/notices")
+async def reader_notices(slug: str, x_reader: Optional[str] = Header(None)):
+    lib, sub = await reader_of(slug, x_reader)
+    seen = sub.get("notices_seen") or sub.get("created_at") or ""
+    since = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+    out = []
+    full = await db.libraries.find_one({"id": lib["id"]}, {"_id": 0, "items": 1})
+    top = sort_items((full or {}).get("items", []))[:3]
+    born = {b["id"]: b.get("created_at", "") async for b in db.flipbooks.find({"id": {"$in": [i["flipbook_id"] for i in top]}}, {"_id": 0, "id": 1, "created_at": 1})}
+    for it in top:
+        at = it.get("added_at") or born.get(it["flipbook_id"], "")
+        if at and at >= since:
+            out.append({"kind": "issue", "at": at, "flipbook_id": it["flipbook_id"], "page": 0, "text": f"{issue_name(it)} is out", "who": ""})
+    mine = [c["id"] async for c in db.comments.find({"library_id": lib["id"], "sid": sub["id"], "parent": None}, {"_id": 0, "id": 1})]
+    if mine:
+        async for c in db.comments.find({"parent": {"$in": mine}, "author_kind": "staff", "status": "live", "created_at": {"$gte": since}},
+                                        {"_id": 0, "flipbook_id": 1, "page": 1, "body": 1, "author_name": 1, "author_title": 1, "created_at": 1}):
+            out.append({"kind": "reply", "at": c["created_at"], "flipbook_id": c["flipbook_id"], "page": c.get("page", 0),
+                        "text": c["body"][:160], "who": ", ".join(x for x in (c.get("author_name"), c.get("author_title")) if x)})
+    out.sort(key=lambda n: n["at"], reverse=True)
+    for n in out:
+        n["new"] = n["at"] > seen
+    return {"items": out[:20], "unread": sum(1 for n in out if n["new"])}
+
+
+@api.post("/public/libraries/{slug}/notices/seen")
+async def reader_notices_seen(slug: str, x_reader: Optional[str] = Header(None)):
+    lib, sub = await reader_of(slug, x_reader)
+    await db.subscribers.update_one({"id": sub["id"]}, {"$set": {"notices_seen": now_iso()}})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- team alerts by area
+# Each colleague picks the areas they look after (GST, Income tax...). Their dashboard bell
+# shows readers' comments and private questions on pages in those areas that no colleague
+# has answered yet. With no areas picked, they see every area.
+class AreasIn(BaseModel):
+    areas: List[str] = Field(default_factory=list, max_length=20)
+
+
+@api.get("/team/areas")
+async def team_areas(authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    ohash = ws_owner(m["workspace_id"])
+    names: Dict[str, int] = {}
+    async for b in db.flipbooks.find({"owner_hash": ohash, "is_deleted": False}, {"_id": 0, "toc": 1}):
+        for sec in b.get("toc") or []:
+            n = (sec.get("section") or "").strip()
+            if n:
+                names[n] = names.get(n, 0) + 1
+    return {"areas": [k for k, _ in sorted(names.items(), key=lambda kv: -kv[1])][:30], "mine": m.get("areas", [])}
+
+
+@api.put("/team/{uid}/areas")
+async def team_set_areas(uid: str, body: AreasIn, authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    if uid != user["id"] and m.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Only the owner can set someone else's areas")
+    clean = list(dict.fromkeys(a.strip()[:80] for a in body.areas if a.strip()))
+    await db.members.update_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"$set": {"areas": clean}})
+    return {"areas": clean}
+
+
+@api.get("/team/alerts")
+async def team_alerts(authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    ohash = ws_owner(m["workspace_id"])
+    areas = {a.lower() for a in m.get("areas", [])}
+    libs = {x["id"]: x async for x in db.libraries.find({"owner_hash": ohash, "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "title": 1})}
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    roots = await db.comments.find({"library_id": {"$in": list(libs)}, "author_kind": "reader", "parent": None, "created_at": {"$gte": since},
+                                    "status": {"$in": ["live", "pending"]}}, {"_id": 0}).sort("created_at", -1).to_list(300)
+    answered = {c["parent"] async for c in db.comments.find({"parent": {"$in": [r["id"] for r in roots]}, "author_kind": "staff"}, {"_id": 0, "parent": 1})}
+    tocs = {b["id"]: b.get("toc", []) async for b in db.flipbooks.find({"id": {"$in": list({r["flipbook_id"] for r in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
+    seen = m.get("alerts_seen", "")
+    out = []
+    for r in roots:
+        if r["id"] in answered:
+            continue
+        sec, title = section_at(tocs.get(r["flipbook_id"], []), r.get("page", 0))
+        if areas and (sec or "").lower() not in areas:
+            continue
+        out.append({"id": r["id"], "library_id": r["library_id"], "slug": libs[r["library_id"]]["slug"], "flipbook_id": r["flipbook_id"], "page": r.get("page", 0),
+                    "area": sec, "topic": title, "text": r["body"][:200], "who": ", ".join(x for x in (r.get("author_name"), r.get("author_company")) if x),
+                    "audience": r.get("audience"), "status": r.get("status"), "at": r["created_at"], "new": r["created_at"] > seen})
+    return {"items": out[:50], "unread": sum(1 for x in out if x["new"]), "areas": m.get("areas", [])}
+
+
+@api.post("/team/alerts/seen")
+async def team_alerts_seen(authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    await db.members.update_one({"workspace_id": m["workspace_id"], "user_id": user["id"]}, {"$set": {"alerts_seen": now_iso()}})
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- backup

@@ -12,6 +12,7 @@ import { StatsDialog } from "../components/StatsDialog";
 import { api, errMsg, fileUrl } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ChangePassword, Team } from "../components/Team";
+import { TeamAlerts } from "../components/TeamAlerts";
 
 const EMPTY_BRAND = { name: "", logo: "", color: "#3B82F6", color2: "#44546A", website: "", font: "Inter", theme: "dark", stripe: "", footer: "" };
 
@@ -72,6 +73,7 @@ export default function Dashboard() {
               <div className="text-sm font-medium">{account?.workspace.name}</div>
               <div className="text-xs text-slate-500">{account?.user.email}{account?.workspace.plan !== "demo" && <> · <span className="text-blue-400">{account?.workspace.plan_label}</span></>}</div>
             </div>
+            {account?.user?.id && <TeamAlerts me={account.user.id} />}
             <Button variant="secondary" onClick={() => setBrandOpen(true)} data-testid="open-brand-settings-btn">
               {brand.logo ? <img src={fileUrl(brand.logo)} alt="" className="w-5 h-5 object-contain mr-2 rounded-sm" /> : <Palette className="w-4 h-4 mr-2" />}
               {brand.name || "Branding"}
