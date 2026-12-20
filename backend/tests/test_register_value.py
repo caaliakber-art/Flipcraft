@@ -112,3 +112,31 @@ def test_sign_in_and_second_registration(api):
     assert again.status_code == 409
     ok = api.post(f"/api/public/libraries/{SLUG}/register", json={"mode": "signin", "email": "asha@example.com", "password": "longpassword"})
     assert ok.status_code == 200 and ok.json()["name"] == "Asha Rao"
+
+
+def test_profile_shows_details_and_everything_can_change(api):
+    tok = register(api, industries=[IND], interests=["GST"]).json()["token"]
+    h = {"X-Reader": tok}
+    me = api.get(f"/api/public/libraries/{SLUG}/me", headers=h).json()
+    assert me["email"] == "asha@example.com" and me["newsletter"] is False
+    out = api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={
+        "name": "Asha  R. Rao", "designation": "CFO", "organisation": "Rao Builders", "show_company": True,
+        "industries": ["Manufacturing", IND], "interests": ["Income Tax"], "newsletter": True}).json()
+    assert out["name"] == "Asha R. Rao" and out["designation"] == "CFO" and out["show_company"] is True
+    assert out["industries"] == ["Manufacturing", IND] and out["industry"] == "Manufacturing"
+    assert out["interests"] == ["Income Tax"] and out["newsletter"] is True
+    # remove everything again
+    out = api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"industries": [], "interests": [], "newsletter": False}).json()
+    assert out["industries"] == [] and out["interests"] == [] and out["newsletter"] is False
+    assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"name": "  "}).status_code == 400
+
+
+def test_someone_elses_link_cannot_change_their_details(api):
+    register(api)
+    tok = api.post(f"/api/public/libraries/{SLUG}/link", json={"e": "asha@example.com"}).json()["token"]
+    h = {"X-Reader": tok}
+    me = api.get(f"/api/public/libraries/{SLUG}/me", headers=h).json()
+    assert "email" not in me and me["own"] is False
+    assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"name": "Someone else"}).status_code == 403
+    assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"newsletter": False}).status_code == 403
+    assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"interests": ["GST"]}).status_code == 403

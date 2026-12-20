@@ -2286,7 +2286,8 @@ def profile_view(sub: dict, score: Dict[str, float]) -> dict:
     return {"name": sub.get("name", ""), "industry": inds[0] if inds else "", "industries": inds, "interests": chosen,
             "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
             "own": sub.get("_own", True),
-            **({"designation": sub.get("designation", ""), "organisation": sub.get("organisation", ""), "show_company": bool(sub.get("show_company"))} if sub.get("_own", True) else {}),
+            **({"designation": sub.get("designation", ""), "organisation": sub.get("organisation", ""), "show_company": bool(sub.get("show_company")),
+                "email": sub.get("email", ""), "newsletter": bool(sub.get("newsletter")) and sub.get("status") != "unsubscribed"} if sub.get("_own", True) else {}),
             "has_password": bool(sub.get("password_hash")) and sub.get("_own", True),
             "must_change": bool(sub.get("must_change")) and sub.get("_own", True)}
 
@@ -2785,18 +2786,27 @@ class ReaderPrefs(BaseModel):
     designation: Optional[str] = Field(None, max_length=80)
     organisation: Optional[str] = Field(None, max_length=160)
     show_company: Optional[bool] = None
+    name: Optional[str] = Field(None, max_length=120)
+    newsletter: Optional[bool] = None
 
 
 @api.put("/public/libraries/{slug}/me")
 async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = Header(None)):
     lib, sub = await reader_of(slug, x_reader)
+    if sub.get("password_hash") and not sub["_own"]:
+        raise HTTPException(status_code=403, detail="desk_confirm")  # a registered reader's profile is changed only when signed in
     doc = {"updated_at": now_iso()}
     if body.industries is not None or body.industry is not None:
         inds = personal.clean_industries(body.industries if body.industries is not None else [body.industry])
         doc["industry"], doc["industries"] = (inds[0] if inds else ""), inds
     if body.interests is not None:
         doc["interests"] = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
-    ident = {k: v for k, v in (("designation", body.designation), ("organisation", body.organisation), ("show_company", body.show_company)) if v is not None}
+    ident = {k: v for k, v in (("designation", body.designation), ("organisation", body.organisation), ("show_company", body.show_company),
+                                ("name", body.name), ("newsletter", body.newsletter)) if v is not None}
+    if body.name is not None and not body.name.strip():
+        raise HTTPException(status_code=400, detail="Please tell us your name")
+    if body.newsletter and sub.get("status") == "unsubscribed":
+        doc["status"] = "new"  # they asked for the issues again
     if ident and not sub["_own"]:
         raise HTTPException(status_code=403, detail="desk_confirm")  # only the reader themselves decides how they're shown
     doc.update({k: (" ".join(v.split()) if isinstance(v, str) else v) for k, v in ident.items()})
