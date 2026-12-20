@@ -1630,7 +1630,12 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const move = (e) => {
     const g = drag.current; if (!g) return;
     const dx = e.clientX - g.x;
-    if (compact && !g.moved && !g.side && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(e.clientY - g.y)) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+    // the first few pixels decide the gesture: mostly sideways reveals Share, mostly up or down moves the cards
+    if (compact && !g.moved && !g.side) {
+      const ax = Math.abs(dx), ay = Math.abs(e.clientY - g.y);
+      if (Math.max(ax, ay) < 8) return;
+      if (ax > ay) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+    }
     g.vy = (e.clientY - (g.ly ?? g.y)) / Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16)); g.ly = e.clientY; g.lt = e.timeStamp;
     if (g.side) { setSlide(Math.max(-SHARE_W, Math.min(0, (g.peek ? -SHARE_W : 0) - Math.abs(dx) * (g.peek && dx > 0 ? -1 : 1)))); return; }
     const d = compact ? e.clientY - g.y : e.clientX - g.x;
@@ -1818,7 +1823,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         </div>
         {waiting ? <div className="pt-6">{loadingCard}</div> : (
           <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={onKey} tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Swipe up for the next one."
-            className="relative h-[474px] mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: "pan-x" }} data-testid="space-reel">
+            className="relative h-[474px] mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: "none" }} data-testid="space-reel">
             {belt.map((x, i) => {
               const d = circ(i - pos); const a = Math.abs(d); const gone = d < 0;
               if (a > 3.2) return null;
