@@ -259,3 +259,84 @@ export function AudioDialog({ libraryId, item, onClose }) {
     </Dialog>
   );
 }
+
+/* Industry briefs: each update retold in under 60 words for one industry. They are written
+   the first time a reader in that industry opens the issue; here the firm can read them,
+   correct a card, hide one, or have a set written ahead of time. */
+const LENS_MAX = 60;
+const wordCount = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
+
+function LensCardEdit({ card, onSave, busy }) {
+  const [headline, setHeadline] = useState(card.headline);
+  const [brief, setBrief] = useState(card.brief);
+  const n = wordCount(brief);
+  const dirty = headline !== card.headline || brief !== card.brief;
+  const off = card.hidden || card.relevance === "none";
+  return (
+    <div className={`rounded-lg border p-3 space-y-2 ${off ? "border-white/5 opacity-60" : "border-white/10"}`} data-testid={`lens-edit-${card.idx}`}>
+      <div className="flex items-center gap-2 text-xs text-slate-400">
+        <span className="truncate">{card.section} · {card.title} · page {(card.page ?? 0) + 1}</span>
+        <span className={`ml-auto shrink-0 rounded px-1.5 py-0.5 ${card.relevance === "high" ? "bg-emerald-400/15 text-emerald-200" : card.relevance === "some" ? "bg-white/10 text-slate-300" : "bg-white/5 text-slate-500"}`}>
+          {card.relevance === "high" ? "Most relevant" : card.relevance === "some" ? "Applies generally" : "Not related"}
+        </span>
+        {card.edited && <span className="shrink-0 text-amber-200">Edited</span>}
+      </div>
+      <Input value={headline} onChange={(e) => setHeadline(e.target.value)} maxLength={140} className="bg-black/30 border-white/10" />
+      <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} className="w-full rounded-md bg-black/30 border border-white/10 px-3 py-2 text-sm leading-relaxed" />
+      <div className="flex items-center gap-2">
+        <span className={`text-xs ${n > LENS_MAX ? "text-red-300" : "text-slate-500"}`}>{n} / {LENS_MAX} words</span>
+        <Button variant="ghost" size="sm" className="ml-auto" disabled={busy} onClick={() => onSave({ hidden: !off })}>{off ? "Show to readers" : "Hide from readers"}</Button>
+        <Button size="sm" disabled={busy || !dirty || n > LENS_MAX || !brief.trim() || !headline.trim()} onClick={() => onSave({ headline, brief })}>Save card</Button>
+      </div>
+    </div>
+  );
+}
+
+export function LensDialog({ libraryId, item, onClose }) {
+  const [d, setD] = useState(null);
+  const [pick, setPick] = useState("");
+  const [busy, setBusy] = useState("");
+  const base = `/libraries/${libraryId}/items/${item.flipbook_id}/lens`;
+  const load = () => api.get(base).then((r) => { setD(r.data); setPick((p) => p || r.data.sets[0]?.industry || r.data.industries[0] || ""); }).catch((e) => toast.error(errMsg(e)));
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = d?.sets.find((x) => x.industry === pick);
+  const replace = (doc) => setD((cur) => ({ ...cur, sets: [...cur.sets.filter((x) => x.industry !== doc.industry), doc] }));
+  const make = async () => {
+    if (set?.cards?.some((c) => c.edited) && !window.confirm("Write this set again? Your edits to these cards will be replaced.")) return;
+    setBusy("make");
+    try { replace((await api.post(`${base}/make`, { industry: pick }, { timeout: 150000 })).data); toast.success("Briefs ready"); } catch (e) { toast.error(errMsg(e)); }
+    setBusy("");
+  };
+  const save = async (idx, patch) => {
+    setBusy(`card-${idx}`);
+    try { replace((await api.put(`${base}/card`, { industry: pick, idx, ...patch })).data); toast.success("Saved. Readers see it now."); } catch (e) { toast.error(errMsg(e)); }
+    setBusy("");
+  };
+  const made = new Set((d?.sets || []).filter((x) => x.cards?.length).map((x) => x.industry));
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-3xl bg-[#0B0F17] border-white/10 text-slate-50 max-h-[92vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle>Industry briefs, {item.label}</DialogTitle>
+          <DialogDescription className="text-slate-400">Each update in under 60 words, read from one industry's side. A set is written the first time a reader in that industry opens this issue. Check them here, correct or hide any card, or write a set ahead of time.</DialogDescription>
+        </DialogHeader>
+        {!d ? <Loader2 className="w-5 h-5 animate-spin text-slate-400" /> : (
+          <div className="min-h-0 overflow-y-auto space-y-3 pr-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <select value={pick} onChange={(e) => setPick(e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" data-testid="lens-industry">
+                {d.industries.map((x) => <option key={x} value={x}>{made.has(x) ? "● " : ""}{x}</option>)}
+              </select>
+              <Button size="sm" variant={set?.cards?.length ? "secondary" : "default"} disabled={!!busy || !pick} onClick={make} data-testid="lens-make">
+                {busy === "make" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}{busy === "make" ? "Writing..." : set?.cards?.length ? "Write again" : "Write this set now"}
+              </Button>
+              <span className="text-xs text-slate-500">{made.size} {made.size === 1 ? "industry" : "industries"} written so far (● in the list)</span>
+            </div>
+            {set?.status === "failed" && <p className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">{set.error || "The last attempt didn't work."} You can try again.</p>}
+            {set?.cards?.length ? set.cards.map((c) => <LensCardEdit key={`${pick}-${c.idx}-${c.headline}-${c.brief}-${c.hidden}`} card={c} busy={!!busy} onSave={(patch) => save(c.idx, patch)} />)
+              : <p className="text-sm text-slate-400">No briefs for this industry yet.</p>}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
