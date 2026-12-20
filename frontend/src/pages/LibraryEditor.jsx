@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
 import { useAuth } from "../lib/auth";
+import { TeamAlerts } from "../components/TeamAlerts";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -130,6 +131,7 @@ export default function LibraryEditor() {
           <Button asChild variant="ghost" size="icon"><Link to="/" aria-label="Back to dashboard"><ArrowLeft className="w-4 h-4" /></Link></Button>
           <span className="font-display font-semibold truncate">{lib.title}</span>
           <div className="ml-auto flex gap-2">
+            <EditorBell />
             <Button variant="secondary" asChild><a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink className="w-4 h-4 mr-2" />Open library</a></Button>
             <Button onClick={save} disabled={!dirty} data-testid="library-save">Save changes</Button>
           </div>
@@ -324,4 +326,9 @@ function BackupCard() {
       <Button variant="secondary" onClick={get} disabled={busy} data-testid="backup-download">{busy && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Download a backup</Button>
     </div>
   );
+}
+
+function EditorBell() {
+  const id = useAuth()?.account?.user?.id;
+  return id ? <TeamAlerts me={id} /> : null;
 }

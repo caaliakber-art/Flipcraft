@@ -207,3 +207,48 @@ def for_readers(cards: List[dict], limit: int = 12) -> List[dict]:
 def set_aside(cards: List[dict]) -> List[str]:
     """Titles of the updates that don't touch this reader, so the space can say so honestly."""
     return [c["title"] for c in cards if c.get("relevance") == "none" and not c.get("hidden")]
+
+
+# ---------------------------------------------------------------- shareable insight cards
+# A card a reader shares on WhatsApp is read by people the firm doesn't know, so it is written
+# for nobody in particular: what changed and why it matters, in the firm's neutral voice.
+SHARE_SCHEMA = {"type": "OBJECT", "properties": {"headline": {"type": "STRING"}, "summary": {"type": "STRING"}}, "required": ["headline", "summary"]}
+YOU = re.compile(r"\b(you|your|yours|you're|you'll|we'd)\b", re.I)
+
+
+def share_prompt(firm: str) -> str:
+    return (f"You write one short insight card for {firm}, a firm of chartered accountants in India, from a page of its monthly communique. "
+            "The card will be shared on WhatsApp with people the firm does not know. Write in a neutral, professional voice: "
+            "no 'you' or 'your', no names, no advice to a particular business, no marketing words. "
+            "headline: at most 12 words, plain statement of what changed. "
+            "summary: at most 40 words, what changed, from when, and who it affects, using only facts on the page. "
+            "Keep section and form numbers exactly as written.")
+
+
+def neutral(text: str) -> bool:
+    return bool(text.strip()) and not YOU.search(text)
+
+
+async def write_share(page_text: str, title: str, section: str, firm: str) -> dict:
+    """{"headline", "summary"} for one update, or {} when it can't be written neutrally."""
+    if not key() or len(page_text.strip()) < 60:
+        return {}
+    body = {
+        "systemInstruction": {"parts": [{"text": share_prompt(firm)}]},
+        "contents": [{"role": "user", "parts": [{"text": f"SECTION: {section}\nUPDATE: {title}\n\nPAGE\n{page_text[:6000]}"}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600, "responseMimeType": "application/json", "responseSchema": SHARE_SCHEMA},
+    }
+    async with httpx.AsyncClient(timeout=40) as client:
+        for model in MODELS:
+            try:
+                r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
+                if r.status_code != 200:
+                    continue
+                parts = r.json()["candidates"][0]["content"]["parts"]
+                data = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+                h, s = clip_words(str(data.get("headline", "")), 14), clip_words(str(data.get("summary", "")), 45)
+                if neutral(h) and neutral(s):
+                    return {"headline": h[:140], "summary": s[:320], "model": model}
+            except Exception as e:  # try the next model
+                logger.warning("Share card %s: %s", model, e)
+    return {}
