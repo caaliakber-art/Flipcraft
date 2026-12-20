@@ -1072,7 +1072,7 @@ function TopicCard({ slug, lib, x, i, onOpen }) {
   );
 }
 
-function ForYou({ slug, lib, items, profile, onOpen, onTune, compact = false, narrow = false }) {
+function ForYou({ slug, lib, items, profile, onOpen, onTune, compact = false, narrow = false, switcher = null, boxed = false }) {
   const mine = useMine();
   const picks = useMemo(() => picksFor(items, mine), [items, mine]);
   const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
@@ -1092,8 +1092,9 @@ function ForYou({ slug, lib, items, profile, onOpen, onTune, compact = false, na
   }
   const first = (profile?.name || "").split(" ")[0];
   return (
-    <section className={`${compact ? "pt-4" : "pt-2 pb-8"}`} aria-label="For you" data-testid="for-you">
-      <div className={`${pad} flex items-end justify-between gap-4 mb-3`}>
+    <section className={switcher || boxed ? "rounded-3xl bg-[#11253c] border border-[rgba(157,184,212,0.2)] px-6 pt-5 pb-5 overflow-hidden" : `${compact ? "pt-4" : "pt-2 pb-8"}`} aria-label="For you" data-testid="for-you">
+      {switcher && <div className="flex justify-end mb-1">{switcher}</div>}
+      <div className={`${switcher || boxed ? "" : pad} flex items-end justify-between gap-4 mb-3`}>
         <div className="min-w-0">
           <p className="lib-cond uppercase tracking-[0.16em] text-[12px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />For you{first ? `, ${first}` : ""}</p>
           <h2 className={`${compact ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>Your topics: {mine.topics.slice(0, 4).join(", ")}{mine.topics.length > 4 ? ` and ${mine.topics.length - 4} more` : ""}</h2>
@@ -1641,7 +1642,7 @@ async function shareInsight({ slug, lib, c, it }) {
   return "downloaded";
 }
 
-function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, compact = false }) {
+function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, compact = false, switcher = null }) {
   const desk = useDesk();
   const [noteMore, setNoteMore] = useState(false);
   const known = !!who;
@@ -1820,10 +1821,13 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const curBlock = belt[cur]?.bi ?? 0;
   const head = (
     <div className={compact ? "px-4 pt-5" : ""}>
-      <p className="text-[13px] text-[color:var(--mist)] flex items-center gap-2">
-        {compact && name ? greet() + ", " + name : `Your space at ${firm}`}
-        {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">Personal edition</span>}
-      </p>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[13px] text-[color:var(--mist)] flex items-center gap-2 min-w-0">
+          {compact && name ? greet() + ", " + name : `Your space at ${firm}`}
+          {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">Personal edition</span>}
+        </p>
+        {switcher}
+      </div>
       <h2 className={`${compact ? "text-[22px]" : "text-[24px]"} font-light leading-tight mt-1`} data-testid="space-title">{compact && name ? `Here is ${month} for ${whoFor}` : title}</h2>
       {first?.team_note ? (
         <figure className="mt-3 max-w-[62ch] rounded-2xl bg-[#fbf8f2] text-[#1b2f45] px-4 py-3.5 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.6)]" data-testid="space-team-note">
@@ -1911,7 +1915,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const skin = (x) => (x.kind === "station" || x.kind === "join" ? "bg-[color:var(--navy)] text-white" : x.kind === "aside" ? "bg-[#dfe6ee] text-[color:var(--ink)]" : "bg-[color:var(--paper)] text-[color:var(--ink)]");
 
   const shelfRow = (
-    <div className={`${compact ? "mx-4" : ""} mt-4 pt-3 border-t border-white/10 flex items-end gap-5`} data-testid="space-shelf">
+    <div className={`${compact ? "mx-4" : ""} mt-4 pt-3 border-t border-white/10 flex items-end gap-5 lg:hidden`} data-testid="space-shelf">
       <div className="shrink-0">
         <p className="text-[14.5px]">Your space so far</p>
         <p className="text-[12.5px] text-white/60 mt-0.5">{desk.ok ? `${keptCards.length} kept · ${desk.items.filter((d) => d.kind === "note").length} notes · ${desk.items.filter((d) => d.kind === "answer").length} answers` : "Keep a card and it stays here, month by month"}</p>
@@ -1991,7 +1995,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel} onKeyDown={onKey}
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}
           tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Use the arrow keys to move along."
-          className="relative -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(380px, calc(100vh - 350px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
+          className="relative -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(320px, calc(100vh - 420px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
           <div aria-hidden="true" className="absolute -left-[20%] -right-[20%] -bottom-10 h-[150px] origin-bottom"
             style={{ transform: "rotateX(74deg)", backgroundColor: "rgba(157,184,212,0.05)", backgroundImage: "repeating-linear-gradient(90deg, rgba(157,184,212,0.22) 0 2px, transparent 2px 54px)", backgroundPositionX: `${(-pos * 250).toFixed(1)}px` }} />
           {belt.map((x, i) => {
@@ -3171,7 +3175,8 @@ function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, childr
   );
   return (
     <div className="hidden md:block lib-topicbar sticky top-0 z-20" data-testid="view-tabs">
-      <div className="px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+      <div className="relative px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+        {view === "home" && <div id="deck-tabs" className="absolute top-0 bottom-0 left-[calc(50%+20px)] flex items-center gap-7" />}
         {tab("home", "This month", view === "home", () => onView("home"))}
         {tab("issues", "Past issues", view === "issues", () => onView("issues"))}
         {tab("ask", askLabel, false, onAsk)}
@@ -3258,6 +3263,8 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
   const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
   const [tab, setTab] = useState("");
+  const [slot, setSlot] = useState(null);
+  useEffect(() => { if (narrow) setSlot(document.getElementById("deck-tabs")); }, [narrow]);
   const lensOn = !!(lib.ask_ai && (lib.industries || []).some((x) => x !== "Other"));
   const hasInd = theirs.length > 0 || !!picked || profile?.describes === "adviser";
   const hasTopics = mine.topics.length > 0;
@@ -3266,21 +3273,29 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
   const cur = tab || (hasInd || !hasTopics ? "lens" : "you");
   const seg = (key, label) => (
     <button key={key} onClick={() => setTab(key)} aria-pressed={cur === key} data-testid={`deck-${key}`}
-      className={`h-9 px-4 rounded-full text-[13.5px] transition-colors ${cur === key ? "bg-white text-[color:var(--ink)] font-medium" : "text-white/75 hover:text-white"}`}>{label}</button>
+      className={`${narrow ? "h-7 px-3 text-[12.5px]" : "h-9 px-4 text-[13.5px]"} rounded-full whitespace-nowrap transition-colors ${cur === key ? "bg-white text-[color:var(--ink)] font-medium" : "text-white/75 hover:text-white"}`}>{label}</button>
   );
+  const sw = hasTopics ? <div className={`inline-flex shrink-0 rounded-full bg-white/[0.07] border border-white/10 ${narrow ? "p-0.5" : "p-1"}`} role="group" aria-label="Show">{seg("lens", "Your space")}{seg("you", "Your topics")}</div> : null;
+  const lineTab = (key, label) => (
+    <button key={key} onClick={() => (key === "you" && !hasTopics ? onTune() : setTab(key))} aria-pressed={cur === key} data-testid={`deck-${key}`}
+      className={`relative h-12 flex items-center text-[14.5px] whitespace-nowrap transition-colors ${cur === key ? "text-white" : "text-white/60 hover:text-white"}`}>
+      {label}<span className={`absolute left-0 right-0 bottom-0 h-[2px] rounded-full ${cur === key ? "bg-white" : "opacity-0"}`} />
+    </button>
+  );
+  const onLine = narrow && slot && slot.offsetParent !== null;
+  const inside = !onLine && (narrow && cur === "lens" ? hasInd : narrow);
   return (
     <div className={compact || narrow ? "" : "pb-6"} data-testid="today-deck">
-      {hasTopics && (
-        <div className={`${pad} ${compact ? "pt-5" : ""} mb-1`}>
-          <div className="inline-flex p-1 rounded-full bg-white/[0.07] border border-white/10" role="group" aria-label="Show">{seg("lens", "Your space")}{seg("you", "Your topics")}</div>
-        </div>
+      {onLine && createPortal(<>{lineTab("lens", "Your space")}{lineTab("you", "Your topics")}</>, slot)}
+      {hasTopics && !inside && !onLine && (
+        <div className={`${pad} ${compact ? "pt-5" : ""} mb-1`}>{sw}</div>
       )}
       {cur === "you" && hasTopics
-        ? <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />
+        ? <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} switcher={inside ? sw : null} boxed={!!onLine} />
         : hasInd
-          ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} compact={compact} />
+          ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} compact={compact} switcher={inside ? sw : null} />
           : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
-      {!hasTopics && hasInd && (
+      {!hasTopics && hasInd && !onLine && (
         <div className={`${pad} pt-3`}>
           <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Add the topics you follow for a For you list</button>
         </div>
@@ -4653,7 +4668,7 @@ export default function Library({ embed = false }) {
                 )}
               </ViewTabs>
               {view === "home" ? (
-              <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_480px] xl:grid-cols-[minmax(0,1fr)_600px] md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
+              <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
               <div className="min-w-0">
               {/* hero: the one bold moment. Laptop: words beside the cover. Tablet: cover above, in its own column. */}
               <section className={`px-4 sm:px-8 lg:px-12 pt-6 pb-8 grid gap-8 items-center ${curShelf === "monthly" ? "xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-10" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
@@ -4693,7 +4708,7 @@ export default function Library({ embed = false }) {
                 </div>
               </section>
               {curShelf === "monthly" && (
-                <footer className="hidden md:flex px-8 lg:px-12 pb-10 flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
+                <footer className="hidden md:flex px-8 lg:px-12 pb-10 lg:pb-4 lg:fixed lg:z-10 lg:bottom-0 lg:left-0 lg:w-[46vw] flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
                 {brand.footer && <span>{brand.footer}</span>}
                 {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
@@ -4703,7 +4718,7 @@ export default function Library({ embed = false }) {
               )}
               </div>
               {curShelf === "monthly" && (
-                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start lg:relative lg:z-30 lg:-mt-[49px] lg:pt-3 lg:top-0" data-testid="deck-side">
+                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start lg:pt-4 lg:top-12" data-testid="deck-side">
                   <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} narrow />
                   {deskOk && deskItems.length > 0 && (
                     <button onClick={desk.open} className="mt-5 w-full rounded-2xl lib-glass px-4 py-3 flex items-center gap-3 text-left hover:bg-white/[0.12]" data-testid="side-desk">
