@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Search, SearchCheck, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Search, SearchCheck, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -211,31 +211,6 @@ function Cover({ src, aspect = 0.707, width, reflect = false, reflectClass = "",
       </div>
       {reflect && <div className={`lib-reflect ${reflectClass}`} style={{ backgroundImage: `url(${fileUrl(src)})` }} aria-hidden="true" />}
     </div>
-  );
-}
-
-function ShelfCard({ item, onFocus, onOpen, focused, stacked = false, locked = false }) {
-  const { target, bind } = useTilt(12);
-  const special = item.special;
-  return (
-    <button
-      type="button"
-      className="lib-card lib-tilt group shrink-0 text-left w-[132px] sm:w-[150px] focus:outline-none"
-      data-focus={focused ? "1" : "0"}
-      onMouseEnter={() => { onFocus(item); prefetch(item); }}
-      onFocus={() => { onFocus(item); prefetch(item); }}
-      onClick={(e) => onOpen(item, e.currentTarget.querySelector(".lib-cover"))}
-      {...bind}
-      aria-label={`Open ${issueName(item)}`}
-      data-testid={`shelf-${item.flipbook_id}`}
-    >
-      <Cover src={item.thumb || item.cover} aspect={item.aspect} width="100%" coverRef={target} reflect={!stacked} reflectClass="lib-reflect-sm" />
-      {locked && !stacked && <span className="absolute z-[2] top-2 right-2 w-7 h-7 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers" aria-label="Free for registered readers"><Sparkles className="w-3.5 h-3.5 text-[color:var(--mist)]" /></span>}
-      <div className={`relative z-[1] pt-3 pr-2 transition-opacity duration-300 ${stacked ? "opacity-0" : "opacity-100"}`}>
-        <div className={`text-[15px] leading-tight ${focused ? "text-white" : "text-white/75"} transition-colors`}>{special ? item.kind : monthOf(item)}</div>
-        <div className="lib-cond text-[12px] text-white/45 mt-0.5 line-clamp-2">{special ? item.label : `${item.page_count} pages`}</div>
-      </div>
-    </button>
   );
 }
 
@@ -1091,7 +1066,7 @@ function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin
   );
 }
 
-function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin, compact = false }) {
+function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin, onPicked = null, onTopics = null, compact = false }) {
   const theirs = useMemo(() => (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other"), [profile]);
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
   const [more, setMore] = useState(false);
@@ -1182,7 +1157,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
     load();
     return () => { live = false; clearTimeout(timer); };
   }, [slug, industry, lib.ask_ai, who]);
-  const choose = (x) => { setPicked(x); setCur(x); setMore(false); try { localStorage.setItem(LENS_KEY(slug), x); } catch { /* private mode */ } };
+  const choose = (x) => { setPicked(x); setCur(x); setMore(false); onPicked?.(x); try { localStorage.setItem(LENS_KEY(slug), x); } catch { /* private mode */ } };
   const issue = items.find((i) => i.flipbook_id === (res?.fid || lib.public_fid)) || items.find((i) => i.flipbook_id === lib.public_fid);
   const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
   if (!lib.ask_ai || !all.length || !issue) return null;
@@ -1192,14 +1167,15 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
     return (
       <section className={`${pad} ${compact ? "pt-4" : "pb-8"}`} data-testid="lens-invite">
         <div className="max-w-3xl rounded-2xl lib-glass px-5 py-4">
-          <p className="text-[16px]">This month, in short, for your industry</p>
-          <p className="text-[13.5px] text-white/60 mt-0.5">Pick your industry and read each update in a few lines, from your side of the table.</p>
+          <p className="text-[16px] flex items-center gap-2"><Sparkles className="w-4 h-4 text-[color:var(--mist)]" />Make this your own edition</p>
+          <p className="text-[13.5px] text-white/60 mt-0.5">Pick your industry and read this month's updates in a few lines each, from your side of the table.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {(more ? all : LENS_QUICK.filter((x) => all.includes(x))).map((x) => (
               <button key={x} onClick={() => choose(x)} className="h-8 px-3 rounded-full border border-white/15 text-[13px] text-white/85 hover:bg-white/10" data-testid="lens-pick">{more ? x : lensShort(x)}</button>
             ))}
             {!more && <button onClick={() => setMore(true)} className="h-8 px-3 rounded-full text-[13px] text-[color:var(--mist)] hover:bg-white/10">More industries</button>}
           </div>
+          {onTopics && <button onClick={onTopics} className="mt-3 text-[13px] text-white/60 hover:text-white underline-offset-4 hover:underline" data-testid="lens-topics">Or choose the topics you follow</button>}
         </div>
       </section>
     );
@@ -1258,7 +1234,9 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
               <div className="mt-3 space-y-2 flex-1" aria-hidden="true">
                 {[92, 100, 84, 60].map((w, k) => <span key={k} className="block h-2.5 rounded-full bg-white/[0.09]" style={{ width: `${w}%` }} />)}
               </div>
-              <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-2" data-testid={`lens-join-${i}`}><Sparkles className="w-3.5 h-3.5" />Read it free</button>
+              {i === cards.findIndex((k) => k.locked)
+                ? <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-2" data-testid={`lens-join-${i}`}><Sparkles className="w-3.5 h-3.5" />Read it free</button>
+                : <button onClick={onJoin} className="mt-4 self-start lib-cond text-[13px] text-[color:var(--mist)] hover:text-white" data-testid={`lens-join-${i}`}>Free for registered readers</button>}
             </article>
           ) : (
             <article key={`${industry}-${c.idx}`} onMouseMove={tilt} onMouseLeave={untilt} onClick={(e) => { if (!e.target.closest("button")) setReel(i); }} className={`${cardW} cursor-pointer lens-card rounded-2xl lib-glass p-5 flex flex-col`} style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
@@ -2227,195 +2205,209 @@ function TopicBar({ topics, topic, onTopic, total, className = "" }) {
   );
 }
 
-/* A vertical picker wheel, like the iPhone date picker. Rows snap to the centre,
-   tilt away as they leave it, and the settled row is reported back. */
-function Wheel({ options, index, onPick, row = 52, className = "", align = "center", testid }) {
-  const ref = useRef(null);
-  const raf = useRef(0);
-  const timer = useRef(0);
-  const auto = useRef(false);
-  const first = useRef(true);
-  const paint = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    const mid = el.scrollTop + el.clientHeight / 2;
-    el.querySelectorAll("[data-row]").forEach((r) => {
-      const d = (r.offsetTop + row / 2 - mid) / row;
-      const a = Math.max(-2, Math.min(2, d));
-      r.style.opacity = String(Math.max(0.12, 1 - Math.abs(a) * 0.5));
-      if (!reduceMotion()) r.style.transform = `perspective(400px) rotateX(${-a * 24}deg) scale(${1 - Math.min(Math.abs(a), 2) * 0.1})`;
-    });
-  }, [row]);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || index < 0) return;
-    const top = index * row;
-    if (Math.abs(el.scrollTop - top) < 2) { paint(); return; }
-    auto.current = true;
-    el.scrollTo({ top, behavior: first.current || reduceMotion() ? "auto" : "smooth" });
-    first.current = false;
-    const t = setTimeout(() => { auto.current = false; paint(); }, 450);
-    return () => clearTimeout(t);
-  }, [index, row, options.length, paint]);
-  const onScroll = () => {
-    cancelAnimationFrame(raf.current);
-    raf.current = requestAnimationFrame(paint);
-    if (auto.current) return;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      const i = Math.max(0, Math.min(options.length - 1, Math.round(ref.current.scrollTop / row)));
-      if (i !== index) onPick(i);
-    }, 130);
-  };
+/* ------------------------------------------------------------------ layout: four places
+   The library is organised as This month, Issues, Ask and My desk. Phones get a bottom bar,
+   tablets and laptops a row of tabs under the header. Ask and My desk open their own panels. */
+const readWord = (it, shelf) => (shelf === "articles" ? "Read article" : shelf === "presentations" ? "Open" : it?.special ? "Read edition" : `Read ${monthOf(it)}`);
+
+function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, onAsk, onDesk }) {
+  const tab = (key, label, Icon, on, onClick, badge = 0) => (
+    <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`nav-${key}`}
+      className={`relative flex-1 min-w-0 h-14 flex flex-col items-center justify-center gap-1 text-[11.5px] transition-colors ${on ? "text-white" : "text-white/55"}`}>
+      <span className="relative"><Icon className="w-[21px] h-[21px]" strokeWidth={on ? 2.1 : 1.7} />
+        {badge > 0 && <span className="lib-cond absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[color:var(--ink)] text-[10px] grid place-items-center">{badge}</span>}</span>
+      <span className={on ? "font-medium" : ""}>{label}</span>
+    </button>
+  );
   return (
-    <div ref={ref} onScroll={onScroll} className={`lib-wheel lib-noscroll overflow-y-auto ${className}`} style={{ height: row * 3, scrollSnapType: "y mandatory" }} data-testid={testid}>
-      <div style={{ height: row }} aria-hidden="true" />
-      {options.map((o, i) => (
-        <button key={o.key} data-row type="button" onClick={() => onPick(i)} aria-pressed={i === index}
-          className={`block w-full whitespace-nowrap truncate will-change-transform ${align === "right" ? "text-right" : align === "left" ? "text-left" : "text-center"}`}
-          style={{ height: row, lineHeight: `${row}px`, scrollSnapAlign: "center" }}>{o.label}</button>
-      ))}
-      <div style={{ height: row }} aria-hidden="true" />
+    <nav className="md:hidden fixed inset-x-0 z-40 lib-bottombar border-t border-white/10 bg-[#0b1828]/95 backdrop-blur-md flex px-1"
+      style={{ bottom: lift ? 68 : 0, paddingBottom: lift ? 0 : "env(safe-area-inset-bottom)" }} aria-label="Library sections" data-testid="bottom-bar">
+      {tab("home", "This month", Newspaper, view === "home" && !askOn && !deskOn, () => onView("home"))}
+      {tab("issues", "Issues", LibraryIcon, view === "issues" && !askOn && !deskOn, () => onView("issues"))}
+      {tab("ask", "Ask", Search, askOn, onAsk)}
+      {tab("desk", "My desk", NotebookPen, deskOn, onDesk, deskCount)}
+    </nav>
+  );
+}
+
+function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, children }) {
+  const tab = (key, label, on, onClick, extra = null) => (
+    <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`tab-${key}`}
+      className={`relative h-12 flex items-center gap-2 text-[14.5px] transition-colors ${on ? "text-white" : "text-white/60 hover:text-white"}`}>
+      {label}{extra}
+      <span className={`absolute left-0 right-0 bottom-0 h-[2px] rounded-full transition-opacity ${on ? "bg-white opacity-100" : "opacity-0"}`} />
+    </button>
+  );
+  return (
+    <div className="hidden md:block lib-topicbar sticky top-0 z-20" data-testid="view-tabs">
+      <div className="px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+        {tab("home", "This month", view === "home", () => onView("home"))}
+        {tab("issues", "Past issues", view === "issues", () => onView("issues"))}
+        {tab("ask", askLabel, false, onAsk)}
+        {tab("desk", "My desk", false, onDesk, deskCount > 0 ? <span className="lib-cond text-[11.5px] min-w-[18px] h-[18px] px-1 rounded-full bg-[rgba(157,184,212,0.25)] text-white grid place-items-center">{deskCount}</span> : null)}
+      </div>
+      {children}
     </div>
   );
 }
 
-/* Phone browsing: swipe through covers, Cover Flow style, or spin the month and
-   year wheels underneath to jump straight to an issue. */
-const yearKey = (it) => (undated(it) ? "More" : yearOf(it));
-const wheelLabel = (it) => (undated(it) ? it.label : it.special ? (it.kind || "Special").replace(/\s*edition$/i, "") : monthOf(it));
-function MobileBrowse({ items, latest, onOpen, onActive, tagline, pitch, onSubscribe, showBadge, slugForBadge }) {
-  const touch = useRef(null);
-  const ref = useRef(null);
-  const raf = useRef(0);
-  const cur = useRef(0);
-  const driving = useRef(false);
-  const settle = useRef(0);
-  const [idx, setIdx] = useState(0);
-  const [sel, setSel] = useState(0);
-  const layout = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    const mid = el.scrollLeft + el.clientWidth / 2;
-    let best = 0, bd = Infinity;
-    [...el.children].forEach((ch, i) => {
-      const d = (ch.offsetLeft + ch.offsetWidth / 2 - mid) / ch.offsetWidth;
-      const a = Math.max(-1.4, Math.min(1.4, d));
-      const card = ch.firstChild;
-      if (!reduceMotion()) card.style.transform = `perspective(1100px) translateX(${-a * 14}%) rotateY(${-a * 40}deg) scale(${1 - Math.min(Math.abs(a), 1) * 0.18})`;
-      card.style.opacity = String(1 - Math.min(Math.abs(a), 1) * 0.45);
-      if (Math.abs(d) < bd) { bd = Math.abs(d); best = i; }
-    });
-    if (best !== cur.current || !items[best]) { cur.current = best; setIdx(best); if (!driving.current) setSel(best); }
-    if (items[best] && !driving.current) { onActive(items[best]); prefetch(items[best]); }
-  }, [items, onActive]);
-  useEffect(() => { cur.current = -1; driving.current = false; layout(); }, [layout]);
-  /* Moving the covers like a metro train: pull away gently, gather pace, then ease
-     into the platform. Longer journeys take longer, but never drag. */
-  const anim = useRef(0);
-  const stopAnim = useCallback(() => {
-    if (!anim.current) return;
-    cancelAnimationFrame(anim.current); anim.current = 0;
-    if (ref.current) ref.current.style.scrollSnapType = "x mandatory";
-  }, []);
-  const go = (i) => {
-    const el = ref.current, ch = el?.children[i];
-    if (!ch) return;
-    const to = ch.offsetLeft - (el.clientWidth - ch.offsetWidth) / 2;
-    stopAnim();
-    if (reduceMotion()) { el.scrollLeft = to; return; }
-    const from = el.scrollLeft, dist = to - from;
-    const cards = Math.abs(dist) / ch.offsetWidth;
-    if (cards < 0.05) return;
-    const dur = Math.min(1900, 420 + 300 * Math.sqrt(cards));
-    const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-    el.style.scrollSnapType = "none"; // snapping would fight the glide
-    const t0 = performance.now();
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / dur);
-      el.scrollLeft = from + dist * ease(t);
-      if (t < 1) anim.current = requestAnimationFrame(step);
-      else { anim.current = 0; el.style.scrollSnapType = "x mandatory"; }
-    };
-    anim.current = requestAnimationFrame(step);
-  };
-  // A wheel pick: the wheels settle at once and the covers sweep across to catch up.
-  const pick = (i) => {
-    if (i == null || i < 0 || i >= items.length) return;
-    driving.current = true;
-    setSel(i); onActive(items[i]); prefetch(items[i]);
-    go(i);
-    clearTimeout(settle.current);
-    settle.current = setTimeout(() => { driving.current = false; }, 2200);
-  };
-  const onCarousel = () => {
-    cancelAnimationFrame(raf.current);
-    raf.current = requestAnimationFrame(layout);
-    if (driving.current) {
-      clearTimeout(settle.current);
-      settle.current = setTimeout(() => { driving.current = false; }, 180);
-    }
-  };
-  const years = useMemo(() => [...new Set(items.map(yearKey))], [items]);
-  const it = items[sel];
-  const yk = it ? yearKey(it) : years[0];
-  const inYear = useMemo(() => items.map((x, i) => [x, i]).filter(([x]) => yearKey(x) === yk), [items, yk]);
-  const monthPos = inYear.findIndex(([, i]) => i === sel);
+/* The latest issue as one compact card, so Read is on the first screen of a phone. */
+function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) {
+  if (!item) return null;
+  const heads = (item.toc || []).flatMap((s) => s.items.slice(0, 1)).slice(0, 3);
   return (
-    <div className="flex flex-col pb-6" data-testid="library-mobile"
-      onTouchStart={(e) => { if (e.target.closest("[data-carousel]")) { touch.current = null; return; } const t = e.touches[0]; touch.current = { x: t.clientX, y: t.clientY }; }}
-      onTouchEnd={(e) => {
-        // a sideways swipe anywhere (not only on the covers) moves to the next or previous issue
-        const s0 = touch.current; touch.current = null;
-        if (!s0) return;
-        const t = e.changedTouches[0], dx = t.clientX - s0.x, dy = t.clientY - s0.y;
-        if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.6) pick(Math.max(0, Math.min(items.length - 1, sel + (dx < 0 ? 1 : -1))));
-      }}>
-      <div ref={ref} data-carousel onScroll={onCarousel} onTouchStart={stopAnim} onPointerDown={stopAnim}
-        className="lib-noscroll flex overflow-x-auto pt-4 pb-2" style={{ scrollSnapType: "x mandatory", paddingInline: "calc(50vw - min(23vw, 110px))" }}>
-        {items.map((x, i) => (
-          <div key={x.flipbook_id} className="shrink-0 w-[46vw] max-w-[220px] px-1.5" style={{ scrollSnapAlign: "center" }}>
-            <button type="button" onClick={(e) => (i === idx ? onOpen(x, e.currentTarget.querySelector(".lib-cover")) : pick(i))} className="block w-full will-change-transform" aria-label={`${i === idx ? "Open" : "Show"} ${x.label}`} data-testid={`carousel-${x.flipbook_id}`}>
-              <Cover src={x.cover || x.thumb} aspect={x.aspect} width="100%" eager={i < 3} />
-            </button>
+    <section className="px-4 pt-4" data-testid="latest-card">
+      <div className="rounded-2xl lib-glass p-4 flex gap-4">
+        <button onClick={(e) => onRead(e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${issueName(item)}`} className="shrink-0 self-start focus:outline-none">
+          <Cover src={item.cover || item.thumb} aspect={item.aspect} width="92px" eager />
+        </button>
+        <div className="min-w-0 flex-1">
+          <p className="text-[12.5px] text-white/55">{item.special ? item.kind : item.flipbook_id === latest?.flipbook_id ? "Latest issue" : "From the archive"}</p>
+          <h1 className="text-[27px] font-light leading-[1.05] tracking-[-0.02em] mt-0.5">
+            {undated(item) ? <span className="line-clamp-2 text-[21px]">{item.label}</span> : <>{monthOf(item)} <span className="text-[color:var(--mist)]">{yearOf(item)}</span></>}
+          </h1>
+          {heads.length > 0 && (
+            <ul className="mt-2 space-y-1 text-[13px] text-white/70 leading-snug">
+              {heads.map((h, i) => <li key={i} className="line-clamp-1">{h.title}</li>)}
+            </ul>
+          )}
+          <div className="mt-3 flex items-center gap-2">
+            <button onClick={(e) => onRead(e.currentTarget.closest("section")?.querySelector(".lib-cover"))} className="h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium active:scale-[0.98] transition" data-testid="latest-read">{readWord(item, shelf)}</button>
+            {item.audio && <button onClick={onListen} className="h-10 px-3.5 rounded-full lib-glass flex items-center gap-1.5 text-[13.5px]" data-testid="latest-listen"><Headphones className="w-4 h-4" />Listen</button>}
+            <button onClick={onShare} className="h-10 w-10 rounded-full lib-glass grid place-items-center" aria-label={`Share ${issueName(item)}`}><Share2 className="w-4 h-4" /></button>
           </div>
-        ))}
+          <p className="lib-cond mt-2 text-[12px] text-white/45">{item.page_count} pages{locked ? ", free when you register" : ""}</p>
+        </div>
       </div>
-      <div className="px-6 flex justify-center pt-2"><Barcode count={items.length} active={sel} onPick={pick} labels={items.map((x) => x.label)} height={24} /></div>
-      {it && (
-        <div className="px-4 pt-3 text-center">
-          {tagline && <p className="lib-cond uppercase tracking-[0.16em] text-[11.5px] text-[color:var(--mist)] mb-1">{tagline}</p>}
-          <p className="text-[14px] text-white/55">{it.special ? (undated(it) ? "Special edition" : it.kind) : it.flipbook_id === latest?.flipbook_id ? "Latest issue" : "From the archive"}</p>
-          <div className="relative mt-1 flex items-center justify-center gap-3" data-testid="mobile-wheels">
-            <div className="lib-wheel-band" aria-hidden="true" />
-            <Wheel testid="wheel-month" options={inYear.map(([x]) => ({ key: x.flipbook_id, label: wheelLabel(x) }))} index={monthPos}
-              onPick={(m) => pick(inYear[m]?.[1])} row={46} align="right"
-              className={`${yk === "More" ? "w-[66vw] text-[22px]" : "w-[50vw] text-[clamp(30px,9vw,38px)]"} font-light tracking-[-0.02em]`} />
-            {yk !== "More" || years.length > 1 ? (
-              <Wheel testid="wheel-year" options={years.map((y) => ({ key: y, label: y === "More" ? "More" : y }))} index={years.indexOf(yk)}
-                onPick={(y) => pick(items.findIndex((x) => yearKey(x) === years[y]))} row={46} align="left"
-                className="w-[24vw] text-[clamp(20px,6vw,25px)] font-light text-[color:var(--mist)]" />
-            ) : null}
-          </div>
-          <button onClick={() => onOpen(it, ref.current?.children[sel]?.querySelector(".lib-cover"))} className="mt-3 h-12 px-8 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium active:scale-[0.98] transition" data-testid="mobile-read">Read {it.special ? "edition" : monthOf(it)}</button>
-          <p className="lib-cond mt-3 text-[12.5px] text-white/45">{it.page_count} pages. Swipe sideways, or spin the month or year.</p>
+    </section>
+  );
+}
+
+/* For you and the industry briefs share one place, with a two-way switch once a reader has both. */
+function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, compact = false }) {
+  const mine = useMine();
+  const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
+  const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
+  const [tab, setTab] = useState("");
+  const lensOn = !!(lib.ask_ai && (lib.industries || []).some((x) => x !== "Other"));
+  const hasInd = theirs.length > 0 || !!picked;
+  const hasTopics = mine.topics.length > 0;
+  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  if (!lensOn) return <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} />;
+  const cur = tab || (hasInd || !hasTopics ? "lens" : "you");
+  const seg = (key, label) => (
+    <button key={key} onClick={() => setTab(key)} aria-pressed={cur === key} data-testid={`deck-${key}`}
+      className={`h-9 px-4 rounded-full text-[13.5px] transition-colors ${cur === key ? "bg-white text-[color:var(--ink)] font-medium" : "text-white/75 hover:text-white"}`}>{label}</button>
+  );
+  return (
+    <div className={compact ? "" : "pb-6"} data-testid="today-deck">
+      {hasTopics && (
+        <div className={`${pad} ${compact ? "pt-5" : ""} mb-1`}>
+          <div className="inline-flex p-1 rounded-full bg-white/[0.07] border border-white/10" role="group" aria-label="Show">{seg("you", "For you")}{seg("lens", "Your industry")}</div>
         </div>
       )}
-      {pitch?.title && (
-        <section className="mx-4 mt-10 pt-8 border-t border-[rgba(157,184,212,0.18)] text-center" data-testid="pitch-mobile">
-          <Barcode count={5} active={2} height={18} className="justify-center" />
-          <h2 className="mt-4 text-[30px] font-light leading-[1.08] tracking-[-0.02em]">{pitch.title}</h2>
-          {pitch.text && <p className="mt-3 text-[15px] font-light text-white/70 leading-relaxed">{pitch.text}</p>}
-          {onSubscribe && (
-            <>
-              <button onClick={onSubscribe} className="mt-6 h-12 px-7 rounded-full bg-white/[0.12] border border-white/20 text-[15px] active:scale-[0.98] transition" data-testid="pitch-mobile-subscribe">Get it every month</button>
-              <p className="mt-2 text-[12.5px] text-white/45">Free. One issue a month.</p>
-            </>
-          )}
-        </section>
+      {cur === "you" && hasTopics
+        ? <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} />
+        : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} />}
+      {!hasTopics && hasInd && (
+        <div className={`${pad} pt-3`}>
+          <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Add the topics you follow for a For you list</button>
+        </div>
       )}
-      {showBadge && <div className="flex justify-center pt-10 pb-2"><PoweredBy slug={slugForBadge} className="flex" /></div>}
     </div>
+  );
+}
+
+/* A year at a time, every month's cover in a grid: no hover needed to see what is there. */
+function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false }) {
+  const [year, setYear] = useState("");
+  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  if (!rows.length) return <p className={`${pad} pt-4 text-white/60`}>No issues under this topic yet.</p>;
+  const pick = compact ? rows.find((r) => r.key === year) || rows[0] : null;
+  const show = compact ? [pick] : rows;
+  return (
+    <div className="pb-10" data-testid="issue-grid">
+      {compact && rows.length > 1 && (
+        <div className={`${pad} pt-4 flex gap-1 overflow-x-auto lib-noscroll`} role="group" aria-label="Year">
+          {rows.map((r) => (
+            <button key={r.key} onClick={() => setYear(r.key)} aria-pressed={r.key === pick.key} data-testid={`year-${r.key}`}
+              className={`shrink-0 h-9 px-4 rounded-full text-[14px] ${r.key === pick.key ? "bg-white/[0.16] text-white font-medium" : "text-white/60"}`}>{r.title}</button>
+          ))}
+        </div>
+      )}
+      {show.map((row) => (
+        <section key={row.key} aria-label={row.title} className={`${pad} ${compact ? "pt-4" : "pt-7"} lib-swap`} data-testid={`row-${row.key}`}>
+          {!compact && <h2 className="flex items-baseline gap-3 mb-4"><span className={`${row.key === "special" ? "text-[22px] font-light" : "text-[30px] font-thin tracking-[-0.03em] leading-none"}`}>{row.title}</span><span className="lib-cond text-[13px] text-white/45">{row.list.length}</span></h2>}
+          <div className={`grid gap-x-4 gap-y-5 ${compact ? "grid-cols-3" : "grid-cols-[repeat(auto-fill,minmax(118px,1fr))] lg:grid-cols-[repeat(auto-fill,minmax(128px,1fr))]"}`}>
+            {row.list.map((it) => (
+              <button key={it.flipbook_id} type="button" onClick={(e) => onOpen(it, e.currentTarget.querySelector(".lib-cover"))}
+                onMouseEnter={() => { onFocus(it); prefetch(it); }} onFocus={() => onFocus(it)} aria-label={`Open ${issueName(it)}`}
+                className="lib-card group relative text-left min-w-0 focus:outline-none" data-focus={featured?.flipbook_id === it.flipbook_id ? "1" : "0"} data-testid={`shelf-${it.flipbook_id}`}>
+                <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
+                {locked(it) && <span className="absolute z-[2] top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers"><Sparkles className="w-3 h-3 text-[color:var(--mist)]" /></span>}
+                <span className={`block mt-2 ${compact ? "text-[13px]" : "text-[14.5px]"} leading-tight text-white/85 group-hover:text-white truncate`}>{it.special ? it.kind : monthOf(it)}</span>
+                {!compact && <span className="lib-cond block text-[12px] text-white/45 mt-0.5 truncate">{it.special ? it.label : `${it.page_count} pages`}</span>}
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function ShelfTabs({ shelves, current, onPick, className = "" }) {
+  if (shelves.length < 2) return null;
+  return (
+    <div className={`flex gap-2 overflow-x-auto lib-noscroll ${className}`} role="group" aria-label="Shelves" data-testid="shelf-tabs">
+      {shelves.map((x) => (
+        <button key={x.id} onClick={() => onPick(x.id)} aria-pressed={x.id === current} data-testid={`shelf-tab-${x.id}`}
+          className={`shrink-0 h-9 px-4 rounded-full text-[14px] border transition-colors ${x.id === current ? "border-white/70 text-white" : "border-white/10 text-white/65 hover:text-white"}`}>
+          {x.name}<span className="lib-cond ml-2 text-[12px] text-white/45">{x.count}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* Laptop side panel: Ask, the reader's desk and the newest past issues, beside this month. */
+function SidePanel({ lib, askLabel, topics, recent, deskOk, deskCount, onAsk, onTopic, onDesk, onJoin, onOpen, onAll }) {
+  return (
+    <aside className="hidden lg:flex flex-col gap-4 sticky top-16 self-start pt-8 pb-8" data-testid="side-panel">
+      <div className="rounded-2xl lib-glass p-4">
+        <p className="text-[15px] font-medium">{askLabel}</p>
+        <button onClick={onAsk} className="mt-3 w-full h-11 rounded-full bg-black/20 border border-white/10 px-4 flex items-center gap-2.5 text-left text-[14px] text-white/55 hover:bg-black/30" data-testid="side-ask"><Search className="w-4 h-4 shrink-0" /><span className="truncate">Ask a question, or search every issue</span></button>
+        {topics.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{topics.slice(0, 5).map(([t]) => <button key={t} onClick={() => onTopic(t)} className="lib-cond h-7 px-3 rounded-full bg-white/[0.08] text-[12.5px] text-white/80 hover:bg-white/[0.16]">{t}</button>)}</div>}
+      </div>
+      <div className="rounded-2xl lib-glass p-4">
+        <p className="text-[15px] font-medium flex items-center gap-2"><NotebookPen className="w-4 h-4" />My desk</p>
+        {deskOk ? (
+          <>
+            <p className="mt-1.5 text-[13.5px] text-white/60">{deskCount ? `${deskCount} saved ${deskCount === 1 ? "item" : "items"}: pages, notes and answers.` : "Save pages, notes and Ask answers here as you read."}</p>
+            <button onClick={onDesk} className="mt-3 h-9 px-4 rounded-full bg-white/[0.12] hover:bg-white/20 text-[13.5px]" data-testid="side-desk">Open my desk</button>
+          </>
+        ) : (
+          <>
+            <p className="mt-1.5 text-[13.5px] text-white/60 leading-relaxed">Keep pages, highlights, notes and answers in one place, on every device.</p>
+            <button onClick={onJoin} className="mt-3 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="side-join">Register free</button>
+          </>
+        )}
+      </div>
+      {recent.length > 0 && (
+        <div className="rounded-2xl lib-glass p-4">
+          <div className="flex items-baseline justify-between"><p className="text-[15px] font-medium">Past issues</p><button onClick={onAll} className="text-[13px] text-[color:var(--mist)] hover:text-white" data-testid="side-all">See all →</button></div>
+          <div className="mt-3 grid grid-cols-4 gap-2.5">
+            {recent.map((it) => (
+              <button key={it.flipbook_id} onClick={(e) => onOpen(it, e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${issueName(it)}`} className="min-w-0 text-left group">
+                <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
+                <span className="lib-cond block mt-1 text-[11.5px] text-white/60 group-hover:text-white truncate">{shortLabel(it)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {lib.pitch_text && <p className="px-1 text-[13px] text-white/45 leading-relaxed">{lib.pitch_text}</p>}
+    </aside>
   );
 }
 
@@ -3143,7 +3135,7 @@ function PoweredBy({ slug, className = "" }) {
 /* ------------------------------------------------------------------ add to home screen
    On phones, offer to save the library as an app icon. Android/Chrome gets a real
    one-tap install; iPhone needs Share > Add to Home Screen, so we show those steps. */
-function InstallPrompt({ slug, lib, embed }) {
+function InstallPrompt({ slug, lib, embed, ready = false, lift = false }) {
   const [deferred, setDeferred] = useState(null);
   const [show, setShow] = useState(false);
   const [done, setDone] = useState(false);
@@ -3177,17 +3169,25 @@ function InstallPrompt({ slug, lib, embed }) {
     const phone = window.matchMedia("(max-width: 820px) and (pointer: coarse)").matches;
     let snoozed = false;
     try { snoozed = Number(localStorage.getItem(key) || 0) > Date.now(); } catch { /* private mode */ }
-    if (embed || standalone || !phone || snoozed) return;
-    const t = setTimeout(() => setShow(true), 6000);
+    // Never on a first visit before anything is read: only once a reader has finished an
+    // issue, or comes back another day.
+    const vk = `flipcraft_visits_${slug}`;
+    let visits = 1;
+    try {
+      visits = Number(localStorage.getItem(vk) || 0);
+      if (!sessionStorage.getItem(vk)) { visits += 1; localStorage.setItem(vk, String(visits)); sessionStorage.setItem(vk, "1"); }
+    } catch { /* private mode */ }
+    if (embed || standalone || !phone || snoozed || (visits < 2 && !ready)) return;
+    const t = setTimeout(() => setShow(true), ready ? 1500 : 8000);
     return () => clearTimeout(t);
-  }, [embed, key]);
+  }, [embed, key, slug, ready]);
   const later = () => { setShow(false); try { localStorage.setItem(key, String(Date.now() + 21 * 864e5)); } catch { /* private mode */ } };
   if (!show || done) return null;
   const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
   const install = async () => { deferred.prompt(); const r = await deferred.userChoice.catch(() => null); setDeferred(null); if (r?.outcome === "accepted") setDone(true); else later(); };
   const shareGlyph = <svg viewBox="0 0 24 24" className="inline w-[18px] h-[18px] -mt-1 mx-0.5 stroke-current fill-none" strokeWidth="1.8" aria-label="Share"><path d="M12 3v12M8 7l4-4 4 4M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" /></svg>;
   return (
-    <div className="fixed inset-x-3 bottom-3 z-[70] lib-install" role="dialog" aria-label="Add to home screen" data-testid="install-prompt">
+    <div className={`fixed inset-x-3 z-[70] lib-install ${lift ? "bottom-[76px]" : "bottom-3"}`} role="dialog" aria-label="Add to home screen" data-testid="install-prompt">
       <div className="lib-glass bg-[#0f1f33]/95 rounded-3xl p-4 shadow-2xl">
         <div className="flex items-center gap-3.5">
           <img src={`${API}/icon/${slug}/192.png`} alt="" className="w-12 h-12 rounded-[13px] shadow-lg shrink-0" />
@@ -3232,9 +3232,10 @@ export default function Library({ embed = false }) {
   const [askMounted, setAskMounted] = useState(false);
   const [spot, setSpot] = useState(null); // null | "open" | "closing"
   const [readPage, setReadPage] = useState(null);
-  const [activeRow, setActiveRow] = useState(null);
   const [topic, setTopic] = useState("all");
   const [shelf, setShelf] = useState(() => params.get("shelf") || "");
+  const [view, setViewState] = useState(() => (params.get("view") === "issues" ? "issues" : "home")); // home | issues
+  const [readOnce, setReadOnce] = useState(false); // finished an issue this visit
   const [leaving, setLeaving] = useState(false);
   const [subOpen, setSubOpen] = useState(false); // false | "subscribe" | "credentials"
   const [shareOf, setShareOf] = useState(null); // null | { item, page, head }
@@ -3297,7 +3298,6 @@ export default function Library({ embed = false }) {
   const mobile = useIsMobile();
   const focusTimer = useRef(0);
   const ghost = useRef(null);
-  const shelvesRef = useRef(null);
   const browseRef = useRef(null);
 
   useEffect(() => {
@@ -3341,9 +3341,16 @@ export default function Library({ embed = false }) {
   const curShelf = shelfList.find((x) => x.id === shelf)?.id || shelfList[0]?.id || "monthly";
   const items = useMemo(() => (shelfList.length ? all.filter((i) => (i.shelf || "monthly") === curShelf) : all), [all, curShelf, shelfList.length]);
   const pickShelf = (id) => {
-    setShelf(id); setTopic("all"); setFocus(null); setActiveRow(null);
+    setShelf(id); setTopic("all"); setFocus(null);
     setParams((p) => { if (id === shelfList[0]?.id) p.delete("shelf"); else p.set("shelf", id); return p; }, { replace: true });
     browseRef.current?.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" });
+  };
+  const tuneIt = () => (reader && profile ? setProfileOpen(true) : setTune(true));
+  const setView = (v) => {
+    setViewState(v);
+    if (v === "home") setFocus(null);
+    setParams((p) => { if (v === "issues") p.set("view", "issues"); else p.delete("view"); return p; }, { replace: true });
+    browseRef.current?.scrollTo({ top: 0, behavior: "auto" });
   };
   const switcher = (dir, cls) => (shelfList.length > 1 ? <ShelfSwitcher key={curShelf} shelves={shelfList} current={curShelf} items={all} onPick={(id) => { pickShelf(id); if (open) { const first = all.find((i) => i.shelf === id); if (first) openIssue(first, 0); } }} dir={dir} className={cls} /> : null);
   const topics = useMemo(() => {
@@ -3406,12 +3413,7 @@ export default function Library({ embed = false }) {
     const first = t === "all" ? null : items.find((it) => topicsOf(it).includes(t));
     if (first) setFocus(first);
     if (spot) closeSpot();
-    setTimeout(() => {
-      const box = browseRef.current, el = shelvesRef.current;
-      if (!box || !el) return;
-      const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-      if (box.scrollTop < top - 4) box.scrollTo({ top, behavior: reduceMotion() ? "auto" : "smooth" });
-    }, 60);
+    setView("issues");
   };
 
   const onFocus = (it) => { clearTimeout(focusTimer.current); focusTimer.current = setTimeout(() => setFocus(it), 90); };
@@ -3477,7 +3479,7 @@ export default function Library({ embed = false }) {
     const a = el.animate([{ transform: getComputedStyle(el).transform }, { transform: end }], { duration: 220, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" });
     a.onfinish = cur.cleanup;
   };
-  const back = () => { setOpen(null); setReadPage(null); setAskOpen(false); setLeaving(false); setParams((p) => { p.delete("issue"); p.delete("page"); return p; }, { replace: true }); };
+  const back = () => { setReadOnce(true); setOpen(null); setReadPage(null); setAskOpen(false); setLeaving(false); setParams((p) => { p.delete("issue"); p.delete("page"); return p; }, { replace: true }); };
 
   if (error) return <div className="lib min-h-screen grid place-items-center px-6 text-center text-white/70">{error}</div>;
   if (!lib) return (
@@ -3512,28 +3514,28 @@ export default function Library({ embed = false }) {
           {shelfList.length > 1 && curShelf !== shelfList[0].id && <span className="hidden sm:inline text-[15px] text-white/50 truncate shrink-0 -ml-1" data-testid="shelf-name">/ {shelfList.find((x) => x.id === curShelf)?.name}</span>}
 
           {!open && items.length > 0 && !mobile && (
-            <button onClick={toggleAsk} aria-expanded={!!spot} className={`lib-askpill mx-auto h-10 w-[min(440px,34vw)] rounded-full flex items-center gap-3 pl-4 pr-2 text-left transition-all duration-300 ${spot ? "opacity-0 scale-95 pointer-events-none" : "lib-glass hover:bg-white/[0.14]"}`} data-testid="ask-pill">
+            <button onClick={toggleAsk} aria-expanded={!!spot} className={`lib-askpill mx-auto h-10 w-[min(440px,34vw)] rounded-full hidden lg:flex items-center gap-3 pl-4 pr-2 text-left transition-all duration-300 ${spot ? "opacity-0 scale-95 pointer-events-none" : "lib-glass hover:bg-white/[0.14]"}`} data-testid="ask-pill">
               <Search className="w-4 h-4 text-white/70 shrink-0" />
               <span className="text-[14.5px] text-white/60 truncate flex-1">{ask}: search every issue</span>
               <kbd className="lib-cond text-[11px] text-white/45 border border-white/15 rounded px-1.5 py-0.5">/</kbd>
             </button>
           )}
 
-          <div className={`${!open && items.length > 0 && !mobile ? "" : "ml-auto"} flex items-center gap-2 shrink-0`}>
+          <div className={`${!open && items.length > 0 && !mobile ? "ml-auto lg:ml-0" : "ml-auto"} flex items-center gap-2 shrink-0`}>
             {items.length > 1 && open && (
               <Barcode className="hidden lg:flex mr-2" count={items.length} height={20}
                 active={items.findIndex((x) => x.flipbook_id === open.flipbook_id)}
                 onPick={(i) => openIssue(items[i], 0)} labels={items.map(issueName)} />
             )}
             {open && <button onClick={back} className="h-9 px-3 sm:px-4 rounded-full text-[14px] text-white/80 hover:bg-white/10 flex items-center gap-2" data-testid="library-back"><ArrowLeft className="w-4 h-4" /><span className="hidden sm:inline">All issues</span></button>}
-            {items.length > 0 && (open || mobile) && (
+            {items.length > 0 && open && (
               <button onClick={toggleAsk} aria-expanded={askOpen || !!spot} className={`h-9 rounded-full flex items-center gap-2 transition-colors duration-300 ${askOpen ? "bg-white text-[color:var(--ink)] px-4" : "hover:bg-white/10 px-2.5 sm:px-4"}`} data-testid="ask-toggle">
                 <Search className="w-4 h-4" /><span className="hidden sm:inline text-[14px]">{ask}</span>
               </button>
             )}
             {items.length > 0 && !embed && !reader && (
               <button onClick={() => setGate({ why: "welcome" })} className="h-9 rounded-full flex items-center gap-2 text-[14px] px-2.5 sm:px-3.5 hover:bg-white/10 text-[color:var(--mist)]" title="Register free: every past issue, your own edition, Ask and your desk" data-testid="join-open">
-                <UserPlus className="w-4 h-4" /><span className="hidden sm:inline">Register free</span>
+                <UserPlus className="w-4 h-4" /><span className={mobile && !open ? "" : "hidden sm:inline"}>{mobile ? "Register" : "Register free"}</span>
               </button>
             )}
             {items.length > 0 && !embed && reader && (
@@ -3542,12 +3544,12 @@ export default function Library({ embed = false }) {
                 <span className="hidden sm:inline max-w-[110px] truncate">{(profile?.name || reader?.name || "Profile").split(" ")[0]}</span>
               </button>
             )}
-            {items.length > 0 && !embed && (
+            {items.length > 0 && !embed && open && (
               <button onClick={desk.open} className={`h-9 rounded-full flex items-center gap-2 text-[14px] px-2.5 sm:px-3.5 hover:bg-white/10 ${deskOpen ? "bg-white/10" : ""}`} title="Your saved pages, notes and answers" data-testid="desk-open">
                 <NotebookPen className="w-4 h-4" /><span className="hidden sm:inline">My desk</span>{deskOk && deskItems.length > 0 && <span className="lib-cond text-[11.5px] min-w-[18px] h-[18px] px-1 rounded-full bg-[rgba(157,184,212,0.25)] text-white grid place-items-center">{deskItems.length}</span>}
               </button>
             )}
-            {items.length > 0 && (
+            {items.length > 0 && !mobile && (
               <button onClick={() => setSubOpen("subscribe")} className={`h-9 rounded-full flex items-center gap-2 text-[14px] transition-colors ${subscribed ? "px-3 text-white/70 hover:bg-white/10" : "px-3 sm:px-4 bg-white/[0.12] hover:bg-white/20 border border-white/15"}`} data-testid="subscribe-open">
                 {subscribed ? <Check className="w-4 h-4" /> : <MailPlus className="w-4 h-4" />}<span className="hidden sm:inline">{subscribed ? "Subscribed" : "Subscribe"}</span>
               </button>
@@ -3569,18 +3571,49 @@ export default function Library({ embed = false }) {
               </div>
             </main>
           ) : !open && mobile ? (
-            <main className={`min-h-0 overflow-y-auto lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`}>
-              <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
-              <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} compact />
-              <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
-              <MobileBrowse items={shown} latest={latest} onOpen={(x, el) => fly(x, el)} onActive={setFocus} tagline={lib.pitch_title}
-                pitch={{ title: lib.pitch_title, text: lib.pitch_text }} onSubscribe={subscribed ? null : () => setSubOpen("subscribe")}
-                showBadge={lib.show_badge} slugForBadge={slug} />
+            <main ref={browseRef} className={`min-h-0 overflow-y-auto lib-noscroll pb-24 transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`} data-testid="library-mobile">
+              {view === "home" ? (
+                <div key="home" className="lib-swap">
+                  <LatestCard item={latest} latest={latest} shelf={curShelf} locked={isLocked(latest)}
+                    onRead={(el) => fly(latest, el)} onShare={() => setShareOf({ item: latest, page: 0 })}
+                    onListen={() => (isLocked(latest) ? setGate({ it: latest, page: 0, then: () => setListen({ it: latest, autoplay: true }) }) : setListen({ it: latest, autoplay: true }))} />
+                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} compact />}
+                  {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
+                  {lib.pitch_title && (
+                    <section className="mx-4 mt-10 pt-8 border-t border-[rgba(157,184,212,0.18)] text-center" data-testid="pitch-mobile">
+                      <h2 className="text-[26px] font-light leading-[1.1] tracking-[-0.02em]">{lib.pitch_title}</h2>
+                      {lib.pitch_text && <p className="mt-3 text-[14.5px] font-light text-white/70 leading-relaxed">{lib.pitch_text}</p>}
+                      {!subscribed && <>
+                        <button onClick={() => setSubOpen("subscribe")} className="mt-5 h-11 px-6 rounded-full bg-white/[0.12] border border-white/20 text-[14.5px]" data-testid="pitch-mobile-subscribe">Get it every month</button>
+                        <p className="mt-2 text-[12.5px] text-white/45">Free. One issue a month.</p>
+                      </>}
+                    </section>
+                  )}
+                  {lib.show_badge && <div className="flex justify-center pt-8"><PoweredBy slug={slug} className="flex" /></div>}
+                </div>
+              ) : (
+                <div key="issues" className="lib-swap">
+                  <ShelfTabs shelves={shelfList} current={curShelf} onPick={pickShelf} className="px-4 pt-4" />
+                  <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
+                  <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact />
+                </div>
+              )}
             </main>
           ) : !open ? (
             <main ref={browseRef} className={`min-h-0 overflow-y-auto lib-scroll transition-[opacity,filter] duration-300 ${leaving ? "opacity-0 blur-[2px]" : ""}`} data-testid="library-browse">
-{/* hero: the one bold moment */}
-              <section className="px-4 sm:px-8 lg:px-12 pt-10 sm:pt-12 pb-6 grid md:grid-cols-[minmax(0,1fr)_auto] gap-8 md:gap-14 items-center min-h-[54vh]" {...hero.bind}>
+              <ViewTabs view={view} askLabel={ask} deskCount={deskOk ? deskItems.length : 0} onView={setView} onAsk={openSpot} onDesk={desk.open}>
+                {view === "issues" && (
+                  <div className="pt-3 pb-3 space-y-3">
+                    <ShelfTabs shelves={shelfList} current={curShelf} onPick={pickShelf} className="px-4 sm:px-8 lg:px-12" />
+                    <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 sm:px-8 lg:px-12" />
+                  </div>
+                )}
+              </ViewTabs>
+              {view === "home" ? (
+              <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-4 lg:pr-12" data-testid="home-view">
+              <div className="min-w-0">
+              {/* hero: the one bold moment */}
+              <section className="px-4 sm:px-8 lg:px-12 pt-8 pb-8 grid md:grid-cols-[minmax(0,1fr)_auto] gap-8 md:gap-10 items-center" {...hero.bind}>
                 <div key={featured?.flipbook_id} className="lib-swap max-w-xl order-2 md:order-1">
                   {lib.pitch_title && (
                     <div className="flex items-center gap-3 mb-7" data-testid="masthead">
@@ -3593,8 +3626,8 @@ export default function Library({ embed = false }) {
                     {undated(featured) || curShelf === "articles" || curShelf === "presentations" ? <>
                       <span className="block text-[clamp(36px,4.6vw,64px)] font-light leading-[1.05] tracking-[-0.02em]">{featured.label}</span>
                       {!undated(featured) && <span className="block mt-3 text-[clamp(18px,1.8vw,24px)] font-light tracking-normal text-[color:var(--mist)]">{new Date(featured.date + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</span>}</> : <>
-                    <span className="block text-[clamp(56px,8.5vw,120px)] font-light">{monthOf(featured)}</span>
-                    <span className="block text-[clamp(30px,4vw,56px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
+                    <span className="block text-[clamp(56px,7vw,104px)] font-light">{monthOf(featured)}</span>
+                    <span className="block text-[clamp(28px,3.4vw,48px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
                   </h1>
                   {featured?.toc?.length > 0 && (
                     <div className="mt-7 space-y-3">
@@ -3618,45 +3651,19 @@ export default function Library({ embed = false }) {
                 </div>
                 <div className="lib-tilt order-1 md:order-2 justify-self-center md:justify-self-end lib-enter">
                   <button onClick={(e) => fly(featured, e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${featured?.label}`} className="block focus:outline-none">
-                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(200px, 23vw, 340px)" reflect coverRef={hero.target} eager />
+                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(180px, 19vw, 290px)" reflect coverRef={hero.target} eager />
                   </button>
                 </div>
               </section>
 
-              {curShelf === "monthly" && <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
-              {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => (reader && profile ? setProfileOpen(true) : setTune(true))} />}
-
-              {/* topics + shelves */}
-              <div ref={shelvesRef} className="scroll-mt-4">
-                <div className="lib-topicbar sticky top-0 z-20 pt-3 pb-5 mb-1">
-                  <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 sm:px-8 lg:px-12" />
-                </div>
-                <div className="pb-10 space-y-7">
-                  {shelves.length === 0 && <p className="px-4 sm:px-8 lg:px-12 text-white/60">No issues under this topic yet.</p>}
-                  {shelves.map((row) => {
-                    const expanded = activeRow === row.key || (row.list.length <= 2);
-                    return (
-                      <section key={`${topic}-${row.key}`} aria-label={row.title} onMouseEnter={() => setActiveRow(row.key)} onMouseLeave={() => setActiveRow((k) => (k === row.key ? null : k))}
-                        onFocus={() => setActiveRow(row.key)} data-testid={`row-${row.key}`} data-expanded={expanded ? "1" : "0"} className="lib-swap">
-                        <button type="button" onClick={() => setActiveRow(activeRow === row.key ? null : row.key)} className="px-4 sm:px-8 lg:px-12 flex items-baseline gap-3 mb-2 text-left">
-                          <h2 className={`${row.key === "special" ? "text-[22px] font-light" : "text-[34px] font-thin tracking-[-0.03em] leading-none"} transition-colors duration-300 ${expanded ? "text-white" : "text-white/60"}`}>{row.title}</h2>
-                          <span className="lib-cond text-[13px] text-white/45">{row.list.length} {SHELF_WORD[curShelf] || "issue"}{row.list.length === 1 ? "" : "s"}{expanded ? "" : ", hover to spread"}</span>
-                        </button>
-                        <div className="lib-shelf flex overflow-x-auto px-4 sm:px-8 lg:px-12 scroll-px-4 sm:scroll-px-8 lg:scroll-px-12 pb-4 pt-3">
-                          {row.list.map((it, i) => (
-                            <div key={it.flipbook_id} className="lib-stack-item shrink-0"
-                              style={{ marginLeft: i === 0 ? 0 : expanded ? 26 : -126, zIndex: expanded ? 1 : row.list.length - i,
-                                transform: expanded ? "none" : `translateY(${Math.min(i, 6) * 2.5}px) rotate(${Math.min(i, 6) * 1.4}deg) scale(${1 - Math.min(i, 6) * 0.012})`,
-                                opacity: expanded || i < 7 ? 1 : 0, transitionDelay: expanded ? `${Math.min(i, 12) * 24}ms` : `${Math.max(0, 6 - i) * 12}ms` }}>
-                              <ShelfCard item={it} locked={isLocked(it)} stacked={!expanded} focused={featured?.flipbook_id === it.flipbook_id} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
-                            </div>
-                          ))}
-                        </div>
-                      </section>
-                    );
-                  })}
-                </div>
+              {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} />}
               </div>
+              <SidePanel lib={lib} askLabel={ask} topics={topics} recent={items.filter((x) => x.flipbook_id !== featured?.flipbook_id).slice(0, 4)} deskOk={deskOk} deskCount={deskItems.length}
+                onAsk={openSpot} onTopic={pickTopic} onDesk={desk.open} onJoin={() => desk.need("desk")} onOpen={(x, el) => fly(x, el)} onAll={() => setView("issues")} />
+              </div>
+              ) : (
+                <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
+              )}
 
               {lib.pitch_title && lib.pitch_text && (
                 <section className="px-4 sm:px-8 lg:px-12 pt-10 pb-16" data-testid="pitch">
@@ -3701,7 +3708,6 @@ export default function Library({ embed = false }) {
         )}
       </div>
 
-      {!open && items.length > 0 && switcher("up", `absolute z-40 ${mobile ? "left-4 bottom-5" : "left-6 bottom-6"}`)}
       <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />
       {lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
 
@@ -3721,7 +3727,11 @@ export default function Library({ embed = false }) {
         if (g.then) g.then(r); else if (g.it) setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); if (isWide()) setAskOpen(true); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
       }} />}
       {subOpen && <SubscribeDialog slug={slug} lib={lib} topics={topics} issue={open} credentials={subOpen === "credentials"} onClose={() => setSubOpen(false)} onDone={(r) => { setSubscribed(true); if (r && !reader) remember(r); }} />}
-      <InstallPrompt slug={slug} lib={lib} embed={embed} />
+      <InstallPrompt slug={slug} lib={lib} embed={embed} ready={readOnce} lift={mobile && !open} />
+      {mobile && !open && items.length > 0 && (
+        <BottomBar view={view} askOn={!!spot} deskOn={deskOpen || deskJoin === "desk"} deskCount={deskOk ? deskItems.length : 0} lift={!!listen}
+          onView={(v) => { if (spot) closeSpot(); setDeskOpen(false); setView(v); }} onAsk={() => (spot ? closeSpot() : openSpot())} onDesk={() => { if (spot) closeSpot(); desk.open(); }} />
+      )}
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
