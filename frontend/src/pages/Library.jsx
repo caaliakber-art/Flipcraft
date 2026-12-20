@@ -1991,7 +1991,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel} onKeyDown={onKey}
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}
           tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Use the arrow keys to move along."
-          className="relative -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(380px, calc(100vh - 330px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
+          className="relative -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(380px, calc(100vh - 350px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
           <div aria-hidden="true" className="absolute -left-[20%] -right-[20%] -bottom-10 h-[150px] origin-bottom"
             style={{ transform: "rotateX(74deg)", backgroundColor: "rgba(157,184,212,0.05)", backgroundImage: "repeating-linear-gradient(90deg, rgba(157,184,212,0.22) 0 2px, transparent 2px 54px)", backgroundPositionX: `${(-pos * 250).toFixed(1)}px` }} />
           {belt.map((x, i) => {
@@ -4679,11 +4679,11 @@ export default function Library({ embed = false }) {
                     </div>
                   )}
                   {upcoming(featured).length > 0 && <div className="mt-6 max-w-lg"><DatesToAct lib={lib} item={featured} slug={slug} max={3} /></div>}
-                  <div className="mt-6 xl:mt-8 flex items-center gap-4">
-                    <button onClick={() => fly(featured, hero.target.current)} className="h-12 px-7 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] active:scale-[0.98] transition" data-testid="library-read">{curShelf === "articles" ? "Read article" : curShelf === "presentations" ? "Open" : featured?.special ? "Read edition" : `Read ${monthOf(featured)}`}</button>
-                    {featured?.audio && <button onClick={() => listenTo(featured)} className="h-12 pl-4 pr-5 rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
-                    <button onClick={() => setShareOf({ item: featured, page: 0 })} className="h-12 w-12 rounded-full lib-glass grid place-items-center hover:bg-white/15 transition-colors" aria-label={`Share ${issueName(featured)}`} title="Share" data-testid="hero-share"><Share2 className="w-[18px] h-[18px]" /></button>
-                    <span className="lib-cond text-[13px] text-white/50">{featured?.page_count} pages{isLocked(featured) ? ", free with your email" : ""}</span>
+                  <div className="mt-6 xl:mt-8 flex flex-wrap items-center gap-x-4 gap-y-3">
+                    <button onClick={() => fly(featured, hero.target.current)} className="h-12 px-7 shrink-0 whitespace-nowrap rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] active:scale-[0.98] transition" data-testid="library-read">{curShelf === "articles" ? "Read article" : curShelf === "presentations" ? "Open" : featured?.special ? "Read edition" : `Read ${monthOf(featured)}`}</button>
+                    {featured?.audio && <button onClick={() => listenTo(featured)} className="h-12 pl-4 pr-5 shrink-0 whitespace-nowrap rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
+                    <button onClick={() => setShareOf({ item: featured, page: 0 })} className="h-12 w-12 shrink-0 rounded-full lib-glass grid place-items-center hover:bg-white/15 transition-colors" aria-label={`Share ${issueName(featured)}`} title="Share" data-testid="hero-share"><Share2 className="w-[18px] h-[18px]" /></button>
+                    <span className="lib-cond text-[13px] text-white/50 whitespace-nowrap">{featured?.page_count} pages{isLocked(featured) ? ", free with your email" : ""}</span>
                   </div>
                 </div>
                 <div className={`lib-tilt order-1 justify-self-center lib-enter ${curShelf === "monthly" ? "xl:order-2 xl:justify-self-end" : "md:order-2 md:justify-self-end"}`}>
@@ -4692,7 +4692,15 @@ export default function Library({ embed = false }) {
                   </button>
                 </div>
               </section>
-
+              {curShelf === "monthly" && (
+                <footer className="hidden md:flex px-8 lg:px-12 pb-10 flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
+                {brand.footer && <span>{brand.footer}</span>}
+                {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
+                {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
+                {lib.offer_credentials && <button onClick={() => setSubOpen("credentials")} className="hover:text-white underline-offset-4 hover:underline" data-testid="request-credentials">Request {shortName(brand.name) || "our"} credentials</button>}
+                <button onClick={() => setShareOf({ item: null, page: 0 })} className="hover:text-white underline-offset-4 hover:underline">Share this library</button>
+              </footer>
+              )}
               </div>
               {curShelf === "monthly" && (
                 <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start lg:relative lg:z-30 lg:-mt-[49px] lg:pt-3 lg:top-0" data-testid="deck-side">
@@ -4709,23 +4717,7 @@ export default function Library({ embed = false }) {
                 <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
               )}
 
-              {lib.pitch_title && lib.pitch_text && (
-                <section className="px-4 sm:px-8 lg:px-12 pt-10 pb-16" data-testid="pitch">
-                  <div className="lib-closing max-w-5xl pt-12">
-                    <p className="lib-cond uppercase tracking-[0.18em] text-[12.5px] text-[color:var(--mist)]">Why read the {lib.title}</p>
-                    <h2 className="mt-4 text-[clamp(34px,4.4vw,60px)] font-light leading-[1.05] tracking-[-0.025em]">{lib.pitch_title}</h2>
-                    <p className="mt-5 text-[17px] sm:text-[19px] font-light text-white/70 leading-relaxed max-w-2xl">{lib.pitch_text}</p>
-                    {!subscribed && (
-                      <div className="mt-8 flex flex-wrap items-center gap-4">
-                        <button onClick={() => setSubOpen("subscribe")} className="h-12 px-7 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] transition" data-testid="pitch-subscribe">Get it every month</button>
-                        <span className="text-[14px] text-white/50">Free. One issue a month.</span>
-                      </div>
-                    )}
-                  </div>
-                </section>
-              )}
-
-              <footer className="px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45">
+              <footer className={`px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45 ${view === "home" && curShelf === "monthly" ? "md:hidden" : ""}`}>
                 {brand.footer && <span>{brand.footer}</span>}
                 {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
@@ -4752,8 +4744,8 @@ export default function Library({ embed = false }) {
         )}
       </div>
 
-      <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />
-      {lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
+      {open && <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />}
+      {open && lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
 
       {spot && !open && (phone && lib.ask_ai
         ? <AskChat slug={slug} lib={lib} onOpen={(it, p, t) => openIssue(it, p, t)} onClose={() => setSpot(null)} />
