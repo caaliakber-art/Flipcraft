@@ -793,9 +793,30 @@ function IndustryPicker({ lib, value, onChange }) {
 }
 
 /* A known reader changing what comes first for them. */
+/* Who the reader is decides how their space is written: one business, a group, or an adviser. */
+const DESCRIBES = [
+  ["one", "I run or work in one business", "Your space is written for that business."],
+  ["group", "Our group works across industries", "Pick up to three. Each card says which part of the group it touches."],
+  ["adviser", "I advise others", "CA, lawyer, CFO or consultant. Cards come by topic, with what to tell your clients."],
+];
+function DescribesPicker({ value, onChange }) {
+  return (
+    <div className="grid gap-2" role="radiogroup" aria-label="What best describes you?" data-testid="describes-picker">
+      {DESCRIBES.map(([k, t, d]) => (
+        <button type="button" key={k} role="radio" aria-checked={value === k} onClick={() => onChange(k)} data-testid={`describes-${k}`}
+          className={`text-left rounded-xl px-3.5 py-2.5 border transition-colors ${value === k ? "border-[color:var(--mist)] bg-white/[0.10]" : "border-white/12 bg-black/20 hover:bg-white/[0.06]"}`}>
+          <span className="flex items-center gap-2 text-[14.5px]"><span className={`w-3.5 h-3.5 rounded-full border shrink-0 ${value === k ? "border-[color:var(--mist)] bg-[color:var(--mist)]" : "border-white/40"}`} />{t}</span>
+          <span className="block text-[12.5px] text-white/50 mt-0.5 pl-[22px]">{d}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
   const [industries, setIndustries] = useState(() => profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []);
   const [interests, setInterests] = useState(() => [...(profile?.interests || []), ...(profile?.also || []).filter((t) => !(profile?.interests || []).includes(t))]);
+  const [describes, setDescribes] = useState(profile?.describes || "one");
   const [busy, setBusy] = useState(false);
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const first = (profile?.name || "").split(" ")[0];
@@ -804,7 +825,7 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
   const all = [...topics, ...interests.filter((t) => !topics.some(([x]) => x.toLowerCase() === t.toLowerCase())).map((t) => [t, 0])];
   const save = async (e) => {
     e.preventDefault(); setBusy(true);
-    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industries, interests }); onSaved(data); onClose(); toast.success("Saved. Your topics now come first."); }
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industries, interests, describes }); onSaved(data); onClose(); toast.success("Saved. Your topics now come first."); }
     catch (err) { toast.error(errMsg(err)); setBusy(false); }
   };
   return (
@@ -818,9 +839,13 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
           <p className="mt-2 text-[14px] text-white/60 leading-relaxed">Pick the subjects you follow. They lead every visit, in the dates to act on, and in your short audio briefing.</p>
         </div>
         <TopicPicker topics={all} value={interests} onChange={setInterests} />
-        {lib.industries?.length > 0 && (
+        <div>
+          <p className="text-[13px] text-white/55 mb-2">What best describes you?</p>
+          <DescribesPicker value={describes} onChange={setDescribes} />
+        </div>
+        {lib.industries?.length > 0 && describes !== "adviser" && (
           <div>
-            <p className="text-[13px] text-white/55 mb-2">Your industry, up to 3</p>
+            <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries, up to 3" : "Your industry"}</p>
             <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
             <p className="text-[12.5px] text-white/45 mt-2">You'll get each update in a few lines, read from your industry's side, and Ask will point out what matters for a business like yours.</p>
           </div>
@@ -1285,6 +1310,335 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   );
 }
 
+/* ------------------------------------------------------------------ the reader's own space
+   This month's cards, written for the reader (their industry, their group's industries, or
+   for advisers, by topic; a personal edition where the firm has switched one on), on a belt
+   that keeps going back through past issues. On a laptop the cards ride a curved 3D belt that
+   drifts along by itself; on a phone they stack up and the reader swipes up through them.
+   Cards they keep land on their desk and stack up, month by month, under the belt. */
+const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+
+function useSpace(slug, lib, items, keyNote, known, picked) {
+  // blocks: one per issue, newest first: { fid, label, status, cards, note, aside, edition, next, locked }
+  const [blocks, setBlocks] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(0);
+  const fetchBlock = useCallback(async (fid, run) => {
+    for (let i = 0; i < 25 && alive.current === run; i++) {
+      try {
+        const { data } = await publicApi.get(`/public/libraries/${slug}/space`, { params: { fid, industry: picked || undefined }, timeout: 70000 });
+        if (data.status !== "preparing" && !data.partial) return data;
+        if (data.status === "ready" && data.cards?.length && i > 6) return data; // one industry is slow: show what's ready
+      } catch (e) {
+        if (e?.response?.status === 401) return { fid, status: "locked", cards: [] };
+        return { fid, status: "off", cards: [] };
+      }
+      await new Promise((r) => setTimeout(r, 3500));
+    }
+    return { fid, status: "off", cards: [] };
+  }, [slug, picked]);
+  useEffect(() => {
+    const run = ++alive.current;
+    setBlocks([]); setBusy(true);
+    fetchBlock(undefined, run).then((b) => { if (alive.current === run) { setBlocks([b]); setBusy(false); } });
+    return () => { alive.current++; }; // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fetchBlock, keyNote, known]);
+  const more = useCallback(() => {
+    const last = blocks[blocks.length - 1];
+    if (busy || !last || !last.next || last.status === "locked") return;
+    const run = alive.current;
+    setBusy(true);
+    fetchBlock(last.next, run).then((b) => { if (alive.current === run) { setBlocks((l) => [...l, b]); setBusy(false); } });
+  }, [blocks, busy, fetchBlock]);
+  return { blocks, busy, more };
+}
+
+function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, compact = false }) {
+  const desk = useDesk();
+  const known = !!who;
+  const keyNote = [profile?.describes, ...(profile?.industries || []), profile?.edition, profile?.organisation, profile?.name].join("|");
+  const { blocks, busy, more } = useSpace(slug, lib, items, keyNote, known, picked);
+  const first = blocks[0];
+  const meta = (fid) => items.find((i) => i.flipbook_id === fid);
+  const firm = shortName(lib.brand?.name) || "us";
+  const name = (profile?.name || "").split(" ")[0];
+  // the belt: this month's cards, what was set aside, then each older issue behind a station card
+  const belt = useMemo(() => {
+    const out = [];
+    blocks.forEach((b, bi) => {
+      const it = meta(b.fid);
+      if (bi > 0) {
+        if (b.status === "locked") { out.push({ kind: "join", key: `join-${b.fid}`, bi }); return; }
+        if (!b.cards?.length) return;
+        out.push({ kind: "station", key: `st-${b.fid}`, bi, it, label: b.label, count: b.cards.length });
+      }
+      (b.cards || []).forEach((c) => out.push({ kind: "card", key: `${b.fid}-${c.idx}`, bi, it, c }));
+      if (bi === 0 && b.aside?.length) out.push({ kind: "aside", key: `aside-${b.fid}`, bi, it, titles: b.aside });
+    });
+    const last = blocks[blocks.length - 1];
+    if (blocks.length && !known && last?.status !== "locked" && first?.cards?.length) out.push({ kind: "join", key: "join", bi: blocks.length - 1 });
+    return out;
+  }, [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
+  const n = belt.length;
+  const [pos, setPos] = useState(0);
+  const [target, setTarget] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [hover, setHover] = useState(false);
+  const drag = useRef(null);
+  const stage = useRef(null);
+  const posRef = useRef(0);
+  posRef.current = pos;
+  useEffect(() => { setPos(0); setTarget(0); }, [first?.fid, keyNote]);
+  // ease toward the target card
+  useEffect(() => {
+    if (Math.abs(pos - target) < 0.002 || drag.current?.moved) { if (pos !== target && !drag.current?.moved) setPos(target); return undefined; }
+    if (reduceMotion()) { setPos(target); return undefined; }
+    const f = requestAnimationFrame(() => setPos((p) => p + (target - p) * 0.14));
+    return () => cancelAnimationFrame(f);
+  }, [pos, target]);
+  // drift along by itself on a laptop, unless paused, hovered or the reader prefers no motion
+  useEffect(() => {
+    if (compact || !playing || hover || n < 2 || reduceMotion()) return undefined;
+    const t = setInterval(() => { if (!drag.current) setTarget((x) => Math.round(x) + 1); }, 6000);
+    return () => clearInterval(t);
+  }, [compact, playing, hover, n]);
+  const cur = n ? ((Math.round(target) % n) + n) % n : 0;
+  // keep the belt fed: near the end of what's loaded, fetch the issue before
+  useEffect(() => { if (n && cur >= n - 3) more(); }, [cur, n, more]);
+  const go = (d) => setTarget((x) => Math.round(x) + d);
+  const circ = (x) => { let d = ((x % n) + n) % n; if (compact ? d > n - 1.5 : d > n / 2) d -= n; return d; };
+  const onKey = (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); go(1); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); go(-1); }
+  };
+  const down = (e) => { if (e.button !== 0 || e.target.closest("button,a")) return; drag.current = { x: e.clientX, y: e.clientY, p: posRef.current, moved: false }; };
+  const move = (e) => {
+    const g = drag.current; if (!g) return;
+    const d = compact ? e.clientY - g.y : e.clientX - g.x;
+    if (!g.moved && Math.abs(d) > 6) { g.moved = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+    if (g.moved) { const p = g.p - d / (compact ? 380 : 250); setPos(p); setTarget(p); }
+  };
+  const up = () => {
+    const g = drag.current; drag.current = null; if (!g || !g.moved) return;
+    const dp = posRef.current - g.p;
+    setTarget(compact ? Math.round(g.p) + (Math.abs(dp) > 0.12 ? Math.sign(dp) : 0) : Math.round(posRef.current));
+  };
+  const wheelAt = useRef(0);
+  const onWheel = (e) => {
+    if (compact) return;
+    const v = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0; // sideways only, so the page still scrolls
+    if (Math.abs(v) < 4 || Date.now() - wheelAt.current < 380) return;
+    wheelAt.current = Date.now(); go(v > 0 ? 1 : -1);
+  };
+  const kept = (c, it) => desk.items.find((d) => d.kind === "card" && d.flipbook_id === it?.flipbook_id && d.title === c.headline);
+  const keep = async (c, it) => {
+    const k = kept(c, it);
+    if (k) { desk.remove(k.id); return; }
+    await desk.add({ kind: "card", flipbook_id: it.flipbook_id, page: c.page ?? 0, title: c.headline, a: c.brief, act: c.act || "" }, "Kept in your space");
+  };
+
+  const keptCards = desk.items.filter((d) => d.kind === "card");
+  const shelf = useMemo(() => {
+    const m = new Map();
+    keptCards.forEach((d) => { const it = meta(d.flipbook_id); if (it) m.set(it.flipbook_id, { it, n: (m.get(it.flipbook_id)?.n || 0) + 1 }); });
+    return [...m.values()].sort((a, b) => (b.it.date || "").localeCompare(a.it.date || "")).slice(0, 6).reverse();
+  }, [keptCards.length, items]); // eslint-disable-line react-hooks/exhaustive-deps
+  // nothing picked yet: the industry invite (LensStrip) handles that
+  if (first && first.status === "pick") return null;
+  if (first && first.status === "off" && !first.cards?.length) return null;
+  const latest = meta(first?.fid) || items[0];
+  const month = monthOf(latest);
+  const adviser = first?.describes === "adviser";
+  const whoFor = adviser ? "your clients" : profile?.organisation || ((first?.keys?.length === 1 && first.keys[0] !== "Advisers") ? `your ${first.keys[0].toLowerCase()} business` : "your business");
+  const title = name ? `${name}, here is ${month} for ${whoFor}` : `${month}, for ${whoFor}`;
+  const waiting = !first || first.status === "preparing";
+  const personal = first?.edition === "personal";
+
+  const rail = blocks.filter((b, i) => i === 0 || b.cards?.length || b.status === "locked");
+  const curBlock = belt[cur]?.bi ?? 0;
+  const head = (
+    <div className={compact ? "px-4 pt-5" : ""}>
+      <p className="text-[13px] text-[color:var(--mist)] flex items-center gap-2">
+        {compact && name ? greet() + ", " + name : `Your space at ${firm}`}
+        {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">Personal edition</span>}
+      </p>
+      <h2 className={`${compact ? "text-[22px]" : "text-[26px]"} font-light leading-tight mt-1`} data-testid="space-title">{compact && name ? `Here is ${month} for ${whoFor}` : title}</h2>
+      {first?.note && <p className="mt-2 text-[14.5px] leading-relaxed text-white/80 max-w-[60ch]" data-testid="space-note">{first.note}</p>}
+      <div className="mt-2 flex items-center gap-3 text-[12.5px]">
+        <span className="text-[color:var(--mist)] flex items-center gap-1.5"><Check className="w-3.5 h-3.5" />Prepared for you by {firm}</span>
+        {onTune && <button onClick={onTune} className="ml-auto h-8 px-3 rounded-full text-white/70 hover:text-white hover:bg-white/10 flex items-center gap-1.5" data-testid="space-tune"><SlidersHorizontal className="w-3.5 h-3.5" />Change</button>}
+      </div>
+    </div>
+  );
+
+  const cardBody = (x, front) => {
+    if (x.kind === "station") {
+      return (
+        <div className="h-full flex flex-col gap-3 text-white">
+          {x.it?.thumb && <img src={fileUrl(x.it.thumb)} alt="" className="w-[96px] rounded-[3px] shadow-[0_16px_30px_-12px_rgba(0,0,0,0.9)]" />}
+          <p className="text-[21px] font-light leading-snug">From {x.label}, still worth your time</p>
+          <p className="text-[14px] text-white/70 leading-relaxed">{x.count} {x.count === 1 ? "update" : "updates"} from that issue that matter most to you.</p>
+          <p className="mt-auto text-[12.5px] text-[color:var(--mist)]">They keep coming as you move along</p>
+        </div>
+      );
+    }
+    if (x.kind === "join") {
+      return (
+        <div className="h-full flex flex-col gap-3 text-white">
+          <Sparkles className="w-5 h-5 text-[color:var(--mist)]" />
+          <p className="text-[21px] font-light leading-snug">Your space carries on into every past issue</p>
+          <p className="text-[14px] text-white/70 leading-relaxed">Register free and the belt keeps going back, month by month. Cards you keep stack up here, and every card opens in full.</p>
+          <button onClick={onJoin} tabIndex={front ? 0 : -1} className="mt-auto self-start h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium" data-testid="space-join">Register free</button>
+        </div>
+      );
+    }
+    if (x.kind === "aside") {
+      return (
+        <div className="h-full flex flex-col">
+          <span className="lib-cond self-start text-[12.5px] px-2.5 py-0.5 rounded-full bg-[rgba(10,22,38,0.1)]">Set aside for you</span>
+          <h3 className="mt-3 text-[18px] leading-snug font-medium">{x.titles.length === 1 ? "One update" : `${x.titles.length} updates`} this month {x.titles.length === 1 ? "doesn't" : "don't"} touch {adviser ? "your clients" : "you"}</h3>
+          <ul className="mt-2 space-y-1.5 text-[13.5px] leading-snug text-[#44546a]">{x.titles.slice(0, 5).map((t) => <li key={t} className="line-clamp-2">{t}</li>)}</ul>
+          <p className="mt-auto pt-3 text-[13px] text-[#44546a]">They're in the issue if you're curious. Nothing to do.</p>
+        </div>
+      );
+    }
+    const { c, it } = x;
+    const k = kept(c, it);
+    return (
+      <div className="h-full flex flex-col">
+        <div className="lib-cond flex items-center gap-2 text-[12.5px] min-w-0">
+          <span className={`px-2.5 py-0.5 rounded-full shrink-0 ${c.part ? "bg-[color:var(--navy)] text-white" : "bg-[rgba(32,66,98,0.12)]"}`}>{c.part ? `For your ${c.part.toLowerCase()} side` : sectionTopic(c.section) || c.section}</span>
+          <span className="text-[#44546a] truncate">{x.bi > 0 ? `${issueName(it)} · ` : ""}Page {(c.page ?? 0) + 1}</span>
+        </div>
+        <h3 className={`mt-3 ${compact ? "text-[20px]" : "text-[18.5px]"} leading-[1.28] font-medium`}>{c.headline}</h3>
+        {c.locked ? (
+          <>
+            <div className="mt-3 space-y-2 flex-1" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-2.5 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
+            <button onClick={onJoin} tabIndex={front ? 0 : -1} className="mt-4 self-start h-9 px-4 rounded-full bg-[color:var(--navy)] text-white text-[13.5px] font-medium flex items-center gap-2" data-testid="space-unlock"><Sparkles className="w-3.5 h-3.5" />Read it free</button>
+          </>
+        ) : (
+          <>
+            <p className={`mt-2 ${compact ? "text-[15px]" : "text-[14px]"} leading-[1.52]`}>{c.brief}</p>
+            {c.act && <p className={`mt-3 rounded-[10px] bg-[rgba(32,66,98,0.08)] px-3 py-2.5 ${compact ? "text-[14px]" : "text-[13.5px]"} leading-[1.45]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "What we'd do: "}</b>{c.act}</p>}
+            <div className="mt-auto pt-3 flex items-center gap-1">
+              <button onClick={() => keep(c, it)} tabIndex={front ? 0 : -1} aria-pressed={!!k} className={`h-9 px-3.5 rounded-full border text-[13px] flex items-center gap-1.5 ${k ? "bg-[color:var(--navy)] text-white border-transparent" : "border-[rgba(32,66,98,0.3)] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]"}`} data-testid="space-keep">
+                {k ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{k ? "Kept" : "Keep"}
+              </button>
+              {onAsk && <button onClick={onAsk} tabIndex={front ? 0 : -1} className="h-9 px-3 rounded-full text-[13px] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]">Ask {firm}</button>}
+              <button onClick={() => onOpen(it, c.page)} onMouseEnter={() => prefetch(it)} tabIndex={front ? 0 : -1} className="ml-auto h-9 px-2 text-[13px] font-medium text-[color:var(--navy)] hover:underline underline-offset-4" data-testid="space-read">Read it →</button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+  const skin = (x) => (x.kind === "station" || x.kind === "join" ? "bg-[color:var(--navy)] text-white" : x.kind === "aside" ? "bg-[#dfe6ee] text-[color:var(--ink)]" : "bg-[color:var(--paper)] text-[color:var(--ink)]");
+
+  const shelfRow = (
+    <div className={`${compact ? "mx-4" : ""} mt-4 pt-3 border-t border-white/10 flex items-end gap-5`} data-testid="space-shelf">
+      <div className="shrink-0">
+        <p className="text-[14.5px]">Your space so far</p>
+        <p className="text-[12.5px] text-white/60 mt-0.5">{desk.ok ? `${keptCards.length} kept · ${desk.items.filter((d) => d.kind === "note").length} notes · ${desk.items.filter((d) => d.kind === "answer").length} answers` : "Keep a card and it stays here, month by month"}</p>
+      </div>
+      <div className="flex-1 flex justify-end items-end gap-3.5 min-w-0 overflow-hidden">
+        {shelf.map(({ it, n: k }) => (
+          <button key={it.flipbook_id} onClick={desk.open} className="flex flex-col items-center gap-1 group" title={`${k} kept from ${issueName(it)}`}>
+            <span className="flex flex-col-reverse gap-[2px]">{Array.from({ length: Math.min(k, 8) }).map((_, i) => <span key={i} className="block w-8 h-[5px] rounded-[2px] bg-[color:var(--mist)] group-hover:bg-white" />)}</span>
+            <span className="lib-cond text-[11.5px] text-white/55">{monthOf(it).slice(0, 3)}</span>
+          </button>
+        ))}
+        {!desk.ok && <button onClick={onJoin} className="text-[13px] text-[color:var(--mist)] hover:text-white">Register free →</button>}
+      </div>
+    </div>
+  );
+
+  const loadingCard = (
+    <div className={`${compact ? "mx-4" : "mx-auto"} w-[min(330px,100%)] h-[380px] rounded-[18px] bg-white/90 p-5 animate-pulse`} data-testid="space-waiting">
+      <p className="text-[14px] text-[#44546a] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Preparing your cards for {month}…</p>
+    </div>
+  );
+
+  if (compact) {
+    // phone: a stack of cards; swipe up for the next one
+    return (
+      <section aria-label="Your space" className="pb-2" data-testid="space">
+        {head}
+        <div className="px-4 pt-3 flex items-center gap-1.5 lib-cond text-[13px] overflow-x-auto lib-noscroll">
+          {rail.map((b, i) => <button key={b.fid} onClick={() => { const j = belt.findIndex((x) => x.bi === i); if (j >= 0) setTarget(j); }} className={`shrink-0 h-7 px-3 rounded-full ${i === curBlock ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.08] text-white/70"}`}>{i === 0 ? monthOf(meta(b.fid)) : monthOf(meta(b.fid)).slice(0, 3)}</button>)}
+          {n > 0 && <span className="ml-auto shrink-0 text-white/55 tabular-nums" aria-live="polite">{cur + 1} of {n}{busy ? "+" : ""}</span>}
+        </div>
+        {waiting ? <div className="pt-6">{loadingCard}</div> : (
+          <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={onKey} tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Swipe up for the next one."
+            className="relative h-[490px] mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: "pan-x" }} data-testid="space-reel">
+            {belt.map((x, i) => {
+              const d = circ(i - pos); const a = Math.abs(d); const gone = d < 0;
+              if (a > 3.2) return null;
+              return (
+                <article key={x.key} aria-hidden={a > 0.5} className={`absolute left-4 right-4 top-[46px] min-h-[400px] rounded-[20px] p-5 shadow-[0_-10px_30px_-12px_rgba(0,0,0,0.7)] ${skin(x)}`}
+                  style={{ transformOrigin: "50% 0", zIndex: 100 - Math.round(d * 10), opacity: gone ? Math.max(0, 1 + d) : d > 2.6 ? 0 : 1,
+                    transform: gone ? `translateY(${(d * 620).toFixed(1)}px) rotateX(${(-d * 18).toFixed(2)}deg)` : `translateY(${(-d * 24).toFixed(1)}px) translateZ(${(-d * 60).toFixed(1)}px) scale(${(1 - d * 0.06).toFixed(3)})`,
+                    filter: gone ? "none" : `brightness(${Math.max(0.4, 1 - d * 0.22).toFixed(2)})` }} data-testid="space-card">
+                  {cardBody(x, a < 0.5)}
+                </article>
+              );
+            })}
+            {n > 1 && <button onClick={() => go(1)} className="absolute left-1/2 -translate-x-1/2 bottom-1 z-[200] h-9 px-3.5 rounded-full bg-[rgba(10,22,38,0.75)] text-white/80 text-[12.5px] flex items-center gap-1.5" data-testid="space-next"><ChevronLeft className="w-4 h-4 rotate-90" />Swipe up for the next</button>}
+          </div>
+        )}
+        {shelfRow}
+      </section>
+    );
+  }
+
+  // laptop and tablet: a curved belt that drifts along
+  return (
+    <section aria-label="Your space" className="rounded-3xl bg-[#11253c] border border-[rgba(157,184,212,0.2)] px-6 pt-5 pb-4 overflow-hidden" data-testid="space">
+      {head}
+      {waiting ? <div className="py-8">{loadingCard}</div> : (
+        <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel} onKeyDown={onKey}
+          onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}
+          tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Use the arrow keys to move along."
+          className="relative h-[450px] -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
+          <div aria-hidden="true" className="absolute -left-[20%] -right-[20%] -bottom-10 h-[150px] origin-bottom"
+            style={{ transform: "rotateX(74deg)", backgroundColor: "rgba(157,184,212,0.05)", backgroundImage: "repeating-linear-gradient(90deg, rgba(157,184,212,0.22) 0 2px, transparent 2px 54px)", backgroundPositionX: `${(-pos * 250).toFixed(1)}px` }} />
+          {belt.map((x, i) => {
+            const d = circ(i - pos); const a = Math.abs(d);
+            if (a > 3.2) return null;
+            return (
+              <article key={x.key} aria-hidden={a > 0.5} onClick={() => { if (a > 0.5 && !drag.current) setTarget((t) => Math.round(t + circ(i - t))); }}
+                className={`absolute top-[10px] left-1/2 w-[min(330px,80%)] min-h-[400px] rounded-[18px] px-5 py-5 shadow-[0_24px_40px_-18px_rgba(0,0,0,0.8)] transition-[filter] duration-300 ${skin(x)}`}
+                style={{ translate: "-50% 0", zIndex: 100 - Math.round(a * 10), opacity: a > 3.1 ? 0 : 1, filter: `brightness(${Math.max(0.35, 1 - a * 0.28).toFixed(2)})`,
+                  transform: `translateX(${(d * 250).toFixed(1)}px) translateZ(${(-a * 190).toFixed(1)}px) rotateY(${(-d * 32).toFixed(2)}deg)` }} data-testid="space-card">
+                {cardBody(x, a < 0.5)}
+              </article>
+            );
+          })}
+        </div>
+      )}
+      {!waiting && n > 0 && (
+        <div className="flex items-center gap-3 mt-1">
+          <button onClick={() => go(-1)} aria-label="Previous card" className="w-10 h-10 shrink-0 grid place-items-center rounded-full bg-white/10 hover:bg-white/20" data-testid="space-prev"><ChevronLeft className="w-[18px] h-[18px]" /></button>
+          <div className="flex-1 min-w-0 flex justify-center gap-4 lib-cond text-[12.5px] overflow-hidden">
+            {rail.map((b, i) => {
+              const idx = belt.map((x, j) => (x.bi === i && x.kind === "card" ? j : -1)).filter((j) => j >= 0);
+              return (
+                <button key={b.fid} onClick={() => { const j = belt.findIndex((x) => x.bi === i); if (j >= 0) setTarget((t) => Math.round(t + circ(j - t))); }} className={`shrink-0 flex items-center gap-1.5 ${i === curBlock ? "text-white" : "text-white/45 hover:text-white/75"}`}>
+                  {i === 0 ? monthOf(meta(b.fid)) : monthOf(meta(b.fid)).slice(0, 3)}
+                  {i === curBlock && idx.slice(0, 8).map((j) => <span key={j} className={`h-1.5 rounded-full transition-all ${j === cur ? "w-4 bg-white" : "w-1.5 bg-white/35"}`} />)}
+                </button>
+              );
+            })}
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin text-white/45" />}
+          </div>
+          <button onClick={() => setPlaying((p) => !p)} aria-label={playing ? "Pause" : "Play"} className="w-10 h-10 shrink-0 grid place-items-center rounded-full bg-white/10 hover:bg-white/20" data-testid="space-play">{playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}</button>
+          <button onClick={() => go(1)} aria-label="Next card" className="w-10 h-10 shrink-0 grid place-items-center rounded-full bg-white text-[color:var(--ink)]" data-testid="space-next"><ChevronRight className="w-[18px] h-[18px]" /></button>
+        </div>
+      )}
+      {shelfRow}
+    </section>
+  );
+}
+
 /* ------------------------------------------------------------------ my desk
    A reader's own saved pages, notes and Ask answers, kept privately for them. */
 const Desk = createContext({ ok: false, items: [], add: () => {}, remove: () => {}, edit: () => {}, open: () => {}, need: () => {} });
@@ -1362,6 +1716,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
   // an industry already picked on the "in short" cards carries over
   const [industries, setIndustries] = useState(() => { try { const x = localStorage.getItem(LENS_KEY(slug)); return x && lib.industries?.includes(x) ? [x] : []; } catch { return []; } });
   const [interests, setInterests] = useState([]);
+  const [describes, setDescribes] = useState("one");
   const [news, setNews] = useState(false);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1376,12 +1731,12 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
       setBusy(false); return;
     }
     try {
-      const extra = mode === "join" ? { organisation: f.organisation, industries, interests, newsletter: news } : {};
+      const extra = mode === "join" ? { organisation: f.organisation, industries: describes === "adviser" ? [] : industries, interests, newsletter: news, ...(edition ? { describes } : {}) } : {};
       const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { name: f.name, email: f.email, password: f.password, website: f.website, mode, ...extra });
       const first = (data.name || "").split(" ")[0];
       toast.success(mode === "signin" ? `Welcome back${first ? `, ${first}` : ""}.` : `Welcome${first ? `, ${first}` : ""}. Everything is open to you now.`);
       if (news && mode === "join") { try { localStorage.setItem(SUB_KEY(slug), "1"); } catch { /* private mode */ } }
-      onDone({ token: data.token, name: data.name }, news && mode === "join");
+      onDone({ token: data.token, name: data.name }, news && mode === "join", mode === "join");
     } catch (x) {
       const st = x?.response?.status;
       if (st === 409 && mode === "join" && /Sign in/.test(x.response.data?.detail || "")) setMode("signin");
@@ -1429,9 +1784,13 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
           </div>}
           {mode === "join" && edition && (<>
             <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
-            {lib.industries?.length > 0 && (
+            <div className="pt-2">
+              <p className="text-[13px] text-white/55 mb-2">What best describes you?</p>
+              <DescribesPicker value={describes} onChange={setDescribes} />
+            </div>
+            {lib.industries?.length > 0 && describes !== "adviser" && (
               <div className="pt-2">
-                <p className="text-[13px] text-white/55 mb-2">Your industry (up to 3): each update, retold in a few lines for a business like yours</p>
+                <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries (up to 3)" : "Your industry"}: each update, retold in a few lines for you</p>
                 <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
               </div>
             )}
@@ -1454,6 +1813,102 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
           <button onClick={() => { setMode(mode === "signin" ? "join" : "signin"); setErr(""); setSent(false); }} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="join-switch">{mode === "signin" ? "Register free" : "Sign in"}</button>
         </p>
         {mode === "join" && <p className="mt-3 text-[12px] text-white/45 leading-relaxed text-center">{brand} uses your details only to run your reading space and keep you informed on what you follow, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/* First-time tour: a few stops over a blurred page, shown once after registering or the first
+   time a reader opens their space (not when they arrive from the issue email). Skip is always there. */
+const TOUR_KEY = (slug) => `fc_tour_${slug}`;
+const toured = (slug) => { try { return !!localStorage.getItem(TOUR_KEY(slug)); } catch { return true; } };
+function tourStops(lib, phone, describes) {
+  const firm = shortName(lib.brand?.name) || "the firm";
+  const act = describes === "adviser" ? "what to tell your clients" : "what we'd do";
+  if (phone) return [
+    ["space", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Swipe up for the next; tap Keep to save one.`],
+    ["nav-ask", `Ask ${firm}`, "Ask anything across every issue. Answers point to the page."],
+    ["nav-desk", "My desk", "Everything you keep: cards, pages, notes and answers."],
+    ["profile-open", "Your profile", "Change what your space follows. Replay this tour from here."],
+  ];
+  return [
+    ["tab-home", "This month", "The latest issue always opens here first, the day it is out."],
+    ["space", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Earlier issues keep coming along the belt, and every card you keep builds your space.`],
+    ["tab-ask|ask-pill", `Ask ${firm}`, "Ask anything across every issue. Each answer points to the page it comes from."],
+    ["tab-desk", "My desk", "Everything you keep lives here: cards, saved pages, private notes and answers, on any device you sign in on."],
+    ["profile-open", "Your profile", "Change your industries, topics and how you describe yourself. You can take this tour again from here."],
+  ];
+}
+function findStop(sel) {
+  for (const id of sel.split("|")) {
+    for (const el of document.querySelectorAll(`[data-testid="${id}"]`)) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return el;
+    }
+  }
+  return null;
+}
+function Tour({ lib, phone, describes, onDone }) {
+  const stops = useMemo(() => tourStops(lib, phone, describes), [lib, phone, describes]);
+  const [i, setI] = useState(0);
+  const [rect, setRect] = useState(null);
+  const [vw, setVw] = useState(() => [window.innerWidth, window.innerHeight]);
+  const live = stops.filter(([sel]) => findStop(sel));
+  const stop = live[Math.min(i, live.length - 1)];
+  useLayoutEffect(() => {
+    if (!stop) return undefined;
+    const el = findStop(stop[0]);
+    if (!el) return undefined;
+    el.scrollIntoView({ block: "nearest", behavior: "auto" });
+    const measure = () => { const r = el.getBoundingClientRect(); setRect({ x: r.left, y: r.top, w: r.width, h: r.height }); setVw([window.innerWidth, window.innerHeight]); };
+    measure();
+    const t = setTimeout(measure, 250);
+    window.addEventListener("resize", measure); window.addEventListener("scroll", measure, true);
+    return () => { clearTimeout(t); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
+  }, [stop]);
+  const last = i >= live.length - 1;
+  const next = useCallback(() => (last ? onDone() : setI((n) => n + 1)), [last, onDone]);
+  useEffect(() => {
+    const k = (e) => { if (e.key === "Escape") onDone(); else if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); next(); } else if (e.key === "ArrowLeft") setI((n) => Math.max(0, n - 1)); };
+    window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
+  }, [next, onDone]);
+  useEffect(() => { if (!live.length) onDone(); }, [live.length, onDone]);
+  if (!stop || !rect) return null;
+  const [W, H] = vw;
+  const pad = 8;
+  // the hole, kept on screen even when the target is taller than the window
+  const x = Math.max(4, rect.x - pad), y = Math.max(4, rect.y - pad);
+  const w = Math.min(W - 4, rect.x + rect.w + pad) - x, h = Math.min(H - 4, rect.y + rect.h + pad) - y;
+  const cw = Math.min(340, W - 24);
+  const below = H - (y + h) > 210, above = y > 210;
+  // a tall target (the space) gets the card beside it, whichever side has room
+  const right = !below && !above && W - (x + w) > cw + 32;
+  const lside = !below && !above && !right && x > cw + 32;
+  const side = right || lside;
+  const left = right ? x + w + 16 : lside ? x - cw - 16 : Math.min(Math.max(12, x + w / 2 - cw / 2), W - cw - 12);
+  const top = side ? Math.min(Math.max(12, y + 40), H - 280) : below ? y + h + 14 : above ? undefined : undefined;
+  const bottom = side || below ? undefined : above ? H - y + 14 : 16;
+  const veil = "fixed bg-[#081320]/70 backdrop-blur-[5px]";
+  return createPortal(
+    <div className="lib fixed inset-0 z-[95] text-white lib-spot-in" style={{ background: "transparent" }} role="dialog" aria-modal="true" aria-label="A quick tour" data-testid="tour">
+      <div className={veil} style={{ left: 0, top: 0, width: W, height: y }} />
+      <div className={veil} style={{ left: 0, top: y + h, width: W, height: Math.max(0, H - y - h) }} />
+      <div className={veil} style={{ left: 0, top: y, width: x, height: h }} />
+      <div className={veil} style={{ left: x + w, top: y, width: Math.max(0, W - x - w), height: h }} />
+      <div className="fixed rounded-2xl ring-2 ring-[color:var(--mist)] shadow-[0_0_0_6px_rgba(157,184,212,0.18)] pointer-events-none transition-all duration-300" style={{ left: x, top: y, width: w, height: h }} />
+      <div className="fixed lib-solid rounded-2xl p-5 shadow-2xl transition-all duration-300" style={{ left, top, bottom, width: cw }} data-testid="tour-card">
+        <div className="flex items-center gap-2">
+          <p className="lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)]">{i + 1} of {live.length}</p>
+          <button onClick={onDone} className="ml-auto h-8 px-3 rounded-full text-[13px] text-white/70 hover:text-white hover:bg-white/10" data-testid="tour-skip">Skip tour</button>
+        </div>
+        <h3 className="mt-1 text-[20px] font-light leading-tight">{stop[1]}</h3>
+        <p className="mt-1.5 text-[14px] leading-relaxed text-white/75">{stop[2]}</p>
+        <div className="mt-4 flex items-center gap-2">
+          <div className="flex gap-1.5" aria-hidden="true">{live.map((_, n) => <span key={n} className={`h-1.5 rounded-full transition-all ${n === i ? "w-5 bg-white" : "w-1.5 bg-white/30"}`} />)}</div>
+          {i > 0 && <button onClick={() => setI((n) => n - 1)} className="ml-auto h-9 px-3 rounded-full text-[13.5px] text-white/80 hover:bg-white/10" data-testid="tour-back">Back</button>}
+          <button onClick={next} autoFocus className={`${i > 0 ? "" : "ml-auto"} h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium`} data-testid="tour-next">{last ? "Start reading" : "Next"}</button>
+        </div>
       </div>
     </div>,
     document.body,
@@ -1564,14 +2019,14 @@ function DeviceLink({ slug }) {
 
 function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
   const desk = useDesk();
-  const [tab, setTab] = useState("saved");
+  const [tab, setTab] = useState(() => (desk.items.some((d) => d.kind === "card") ? "cards" : "saved"));
   const [editing, setEditing] = useState(null); // { id, text }
   useEffect(() => { const k = (e) => e.key === "Escape" && !editing && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose, editing]);
   const meta = (fid) => lib.items.find((i) => i.flipbook_id === fid);
   // a saved page and its note sit together
   const pages = useMemo(() => {
     const m = new Map();
-    desk.items.filter((d) => d.kind !== "answer" && meta(d.flipbook_id)).forEach((d) => {
+    desk.items.filter((d) => d.kind !== "answer" && d.kind !== "card" && meta(d.flipbook_id)).forEach((d) => {
       const key = `${d.flipbook_id}:${d.page}`;
       const cur = m.get(key) || { key, flipbook_id: d.flipbook_id, page: d.page, title: "", updated_at: "", marks: [] };
       cur.title = cur.title || d.title;
@@ -1583,6 +2038,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
     return [...m.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }, [desk.items, lib]); // eslint-disable-line react-hooks/exhaustive-deps
   const answers = desk.items.filter((d) => d.kind === "answer");
+  const cards = desk.items.filter((d) => d.kind === "card" && meta(d.flipbook_id));
   const first = (profile?.name || "").split(" ")[0];
   return (
     <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="My desk" data-testid="desk-panel">
@@ -1597,7 +2053,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
             <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
           </div>
           <div className="mt-4 flex gap-1 p-1 rounded-full bg-black/25" role="tablist">
-            {[["saved", `Pages and notes ${pages.length || ""}`], ["answers", `Answers ${answers.length || ""}`]].map(([k, l]) => (
+            {[["cards", `Cards ${cards.length || ""}`], ["saved", `Pages ${pages.length || ""}`], ["answers", `Answers ${answers.length || ""}`]].map(([k, l]) => (
               <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex-1 h-8 rounded-full text-[13px] ${tab === k ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`}>{l}</button>
             ))}
           </div>
@@ -1653,6 +2109,25 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
                 </div>
               );
             }))}
+          {tab === "cards" && (cards.length === 0
+            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Cards you keep from your space appear here. Tap Keep on any card.</p>
+            : cards.map((d) => {
+              const it = meta(d.flipbook_id);
+              return (
+                <div key={d.id} className="rounded-2xl bg-white/[0.05] border border-white/[0.08] p-3.5" data-testid="desk-card">
+                  <button onClick={() => { onOpen(it, d.page ?? 0); onClose(); }} className="w-full text-left">
+                    <span className="lib-cond block text-[12px] text-white/50">{issueName(it)}, page {(d.page ?? 0) + 1}</span>
+                    <span className="block text-[15px] text-white/90 leading-snug hover:text-white">{d.title}</span>
+                  </button>
+                  {d.a && <p className="mt-1.5 text-[13.5px] text-white/70 leading-relaxed">{d.a}</p>}
+                  {d.act && <p className="mt-2 text-[13px] text-white/75 pl-3 border-l-2 border-[rgba(157,184,212,0.6)]">{d.act}</p>}
+                  <div className="mt-2 flex items-center gap-3 text-[12px] text-white/45">
+                    <span className="flex-1">Kept {fmtDate((d.created_at || "").slice(0, 10))}</span>
+                    <button onClick={() => desk.remove(d.id)} className="flex items-center gap-1 hover:text-white"><Trash2 className="w-3.5 h-3.5" />Remove</button>
+                  </div>
+                </div>
+              );
+            }))}
           {tab === "answers" && (answers.length === 0
             ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Answers you keep from Ask appear here, with their sources. After Ask answers you, tap "Keep on my desk" under the answer.</p>
             : answers.map((d) => (
@@ -1681,12 +2156,12 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
    A registered reader's own page: their details, how they're shown, the industries and
    topics that lead every visit, the issue emails, and their account. All of it can be
    changed at any time. */
-function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin }) {
+function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin, onTour }) {
   const own = profile?.own !== false;
   const init = useCallback(() => ({
     name: profile?.name || "", designation: profile?.designation || "", organisation: profile?.organisation || "", show_company: !!profile?.show_company,
     industries: profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : [],
-    interests: profile?.interests || [], newsletter: !!profile?.newsletter,
+    interests: profile?.interests || [], newsletter: !!profile?.newsletter, describes: profile?.describes || "one",
   }), [profile]);
   const [f, setF] = useState(init);
   const [busy, setBusy] = useState(false);
@@ -1697,7 +2172,7 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
   const suggested = (profile?.also || []).filter((t) => !f.interests.some((x) => x.toLowerCase() === t.toLowerCase())).slice(0, 5);
   const save = async () => {
     setBusy(true);
-    const body = own ? { ...f, name: f.name.trim() } : { industries: f.industries, interests: f.interests };
+    const body = own ? { ...f, name: f.name.trim() } : { industries: f.industries, interests: f.interests, describes: f.describes };
     try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, body); onSaved(data); toast.success("Saved. Your page now follows these choices."); }
     catch (e) { if (e?.response?.status === 403) onJoin(); else toast.error(errMsg(e)); }
     setBusy(false);
@@ -1719,9 +2194,14 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
           <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10 shrink-0" aria-label="Close"><X className="w-4 h-4" /></button>
         </div>
         <div className="flex-1 overflow-y-auto lib-scroll p-6 space-y-7">
-          {lib.industries?.length > 0 && (
+          <section>
+            <p className={label}>What best describes you?</p>
+            <DescribesPicker value={f.describes} onChange={(v) => setF({ ...f, describes: v })} />
+            {profile?.edition === "personal" && <p className="text-[12.5px] text-[color:var(--mist)] mt-2" data-testid="profile-personal">Your space is written personally for you{profile?.organisation ? ` and ${profile.organisation}` : ""} by {lib.brand?.name || "the firm"}.</p>}
+          </section>
+          {lib.industries?.length > 0 && f.describes !== "adviser" && (
             <section>
-              <p className={label}>Your industries</p>
+              <p className={label}>{f.describes === "group" ? "Your group's industries" : "Your industries"}</p>
               <IndustryPicker lib={lib} value={f.industries} onChange={(v) => setF({ ...f, industries: v })} />
               <p className="text-[12.5px] text-white/45 mt-2">Up to 3. The first is your sector. Each update is retold for these, and Ask points out what matters for a business like yours.</p>
             </section>
@@ -1765,6 +2245,7 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
             <p className={label}>Account</p>
             {own && <AddPassword slug={slug} change={!!profile?.has_password} onDone={() => onSaved({ ...profile, has_password: true })} />}
             {own && <DeviceLink slug={slug} />}
+            {onTour && <button onClick={onTour} className="w-full h-10 mb-2 rounded-full border border-white/15 text-[13.5px] text-white/85 hover:bg-white/10" data-testid="profile-tour">Take the tour again</button>}
             <button onClick={onSignOut} className="w-full h-10 rounded-full border border-white/15 text-[13.5px] text-white/85 hover:bg-white/10" data-testid="profile-signout">Sign out on this device</button>
             {own && <ForgetMe slug={slug} />}
           </section>
@@ -2286,13 +2767,13 @@ function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) 
 }
 
 /* For you and the industry briefs share one place, with a two-way switch once a reader has both. */
-function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, compact = false, narrow = false }) {
+function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onAsk = null, compact = false, narrow = false }) {
   const mine = useMine();
   const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
   const [tab, setTab] = useState("");
   const lensOn = !!(lib.ask_ai && (lib.industries || []).some((x) => x !== "Other"));
-  const hasInd = theirs.length > 0 || !!picked;
+  const hasInd = theirs.length > 0 || !!picked || profile?.describes === "adviser";
   const hasTopics = mine.topics.length > 0;
   const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
   if (!lensOn) return <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />;
@@ -2305,12 +2786,14 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, com
     <div className={compact || narrow ? "" : "pb-6"} data-testid="today-deck">
       {hasTopics && (
         <div className={`${pad} ${compact ? "pt-5" : ""} mb-1`}>
-          <div className="inline-flex p-1 rounded-full bg-white/[0.07] border border-white/10" role="group" aria-label="Show">{seg("you", "For you")}{seg("lens", "Your industry")}</div>
+          <div className="inline-flex p-1 rounded-full bg-white/[0.07] border border-white/10" role="group" aria-label="Show">{seg("lens", "Your space")}{seg("you", "Your topics")}</div>
         </div>
       )}
       {cur === "you" && hasTopics
         ? <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />
-        : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
+        : hasInd
+          ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} compact={compact} />
+          : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
       {!hasTopics && hasInd && (
         <div className={`${pad} pt-3`}>
           <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Add the topics you follow for a For you list</button>
@@ -3282,6 +3765,9 @@ export default function Library({ embed = false }) {
   const [pwLater, setPwLater] = useState(false);
   const [tune, setTune] = useState(false); // choosing topics
   const [profileOpen, setProfileOpen] = useState(false);
+  const fromEmail = useRef(false);
+  const [tourWant, setTourWant] = useState(false);
+  const [tour, setTour] = useState(false);
   const signOut = useCallback(() => {
     try { localStorage.removeItem(READER_KEY(slug)); localStorage.removeItem(SUB_KEY(slug)); } catch { /* private mode */ }
     setReaderToken(""); setReader(null); setProfile(null); setProfileOpen(false); setSubscribed(false);
@@ -3345,6 +3831,7 @@ export default function Library({ embed = false }) {
     // it in, the reader is recognised; if not, the library just opens as usual.
     const e = params.get("e");
     const k = params.get("k");
+    if (e) fromEmail.current = true;
     if (e || k) setParams((p) => { p.delete("e"); p.delete("k"); p.delete("reset"); return p; }, { replace: true });
     // a desk link from another device, or from the sign-in email: always opens the desk
     const handed = k ? publicApi.post(`/public/libraries/${slug}/handoff`, { k }, { timeout: 70000 })
@@ -3522,6 +4009,20 @@ export default function Library({ embed = false }) {
   };
   const back = () => { setReadOnce(true); setOpen(null); setReadPage(null); setAskOpen(false); setLeaving(false); setParams((p) => { p.delete("issue"); p.delete("page"); return p; }, { replace: true }); };
 
+  // the tour: once after registering, or the first time a signed-in reader sees their space,
+  // but never straight off the issue email (they came to read, not to be shown round)
+  useEffect(() => {
+    if (reader?.token && profile && !fromEmail.current && !toured(slug)) setTourWant(true);
+  }, [reader?.token, profile, slug]);
+  const busyUi = !!(open || gate || tune || deskJoin || deskOpen || profileOpen || spot || subOpen || shareOf);
+  useEffect(() => {
+    if (!tourWant || tour || busyUi || view !== "home") return undefined;
+    // wait for the space to be on screen before starting
+    let n = 0;
+    const t = setInterval(() => { if (findStop("space") || ++n > 20) { clearInterval(t); setTourWant(false); setTour(true); } }, 400);
+    return () => clearInterval(t);
+  }, [tourWant, tour, busyUi, view]);
+  const endTour = useCallback(() => { setTour(false); try { localStorage.setItem(TOUR_KEY(slug), new Date().toISOString()); } catch { /* private mode */ } }, [slug]);
   if (error) return <div className="lib min-h-screen grid place-items-center px-6 text-center text-white/70">{error}</div>;
   if (!lib) return (
     <div className="lib min-h-screen grid place-items-center px-6 text-center" data-testid="library-loading">
@@ -3618,7 +4119,7 @@ export default function Library({ embed = false }) {
                   <LatestCard item={latest} latest={latest} shelf={curShelf} locked={isLocked(latest)}
                     onRead={(el) => fly(latest, el)} onShare={() => setShareOf({ item: latest, page: 0 })}
                     onListen={() => (isLocked(latest) ? setGate({ it: latest, page: 0, then: () => setListen({ it: latest, autoplay: true }) }) : setListen({ it: latest, autoplay: true }))} />
-                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} compact />}
+                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />}
                   {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
                   {lib.pitch_title && (
                     <section className="mx-4 mt-10 pt-8 border-t border-[rgba(157,184,212,0.18)] text-center" data-testid="pitch-mobile">
@@ -3651,7 +4152,7 @@ export default function Library({ embed = false }) {
                 )}
               </ViewTabs>
               {view === "home" ? (
-              <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_400px] md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
+              <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_480px] xl:grid-cols-[minmax(0,1fr)_600px] md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
               <div className="min-w-0">
               {/* hero: the one bold moment. Laptop: words beside the cover. Tablet: cover above, in its own column. */}
               <section className={`px-4 sm:px-8 lg:px-12 pt-8 pb-8 grid gap-8 items-center ${curShelf === "monthly" ? "xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-10" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
@@ -3700,7 +4201,7 @@ export default function Library({ embed = false }) {
               </div>
               {curShelf === "monthly" && (
                 <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start" data-testid="deck-side">
-                  <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} narrow />
+                  <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} narrow />
                   {deskOk && deskItems.length > 0 && (
                     <button onClick={desk.open} className="mt-5 w-full rounded-2xl lib-glass px-4 py-3 flex items-center gap-3 text-left hover:bg-white/[0.12]" data-testid="side-desk">
                       <NotebookPen className="w-4 h-4 shrink-0 text-[color:var(--mist)]" /><span className="flex-1 text-[14px]">My desk: {deskItems.length} saved</span><span className="text-[13px] text-[color:var(--mist)]">Open →</span>
@@ -3769,8 +4270,8 @@ export default function Library({ embed = false }) {
 
       {listen && <AudioBar key={listen.it.flipbook_id} item={listen.it} autoplay={listen.autoplay} onClose={() => setListen(null)}
         onChapter={(p) => { if (open?.flipbook_id === listen.it.flipbook_id) { setStartPage(p); } else openIssue(listen.it, p); }} />}
-      {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} topics={topics} name={profile?.name || ""} onClose={() => setGate(null)} onDone={(r, news) => {
-        remember(r); if (news) setSubscribed(true);
+      {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} topics={topics} name={profile?.name || ""} onClose={() => setGate(null)} onDone={(r, news, joined) => {
+        remember(r); if (news) setSubscribed(true); if (joined && !toured(slug)) setTourWant(true);
         const g = gate; setGate(null);
         if (g.then) g.then(r); else if (g.it) setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); if (isWide()) setAskOpen(true); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
       }} />}
@@ -3783,14 +4284,16 @@ export default function Library({ embed = false }) {
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
-        : <DeskJoin slug={slug} lib={lib} reason="edition" topics={topics} onClose={() => setTune(false)} onDone={(r, news) => { remember(r); if (news) setSubscribed(true); setTune(false); }} />)}
+        : <DeskJoin slug={slug} lib={lib} reason="edition" topics={topics} onClose={() => setTune(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setTune(false); if (joined && !toured(slug)) setTourWant(true); }} />)}
       {profileOpen && profile && <ProfilePanel slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
-        onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }} />}
+        onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }}
+        onTour={() => { setProfileOpen(false); setView("home"); setTourWant(true); }} />}
       {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}
       {profile?.own && (resetAsk || profile.must_change) && !pwLater && (
         <NewPassword slug={slug} onClose={() => { setPwLater(true); setResetAsk(false); }} onDone={() => { setResetAsk(false); setProfile((p) => ({ ...p, has_password: true, must_change: false })); }} />
       )}
-      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} onClose={() => setDeskJoin(false)} onDone={(r, news) => { remember(r); if (news) setSubscribed(true); setDeskJoin(false); }} />}
+      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} onClose={() => setDeskJoin(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setDeskJoin(false); if (joined && !toured(slug)) setTourWant(true); }} />}
+      {tour && <Tour lib={lib} phone={mobile} describes={profile?.describes} onDone={endTour} />}
     </div>
     </Desk.Provider>
     </Mine.Provider>

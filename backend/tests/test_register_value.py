@@ -48,7 +48,7 @@ def seed():
         cards = [{"idx": i, "page": u["page"], "section": u["section"], "title": u["title"], "relevance": "high" if i == 0 else "medium",
                   "headline": f"Headline {i}", "brief": f"Brief number {i} for real estate."} for i, u in enumerate(lens_mod.updates_of(TOC))]
         await db.lens.insert_one({"library_id": "lib1", "flipbook_id": "dec", "industry": IND, "status": "ready",
-                                  "toc_hash": lens_mod.toc_hash(TOC), "cards": cards})
+                                  "toc_hash": lens_mod.toc_hash(TOC), "v": lens_mod.VERSION, "cards": cards})
     asyncio.run(go())
 
 

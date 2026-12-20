@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, KeyRound, Trash2 } from "lucide-react";
+import { Download, EyeOff, Eye, KeyRound, Sparkles, Trash2 } from "lucide-react";
 import { PasswordShown } from "./Team";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
@@ -146,6 +146,84 @@ const follows = (x, t) => {
   return chose ? 100 + score : (x.follows || []).some((f) => f.toLowerCase() === low) ? score : 0;
 };
 
+const DESCRIBES = { one: "One business", group: "Group, several industries", adviser: "Adviser" };
+
+/* Personal edition: the firm decides reader by reader who gets a space written to them by name,
+   and caps how many such editions are written in a month (each one is a paid AI call). */
+function PersonalMeter({ id, stamp }) {
+  const [st, setSt] = useState(null);
+  const [cap, setCap] = useState("");
+  useEffect(() => { api.get(`/libraries/${id}/personal`).then((r) => { setSt(r.data); setCap(String(r.data.cap)); }).catch(() => setSt(false)); }, [id, stamp]);
+  if (!st) return null;
+  const pct = st.cap ? Math.min(100, Math.round((st.used / st.cap) * 100)) : 100;
+  const save = async () => {
+    const n = parseInt(cap, 10);
+    if (Number.isNaN(n) || n < 0) { toast.error("Enter a number, 0 or more"); return; }
+    try { const { data } = await api.put(`/libraries/${id}/personal`, { cap: n }); setSt(data); setCap(String(data.cap)); toast.success("Monthly limit saved"); } catch (e) { toast.error(errMsg(e)); }
+  };
+  return (
+    <div className="rounded-xl border border-white/10 p-3 space-y-2" data-testid="personal-meter">
+      <div className="flex flex-wrap items-center gap-2">
+        <Sparkles className="w-4 h-4 text-sky-300" />
+        <span className="text-sm font-medium">Personal edition</span>
+        <span className="text-xs text-slate-400">{st.readers} {st.readers === 1 ? "reader has" : "readers have"} it switched on</span>
+        <span className="ml-auto flex items-center gap-2 text-sm text-slate-300">
+          Monthly limit
+          <input value={cap} onChange={(e) => setCap(e.target.value.replace(/[^0-9]/g, ""))} className="w-16 h-8 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Personal editions a month" data-testid="personal-cap" />
+          <Button size="sm" variant="secondary" onClick={save} disabled={cap === String(st.cap)}>Save</Button>
+        </span>
+      </div>
+      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden"><div className={`h-full ${pct >= 100 ? "bg-amber-400" : "bg-sky-400"}`} style={{ width: `${pct}%` }} /></div>
+      <p className="text-xs text-slate-400">{st.used} of {st.cap} written this month. Each one is one reader's space for one issue, written to them and their company. Past the limit, readers get the standard space until next month. Switch it on per reader below.</p>
+    </div>
+  );
+}
+
+function PersonalCards({ id, sid }) {
+  const [sets, setSets] = useState(null);
+  const [edit, setEdit] = useState(null); // { fid, idx, headline, brief, act }
+  useEffect(() => { api.get(`/libraries/${id}/subscribers/${sid}/personal`).then((r) => setSets(r.data.sets)).catch(() => setSets(false)); }, [id, sid]);
+  const put = async (fid, body) => {
+    try { const { data } = await api.put(`/libraries/${id}/subscribers/${sid}/personal/${fid}/card`, body); setSets((l) => l.map((x) => (x.flipbook_id === fid ? { ...data, label: x.label } : x))); setEdit(null); }
+    catch (e) { toast.error(errMsg(e)); }
+  };
+  if (sets === null) return <p className="text-xs text-slate-500 mt-2">Loading...</p>;
+  if (!sets || !sets.length) return <p className="text-xs text-slate-500 mt-2">Nothing written yet. Their space is written the first time they open an issue.</p>;
+  const field = "w-full rounded-md bg-black/30 border border-white/10 px-2 py-1.5 text-sm";
+  return (
+    <div className="mt-2 space-y-3" data-testid={`personal-cards-${sid}`}>
+      {sets.map((x) => (
+        <div key={x.flipbook_id} className="rounded-lg bg-white/[0.03] p-3 space-y-2">
+          <div className="text-xs text-slate-400">{x.label}{x.month ? ` · written ${x.month}` : ""}</div>
+          {x.note && <p className="text-sm text-slate-300 italic">{x.note}</p>}
+          {(x.cards || []).filter((c) => c.relevance !== "none").map((c) => (
+            edit && edit.fid === x.flipbook_id && edit.idx === c.idx ? (
+              <div key={c.idx} className="space-y-1.5">
+                <input value={edit.headline} onChange={(e) => setEdit({ ...edit, headline: e.target.value })} className={field} aria-label="Headline" />
+                <textarea value={edit.brief} onChange={(e) => setEdit({ ...edit, brief: e.target.value })} rows={3} className={field} aria-label="Brief" />
+                <input value={edit.act} onChange={(e) => setEdit({ ...edit, act: e.target.value })} className={field} aria-label="What we'd do" placeholder="What we'd do" />
+                <div className="flex gap-2"><Button size="sm" onClick={() => put(x.flipbook_id, { idx: c.idx, headline: edit.headline, brief: edit.brief, act: edit.act })}>Save</Button><Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Cancel</Button></div>
+              </div>
+            ) : (
+              <div key={c.idx} className={`text-sm ${c.hidden ? "opacity-50" : ""}`}>
+                <div className="flex items-start gap-2">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-slate-200">{c.headline}{c.part ? <span className="text-xs text-slate-500 ml-2">{c.part}</span> : null}</div>
+                    <div className="text-slate-400 text-xs mt-0.5">{c.brief}</div>
+                    {c.act && <div className="text-slate-300 text-xs mt-0.5"><b>What we'd do:</b> {c.act}</div>}
+                  </div>
+                  <Button size="sm" variant="ghost" onClick={() => setEdit({ fid: x.flipbook_id, idx: c.idx, headline: c.headline || "", brief: c.brief || "", act: c.act || "" })}>Edit</Button>
+                  <Button size="icon" variant="ghost" onClick={() => put(x.flipbook_id, { idx: c.idx, hidden: !c.hidden })} aria-label={c.hidden ? "Show card" : "Hide card"} title={c.hidden ? "Show card" : "Hide card"}>{c.hidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}</Button>
+                </div>
+              </div>
+            )
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Subscribers({ id, title, slug = "" }) {
   const [list, setList] = useState(null);
   const [temp, setTemp] = useState(null); // { who, pw }
@@ -156,6 +234,12 @@ export function Subscribers({ id, title, slug = "" }) {
   const setStatus = async (sid, status) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, status } : x)));
     try { await api.put(`/libraries/${id}/subscribers/${sid}`, { status }); } catch (e) { toast.error(errMsg(e)); load(); }
+  };
+  const [stamp, setStamp] = useState(0);
+  const setPersonal = async (sid, on) => {
+    setList((l) => l.map((x) => (x.id === sid ? { ...x, personal: on } : x)));
+    try { await api.put(`/libraries/${id}/subscribers/${sid}/personal`, { on }); setStamp((n) => n + 1); toast.success(on ? "Personal edition on. Their next visit is written to them." : "Personal edition off. They'll see the standard space."); }
+    catch (e) { toast.error(errMsg(e)); load(); }
   };
   const remove = async (sid) => {
     try { await api.delete(`/libraries/${id}/subscribers/${sid}`); setList((l) => l.filter((x) => x.id !== sid)); } catch (e) { toast.error(errMsg(e)); }
@@ -197,6 +281,7 @@ export function Subscribers({ id, title, slug = "" }) {
         <p className="text-sm text-slate-400">Everyone the library knows: subscribers, readers who came from the issue email or gave their email to open older issues (with what they read and asked), and readers who asked for a conversation.</p>
         <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}><Download className="w-4 h-4 mr-2" />Export CSV</Button>
       </div>
+      {list.length > 0 && <PersonalMeter id={id} stamp={stamp} />}
       {topicList.length > 0 && (
         <div className="rounded-xl border border-white/10 p-3 flex flex-wrap items-center gap-2" data-testid="who-follows">
           <span className="text-sm text-slate-300 mr-1">Who to call about a new circular on</span>
@@ -237,7 +322,14 @@ export function Subscribers({ id, title, slug = "" }) {
                     </div>
                   </details>
                 )}
-                {x.industry && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">{x.industry}</div>}
+                {(x.industries?.length ? x.industries : x.industry ? [x.industry] : []).map((t) => <div key={t} className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">{t}</div>)}
+                {DESCRIBES[x.describes] && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-400 px-2 py-0.5">{DESCRIBES[x.describes]}</div>}
+                {x.personal && (
+                  <details className="mt-1 text-sm">
+                    <summary className="cursor-pointer text-xs text-sky-300 hover:text-sky-200">Their personal cards</summary>
+                    <PersonalCards id={id} sid={x.id} />
+                  </details>
+                )}
                 {x.source === "email" && <div className="inline-block mt-1 mr-1 text-[11px] rounded-full bg-white/5 text-slate-300 px-2 py-0.5">From the issue email</div>}
                 {x.interests?.length > 0 && <div className="text-xs text-slate-400 mt-1">Chose {x.interests.join(", ")}</div>}
                 {x.follows?.length > 0 && <div className="text-xs text-slate-400 mt-1" data-testid={`follows-${x.id}`}>Keeps reading about {x.follows.join(", ")}</div>}
@@ -250,6 +342,13 @@ export function Subscribers({ id, title, slug = "" }) {
                 {x.message && <div className="text-sm text-slate-300 mt-1 italic">“{x.message}”</div>}
                 <div className="text-xs text-slate-500 mt-1">{fmtDate(x.created_at)}</div>
               </div>
+              <label className="flex items-center gap-2 h-9 px-2 rounded-md border border-white/10 text-xs text-slate-300 cursor-pointer" title="Write this reader's space to them and their company">
+                <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)} data-testid={`personal-${x.id}`}
+                  className={`relative w-8 h-[18px] rounded-full transition-colors ${x.personal ? "bg-sky-500" : "bg-white/15"}`}>
+                  <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} />
+                </button>
+                Personal edition
+              </label>
               <select value={x.status} onChange={(e) => setStatus(x.id, e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Status">
                 {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>

@@ -72,8 +72,8 @@ def test_lens_api_writes_once_and_staff_can_edit(monkeypatch):
 
     async def fake(pages, updates, **kw):
         calls.append(kw["industry"])
-        return lens.parse_cards({"cards": [{"n": 1, "relevance": "high", "headline": "Builders lose lease credit", "brief": "Credit on lease rent is blocked."},
-                                           {"n": 3, "relevance": "none", "headline": "Royalty", "brief": "Mining royalty."}]}, updates)
+        return {"note": "", "cards": lens.parse_cards({"cards": [{"n": 1, "relevance": "high", "headline": "Builders lose lease credit", "brief": "Credit on lease rent is blocked."},
+                                           {"n": 3, "relevance": "none", "headline": "Royalty", "brief": "Mining royalty."}]}, updates)}
     monkeypatch.setattr(lens, "write_cards", fake)
     monkeypatch.setattr(lens, "key", lambda: "k")
     server.app.dependency_overrides[server.require_owner] = lambda: "ws:1"
