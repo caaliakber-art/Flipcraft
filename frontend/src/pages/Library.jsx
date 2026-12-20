@@ -4693,7 +4693,7 @@ export default function Library({ embed = false }) {
                 </div>
               </section>
               {curShelf === "monthly" && (
-                <footer className="hidden md:flex px-8 lg:px-12 pb-10 flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
+                <footer className="hidden md:flex px-8 lg:px-12 pb-10 lg:pb-4 lg:fixed lg:z-10 lg:bottom-0 lg:left-0 lg:w-[46vw] flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
                 {brand.footer && <span>{brand.footer}</span>}
                 {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
