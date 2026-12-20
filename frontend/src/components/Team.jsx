@@ -17,7 +17,7 @@ function TitleField({ m, onSave }) {
 }
 
 /* The owner adds colleagues and resets their passwords here; nobody can sign up alone. */
-function PasswordShown({ who, pw, onClose }) {
+export function PasswordShown({ who, pw, onClose, where = "" }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-md bg-[#0B0F17] border-white/10 text-slate-50">
@@ -29,7 +29,7 @@ function PasswordShown({ who, pw, onClose }) {
           <code className="flex-1 rounded-md bg-white/5 border border-white/10 px-3 py-2.5 font-mono text-[15px]" data-testid="temp-password">{pw}</code>
           <Button variant="secondary" onClick={() => copyText(pw).then(() => toast.success("Copied"))}><Copy className="w-4 h-4 mr-2" />Copy</Button>
         </div>
-        <p className="text-xs text-slate-500">Sign-in page: {window.location.origin}/login</p>
+        <p className="text-xs text-slate-500">Sign-in page: {where || `${window.location.origin}/login`}</p>
       </DialogContent>
     </Dialog>
   );

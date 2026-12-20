@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, Trash2 } from "lucide-react";
+import { Download, KeyRound, Trash2 } from "lucide-react";
+import { PasswordShown } from "./Team";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { api, errMsg } from "../lib/api";
@@ -145,8 +146,9 @@ const follows = (x, t) => {
   return chose ? 100 + score : (x.follows || []).some((f) => f.toLowerCase() === low) ? score : 0;
 };
 
-export function Subscribers({ id, title }) {
+export function Subscribers({ id, title, slug = "" }) {
   const [list, setList] = useState(null);
+  const [temp, setTemp] = useState(null); // { who, pw }
   const [topic, setTopic] = useState("");
   const [industry, setIndustry] = useState("");
   const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch((e) => setList(e?.response?.status === 403 ? "denied" : false));
@@ -157,6 +159,10 @@ export function Subscribers({ id, title }) {
   };
   const remove = async (sid) => {
     try { await api.delete(`/libraries/${id}/subscribers/${sid}`); setList((l) => l.filter((x) => x.id !== sid)); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const resetPw = async (x) => {
+    try { const { data } = await api.post(`/libraries/${id}/subscribers/${x.id}/reset`); setTemp({ who: x.name || x.email, pw: data.password }); setList((l) => l.map((y) => (y.id === x.id ? { ...y, has_password: true } : y))); }
+    catch (e) { toast.error(errMsg(e)); }
   };
   const exportCsv = () => {
     const cols = ["name", "email", "organisation", "industry", "phone", "interests", "follows", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
@@ -186,6 +192,7 @@ export function Subscribers({ id, title }) {
   if (!list) return <p className="text-sm text-slate-500">Loading subscribers...</p>;
   return (
     <div className="space-y-3" data-testid="library-subscribers">
+      {temp && <PasswordShown who={temp.who} pw={temp.pw} where={slug ? `${window.location.origin}/library/${slug}` : ""} onClose={() => setTemp(null)} />}
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-slate-400">Everyone the library knows: subscribers, readers who came from the issue email or gave their email to open older issues (with what they read and asked), and readers who asked for a conversation.</p>
         <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}><Download className="w-4 h-4 mr-2" />Export CSV</Button>
@@ -246,6 +253,7 @@ export function Subscribers({ id, title }) {
               <select value={x.status} onChange={(e) => setStatus(x.id, e.target.value)} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Status">
                 {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
+              {x.has_password && <Button variant="ghost" size="icon" onClick={() => resetPw(x)} title="Reset password" aria-label={`Reset ${x.name || x.email}'s password`} data-testid={`reset-reader-${x.id}`}><KeyRound className="w-4 h-4" /></Button>}
               <Button variant="ghost" size="icon" onClick={() => remove(x.id)} aria-label="Remove subscriber"><Trash2 className="w-4 h-4" /></Button>
             </div>
           ))}

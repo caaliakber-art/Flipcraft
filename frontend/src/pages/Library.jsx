@@ -994,8 +994,14 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", onClose, o
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const [sent, setSent] = useState(false);
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setErr("");
+    if (mode === "forgot") {
+      try { await publicApi.post(`/public/libraries/${slug}/desk/email`, { email: f.email, website: f.website, reset: true }); setSent(true); }
+      catch (x) { setErr(x?.response?.status === 503 ? `Please write to ${lib.brand?.name || "the firm"} and we'll set up a new password for you straight away.` : errMsg(x)); }
+      setBusy(false); return;
+    }
     try {
       const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { ...f, mode });
       const first = (data.name || "").split(" ")[0];
@@ -1009,14 +1015,15 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", onClose, o
     setBusy(false);
   };
   const field = "w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
-  const [title, line] = mode === "signin" ? ["Welcome back", "Sign in to open your desk and join the conversation."] : JOIN_COPY[reason] || JOIN_COPY.desk;
+  const [title, line] = mode === "forgot" ? ["Choose a new password", "Enter the email you registered with and we'll send you a link to set a new password."]
+    : mode === "signin" ? ["Welcome back", "Sign in to open your desk and join the conversation."] : JOIN_COPY[reason] || JOIN_COPY.desk;
   const brand = lib.brand?.name || "The firm";
   return createPortal(
     <div className="lib fixed inset-0 z-[90] grid place-items-center p-3 sm:p-6 lib-spot-in text-white" style={{ background: "transparent" }} role="dialog" aria-modal="true" aria-label={title} data-testid="desk-join">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
       <div className="lib-solid lib-spot relative w-[min(460px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8">
         <button onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
-        <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2">{reason === "comment" ? <MessageSquarePlus className="w-3.5 h-3.5" /> : reason === "highlight" ? <Highlighter className="w-3.5 h-3.5" /> : <NotebookPen className="w-3.5 h-3.5" />}{mode === "signin" ? "Sign in" : "Free for readers"}</p>
+        <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2">{reason === "comment" ? <MessageSquarePlus className="w-3.5 h-3.5" /> : reason === "highlight" ? <Highlighter className="w-3.5 h-3.5" /> : <NotebookPen className="w-3.5 h-3.5" />}{mode === "join" ? "Free for readers" : "Sign in"}</p>
         <h2 className="mt-1 text-[26px] font-light leading-tight">{title}</h2>
         <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">{line}</p>
         {mode === "join" && (
@@ -1024,20 +1031,28 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", onClose, o
             {JOIN_PERKS.map((t) => <li key={t} className="flex items-start gap-2 text-[13.5px] text-white/80"><Check className="w-4 h-4 mt-0.5 shrink-0 text-[color:var(--mist)]" />{t}</li>)}
           </ul>
         )}
+        {mode === "forgot" && sent ? (
+          <div className="mt-5 space-y-4" data-testid="forgot-sent">
+            <p className="text-[14.5px] text-white/80 leading-relaxed">If <b>{f.email}</b> is registered with us, a link is on its way. It works once, for 30 minutes. Do check your spam folder if it hasn't arrived in a few minutes.</p>
+            <button onClick={() => { setMode("signin"); setSent(false); setErr(""); }} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">Back to sign in</button>
+          </div>
+        ) : (
         <form onSubmit={submit} className="mt-5 space-y-2.5" data-testid="join-form">
           {mode === "join" && <input required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" autoComplete="name" className={field} data-testid="join-name" />}
           <input required type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Work email" autoComplete="email" className={field} data-testid="join-email" />
-          <div className="relative">
+          {mode !== "forgot" && <div className="relative">
             <input required minLength={8} type={show ? "text" : "password"} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "join" ? "Choose a password (8 or more characters)" : "Password"} autoComplete={mode === "join" ? "new-password" : "current-password"} className={`${field} pr-16`} data-testid="join-password" />
             <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-full text-[12px] text-white/60 hover:text-white hover:bg-white/10">{show ? "Hide" : "Show"}</button>
-          </div>
+          </div>}
+          {mode === "signin" && <div className="text-right"><button type="button" onClick={() => { setMode("forgot"); setErr(""); }} className="text-[13px] text-[color:var(--mist)] hover:text-white" data-testid="join-forgot">Forgot password?</button></div>}
           <input tabIndex={-1} autoComplete="off" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} className="hidden" aria-hidden="true" />
           {err && <p className="text-[13px] text-[#ffb4a8]" role="alert" data-testid="join-error">{err}</p>}
-          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{mode === "join" ? "Register and continue" : "Sign in"}</button>
+          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{mode === "join" ? "Register and continue" : mode === "forgot" ? "Email me a link" : "Sign in"}</button>
         </form>
+        )}
         <p className="mt-3 text-center text-[13.5px] text-white/60">
-          {mode === "join" ? "Already registered? " : "New here? "}
-          <button onClick={() => { setMode(mode === "join" ? "signin" : "join"); setErr(""); }} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="join-switch">{mode === "join" ? "Sign in" : "Register"}</button>
+          {mode === "join" ? "Already registered? " : mode === "forgot" ? "Remembered it? " : "New here? "}
+          <button onClick={() => { setMode(mode === "signin" ? "join" : "signin"); setErr(""); setSent(false); }} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="join-switch">{mode === "signin" ? "Register" : "Sign in"}</button>
         </p>
         {mode === "join" && <p className="mt-3 text-[12px] text-white/45 leading-relaxed text-center">{brand} uses your details only to run your reading space and keep you informed, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>}
       </div>
@@ -1046,8 +1061,40 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", onClose, o
   );
 }
 
+/* After the emailed reset link, or signing in with a temporary password from the firm:
+   the reader chooses their own password before carrying on. */
+function NewPassword({ slug, onDone, onClose }) {
+  const [pw, setPw] = useState({ a: "", b: "" });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const save = async (e) => {
+    e.preventDefault(); setErr("");
+    if (pw.a !== pw.b) { setErr("The two passwords don't match."); return; }
+    setBusy(true);
+    try { await publicApi.put(`/public/libraries/${slug}/password`, { password: pw.a }); toast.success("Your new password is set. Use it to sign in on any device."); onDone(); }
+    catch (x) { setErr(errMsg(x)); }
+    setBusy(false);
+  };
+  const field = "w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
+  return createPortal(
+    <div className="lib fixed inset-0 z-[95] grid place-items-center p-3 sm:p-6 text-white" role="dialog" aria-modal="true" aria-label="Choose a new password" data-testid="new-password">
+      <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
+      <form onSubmit={save} className="lib-solid relative w-[min(420px,100%)] rounded-3xl p-6 sm:p-8 space-y-2.5">
+        <h2 className="text-[24px] font-light leading-tight">Choose a new password</h2>
+        <p className="text-[14px] text-white/65 leading-relaxed pb-1">You're signed in. Pick a password of your own, 8 or more characters, to open your desk on any device.</p>
+        <input autoFocus required minLength={8} type="password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} placeholder="New password" autoComplete="new-password" className={field} data-testid="new-password-a" />
+        <input required minLength={8} type="password" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} placeholder="Type it again" autoComplete="new-password" className={field} data-testid="new-password-b" />
+        {err && <p className="text-[13px] text-[#ffb4a8]" role="alert">{err}</p>}
+        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="new-password-save">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Save password</button>
+        <button type="button" onClick={onClose} className="w-full text-[13px] text-white/50 hover:text-white">Later</button>
+      </form>
+    </div>,
+    document.body,
+  );
+}
+
 /* For readers whose desk opened on this device before passwords: one field to open it anywhere. */
-function AddPassword({ slug, onDone }) {
+function AddPassword({ slug, change = false, onDone }) {
   const [open, setOpen] = useState(false);
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1057,10 +1104,10 @@ function AddPassword({ slug, onDone }) {
     catch (x) { toast.error(errMsg(x)); }
     setBusy(false);
   };
-  if (!open) return <button onClick={() => setOpen(true)} className="w-full text-[12.5px] text-[color:var(--mist)] hover:text-white" data-testid="add-password">Add a password to open your desk on any device</button>;
+  if (!open) return <button onClick={() => setOpen(true)} className="w-full text-[12.5px] text-[color:var(--mist)] hover:text-white" data-testid="add-password">{change ? "Change your password" : "Add a password to open your desk on any device"}</button>;
   return (
     <form onSubmit={save} className="flex gap-2">
-      <input autoFocus required minLength={8} type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Choose a password" autoComplete="new-password" className="flex-1 h-10 rounded-full bg-black/25 border border-white/15 px-4 text-[14px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]" />
+      <input autoFocus required minLength={8} type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={change ? "New password" : "Choose a password"} autoComplete="new-password" className="flex-1 h-10 rounded-full bg-black/25 border border-white/15 px-4 text-[14px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]" />
       <button disabled={busy} className="h-10 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium">Save</button>
     </form>
   );
@@ -1222,7 +1269,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
         </div>
         <div className="p-6 pt-3 border-t border-white/[0.07] space-y-2.5">
           <DeviceLink slug={slug} />
-          {profile && !profile.has_password && <AddPassword slug={slug} onDone={onPassword} />}
+          {profile?.own && <AddPassword slug={slug} change={!!profile.has_password} onDone={onPassword} />}
           <p className="text-[11.5px] text-white/40 text-center">Your desk is private. Only you can see what you save and write here.</p>
           <ForgetMe slug={slug} />
         </div>
@@ -2675,6 +2722,8 @@ export default function Library({ embed = false }) {
   const [sharedH, setSharedH] = useState(() => { const v = parseInt(params.get("h"), 10); return Number.isFinite(v) ? v : null; });
   const [subscribed, setSubscribed] = useState(() => readSubscribed(slug));
   const [profile, setProfile] = useState(null);
+  const [resetAsk, setResetAsk] = useState(() => !!(params.get("k") && params.get("reset"))); // arrived from "Forgot password"
+  const [pwLater, setPwLater] = useState(false);
   const [tune, setTune] = useState(false); // choosing topics
   const remember = useCallback((r) => {
     try { localStorage.setItem(READER_KEY(slug), JSON.stringify(r)); } catch { /* private mode */ }
@@ -2735,7 +2784,7 @@ export default function Library({ embed = false }) {
     // it in, the reader is recognised; if not, the library just opens as usual.
     const e = params.get("e");
     const k = params.get("k");
-    if (e || k) setParams((p) => { p.delete("e"); p.delete("k"); return p; }, { replace: true });
+    if (e || k) setParams((p) => { p.delete("e"); p.delete("k"); p.delete("reset"); return p; }, { replace: true });
     // a desk link from another device, or from the sign-in email: always opens the desk
     const handed = k ? publicApi.post(`/public/libraries/${slug}/handoff`, { k }, { timeout: 70000 })
       .then(({ data }) => { if (data?.token && live) { remember({ token: data.token, name: data.name || "" }); setDeskOpen(true); } })
@@ -3139,6 +3188,9 @@ export default function Library({ embed = false }) {
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
         : <GateDialog slug={slug} lib={lib} topics={topics} personalise onClose={() => setTune(false)} onDone={(r, news) => { remember(r); if (news) setSubscribed(true); setTune(false); }} />)}
       {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}
+      {profile?.own && (resetAsk || profile.must_change) && !pwLater && (
+        <NewPassword slug={slug} onClose={() => { setPwLater(true); setResetAsk(false); }} onDone={() => { setResetAsk(false); setProfile((p) => ({ ...p, has_password: true, must_change: false })); }} />
+      )}
       {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} onClose={() => setDeskJoin(false)} onDone={(r) => { remember(r); setDeskJoin(false); }} />}
     </div>
     </Desk.Provider>
