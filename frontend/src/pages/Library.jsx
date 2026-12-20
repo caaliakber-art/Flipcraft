@@ -1491,19 +1491,39 @@ const wrapText = (ctx, text, width) => {
   if (line) lines.push(line);
   return lines;
 };
-async function drawInsight({ firm, headline, summary, section, issue, page, link }) {
+// the firm's own logo, turned white for the navy card; null when it can't be loaded
+function whiteLogo(src) {
+  return new Promise((res) => {
+    if (!src) { res(null); return; }
+    const im = new Image(); im.crossOrigin = "anonymous";
+    im.onload = () => {
+      const c = document.createElement("canvas"); c.width = im.naturalWidth; c.height = im.naturalHeight;
+      const x = c.getContext("2d"); x.drawImage(im, 0, 0); x.globalCompositeOperation = "source-in"; x.fillStyle = "#ffffff"; x.fillRect(0, 0, c.width, c.height);
+      res(c);
+    };
+    im.onerror = () => res(null);
+    im.src = src;
+  });
+}
+async function drawInsight({ firm, logo, headline, summary, section, issue, page }) {
   const W = 1080, H = 1350, P = 96;
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const x = cv.getContext("2d");
   try { await document.fonts?.ready; } catch { /* fonts optional */ }
   const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#204262"); g.addColorStop(1, "#0a1626");
   x.fillStyle = g; x.fillRect(0, 0, W, H);
-  x.fillStyle = "#9db8d4"; x.fillRect(P, P, 120, 6);
   const font = (w, size) => `${w} ${size}px Roboto, "Segoe UI", Helvetica, Arial, sans-serif`;
   x.textBaseline = "top";
-  x.fillStyle = "#ffffff"; x.font = font(500, 34); x.fillText((firm || "").toUpperCase(), P, P + 34);
-  x.fillStyle = "#9db8d4"; x.font = font(400, 30); x.fillText(section ? `INSIGHT  ·  ${section.toUpperCase()}` : "INSIGHT", P, P + 86);
-  let y = P + 190;
+  const mark = await whiteLogo(logo);
+  let top = P;
+  if (mark) {
+    const h = 128, w = Math.min(W - 2 * P, (mark.width / mark.height) * h);
+    x.drawImage(mark, P, P, w, (w / mark.width) * mark.height); top = P + (w / mark.width) * mark.height + 44;
+  } else {
+    x.fillStyle = "#ffffff"; x.font = font(500, 34); x.fillText((firm || "").toUpperCase(), P, P + 10); top = P + 74;
+  }
+  x.fillStyle = "#9db8d4"; x.font = font(400, 30); x.fillText(section ? `INSIGHT  ·  ${section.toUpperCase()}` : "INSIGHT", P, top);
+  let y = top + 100;
   x.fillStyle = "#ffffff"; x.font = font(500, 66);
   for (const l of wrapText(x, headline, W - 2 * P).slice(0, 5)) { x.fillText(l, P, y); y += 82; }
   y += 30;
@@ -1511,11 +1531,10 @@ async function drawInsight({ firm, headline, summary, section, issue, page, link
     x.fillStyle = "rgba(255,255,255,0.82)"; x.font = font(400, 40);
     for (const l of wrapText(x, summary, W - 2 * P).slice(0, 8)) { x.fillText(l, P, y); y += 58; }
   }
-  const fy = H - P - 170;
+  const fy = H - P - 110;
   x.fillStyle = "rgba(157,184,212,0.35)"; x.fillRect(P, fy, W - 2 * P, 2);
-  x.fillStyle = "#ffffff"; x.font = font(400, 32); x.fillText([issue, page ? `page ${page}` : ""].filter(Boolean).join(", "), P, fy + 34);
-  x.fillStyle = "#9db8d4"; x.font = font(400, 28); x.fillText(link.replace(/^https?:\/\//, ""), P, fy + 82);
-  x.fillStyle = "#ffffff"; x.font = font(500, 30); x.fillText("Integrity. Insight. Impact.", P, fy + 128);
+  x.fillStyle = "#9db8d4"; x.font = font(400, 30); x.fillText([issue, page ? `page ${page}` : ""].filter(Boolean).join(", "), P, fy + 34);
+  x.fillStyle = "#ffffff"; x.font = font(500, 30); x.fillText("Integrity. Insight. Impact.", P, fy + 80);
   return new Promise((res) => cv.toBlob(res, "image/png"));
 }
 async function shareInsight({ slug, lib, c, it }) {
@@ -1523,7 +1542,7 @@ async function shareInsight({ slug, lib, c, it }) {
   let d = {};
   try { d = (await publicApi.get(`/public/libraries/${slug}/share`, { params: { flipbook_id: it?.flipbook_id, page: c.page ?? 0, title: c.title || c.headline, section: c.section || "" } })).data; } catch { /* draw from the title */ }
   const firm = d.firm || lib.brand?.name || "";
-  const blob = await drawInsight({ firm, headline: d.headline || c.title || c.headline, summary: d.summary || "", section: sectionTopic(c.section) || c.section, issue: d.issue || issueName(it), page: (c.page ?? 0) + 1, link });
+  const blob = await drawInsight({ firm, logo: lib.brand?.logo ? fileUrl(lib.brand.logo) : "", headline: d.headline || c.title || c.headline, summary: d.summary || "", section: sectionTopic(c.section) || c.section, issue: d.issue || issueName(it), page: (c.page ?? 0) + 1 });
   if (!blob) throw new Error("Could not make the image");
   const file = new File([blob], "insight.png", { type: "image/png" });
   const text = `${d.headline || c.title || c.headline}\n${link}`;
@@ -1574,7 +1593,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   // glides on to show the whole stack, or back to where the reader came from.
   const snapRef = useRef(null);
   useEffect(() => {
-    if (!compact || PHONE_STACK || reduceMotion()) return undefined;
+    if (!compact || reduceMotion()) return undefined;
     const sc = scrollerOf(snapRef.current);
     if (!sc) return undefined;
     let t = 0; let last = sc.scrollTop; let gliding = false;
@@ -1586,8 +1605,8 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         // aim for the card stack itself, with the month chips just above it, so a whole card shows
         const el = snapRef.current?.querySelector('[data-testid="space-reel"]') || snapRef.current; if (!el) return;
         const box = sc.getBoundingClientRect(); const r = el.getBoundingClientRect();
-        const off = r.top - box.top - (el === snapRef.current ? 4 : 44); const vh = box.height;
-        if (Math.abs(off) < 8 || off > vh * 0.8 || r.bottom < box.top + vh * 0.2) return; // aligned, or mostly out of view
+        const off = r.top - box.top - (el === snapRef.current ? 4 : 44) - (PHONE_STACK ? BAR_H : 0); const vh = box.height; // clear of the issue bar
+        if (Math.abs(off) < 8 || off < 0 || off > vh * 0.8) return; // aligned, already past it (never pull a reader back), or mostly out of view
         gliding = true;
         // moving down into the cards: bring the whole stack up; moving back up: return to the issue above
         sc.scrollTo({ top: off > 0 && down ? sc.scrollTop + off : off > 0 ? Math.max(0, sc.scrollTop - (vh - off)) : sc.scrollTop + off, behavior: "smooth" });
@@ -1603,6 +1622,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const slideRef = useRef(0);
   slideRef.current = slide;
   useEffect(() => { setPeek(false); setSlide(0); }, [target]);
+  useEffect(() => { if (!peek) return undefined; const t = setTimeout(() => { setPeek(false); setSlide(0); }, 6000); return () => clearTimeout(t); }, [peek]);
   useEffect(() => { setPos(0); setTarget(0); }, [first?.fid, keyNote]);
   // ease toward the target card
   useEffect(() => {
@@ -1637,14 +1657,15 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
       if (ax > ay) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
     }
     g.vy = (e.clientY - (g.ly ?? g.y)) / Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16)); g.ly = e.clientY; g.lt = e.timeStamp;
-    if (g.side) { setSlide(Math.max(-SHARE_W, Math.min(0, (g.peek ? -SHARE_W : 0) - Math.abs(dx) * (g.peek && dx > 0 ? -1 : 1)))); return; }
+    if (g.side) { setSlide(Math.max(0, Math.min(SHARE_W, (g.peek ? SHARE_W : 0) + dx))); return; }
     const d = compact ? e.clientY - g.y : e.clientX - g.x;
     if (!g.moved && Math.abs(d) > 6) { g.moved = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
     if (g.moved) { const p = g.p - d / (compact ? 380 : 250); setPos(p); setTarget(p); }
   };
   const up = () => {
     const g = drag.current; drag.current = null;
-    if (g?.side) { const open = slideRef.current < -SHARE_W / 2; setPeek(open); setSlide(open ? -SHARE_W : 0); return; }
+    if (g?.side) { const open = slideRef.current > SHARE_W / 2; setPeek(open); setSlide(open ? SHARE_W : 0); return; }
+    if (g && !g.moved && g.peek) { setPeek(false); setSlide(0); return; } // a tap on the card puts Share away
     if (!g || !g.moved) return;
     setPeek(false); setSlide(0);
     const dp = posRef.current - g.p;
@@ -1842,8 +1863,8 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
               if (!f || f.kind !== "card" || f.c?.locked) return null;
               return (
                 <button onClick={() => share(f.c, f.it)} disabled={sharing} aria-label="Share as an insight card"
-                  className="absolute right-3 top-[220px] w-14 h-14 rounded-full bg-white text-[color:var(--ink)] grid place-items-center shadow-xl transition-opacity duration-200"
-                  style={{ zIndex: 200, opacity: Math.min(1, -slide / SHARE_W), pointerEvents: peek ? "auto" : "none" }} data-testid="space-share">
+                  className="absolute left-3 top-[220px] w-14 h-14 rounded-full bg-white text-[color:var(--ink)] grid place-items-center shadow-xl transition-opacity duration-200"
+                  style={{ zIndex: 200, opacity: Math.min(1, slide / SHARE_W), pointerEvents: peek ? "auto" : "none" }} data-testid="space-share">
                   {sharing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Share2 className="w-5 h-5" />}
                 </button>
               );
@@ -1852,10 +1873,9 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         )}
         {!waiting && n > 1 && (
           <div className="px-4 pt-1 flex justify-center">
-            <button onClick={() => go(1)} className="h-8 px-3.5 rounded-full text-white/65 hover:text-white text-[12.5px] flex items-center gap-1.5" data-testid="space-next"><ChevronLeft className="w-4 h-4 rotate-90" />Swipe up for the next, sideways to share</button>
+            <button onClick={() => go(1)} className="h-8 px-3.5 rounded-full text-white/65 hover:text-white text-[12.5px] flex items-center gap-1.5" data-testid="space-next"><ChevronLeft className="w-4 h-4 rotate-90" />Swipe up for the next, right to share</button>
           </div>
         )}
-        {shelfRow}
       </section>
     );
   }
@@ -3059,9 +3079,8 @@ function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, childr
 }
 
 /* The latest issue as one compact card, so Read is on the first screen of a phone. */
-/* Phone home as stacked panels: the issue card shrinks into a slim bar that stays on top,
-   your space slides up under it and settles, and past issues then slide over your space with
-   the month dial held in place while the covers scroll beneath. */
+/* Phone: the issue card fades into a slim bar that stays on top while the page scrolls, and
+   on Past issues the month dial stays put while the covers scroll beneath it. */
 const PHONE_STACK = true;
 const BAR_H = 56;
 
@@ -3095,20 +3114,6 @@ function IssueBar({ item, p, onRead, shelf }) {
       </div>
     </div>
   );
-}
-
-/* Holds its child once its top reaches the bar, or, when it is taller than the screen,
-   once its bottom comes into view, so the whole of it can always be seen. */
-function Pin({ scroller, z = 10, children, testid }) {
-  const ref = useRef(null);
-  const [top, setTop] = useState(BAR_H);
-  useLayoutEffect(() => {
-    const fit = () => { const el = ref.current, sc = scroller.current; if (!el || !sc) return; setTop(Math.min(BAR_H, sc.clientHeight - 72 - el.offsetHeight)); };
-    fit();
-    const ro = new ResizeObserver(fit); if (ref.current) ro.observe(ref.current); if (scroller.current) ro.observe(scroller.current);
-    return () => ro.disconnect();
-  }, [scroller]);
-  return <div ref={ref} className="sticky" style={{ top, zIndex: z }} data-testid={testid}>{children}</div>;
 }
 
 function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) {
@@ -4513,39 +4518,15 @@ export default function Library({ embed = false }) {
                     onRead={(el) => fly(latest, el)} onShare={() => setShareOf({ item: latest, page: 0 })}
                     onListen={() => (isLocked(latest) ? setGate({ it: latest, page: 0, then: () => setListen({ it: latest, autoplay: true }) }) : setListen({ it: latest, autoplay: true }))} />
                   </div>
-                  {curShelf === "monthly" && (stack
-                    ? <Pin scroller={browseRef} z={10} testid="pin-space"><div className="pb-3"><TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact /></div></Pin>
-                    : <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />)}
-                  {stack && (
-                    <section className="relative z-20 mt-2 rounded-t-[28px] bg-[#0b1a2c] border-t border-white/10 shadow-[0_-24px_48px_-12px_rgba(0,0,0,0.7)] min-h-[calc(100dvh-120px)]" data-testid="stack-issues">
-                      <div className="mx-auto mt-2.5 w-10 h-1 rounded-full bg-white/20" aria-hidden="true" />
-                      <h2 className="px-4 pt-3 text-[13px] lib-cond uppercase tracking-[0.16em] text-[color:var(--mist)]">Past issues</h2>
-                      <IssueGrid key={`stack-${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact pinAt={BAR_H} />
-                      {upcoming(latest).length > 0 && <div className="px-4 pt-2"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
-                      <div className="flex justify-center pt-8 pb-4">
-                        <button onClick={() => browseRef.current?.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" })} className="h-10 px-5 rounded-full lib-glass text-[13.5px] flex items-center gap-2" data-testid="stack-top">
-                          <ArrowLeft className="w-4 h-4 rotate-90" />Back to {latest ? monthOf(latest) : "the latest issue"}</button>
-                      </div>
-                    </section>
-                  )}
-                  {!stack && upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
-                  {lib.pitch_title && (
-                    <section className="mx-4 mt-10 pt-8 border-t border-[rgba(157,184,212,0.18)] text-center" data-testid="pitch-mobile">
-                      <h2 className="text-[26px] font-light leading-[1.1] tracking-[-0.02em]">{lib.pitch_title}</h2>
-                      {lib.pitch_text && <p className="mt-3 text-[14.5px] font-light text-white/70 leading-relaxed">{lib.pitch_text}</p>}
-                      {!subscribed && <>
-                        <button onClick={() => setSubOpen("subscribe")} className="mt-5 h-11 px-6 rounded-full bg-white/[0.12] border border-white/20 text-[14.5px]" data-testid="pitch-mobile-subscribe">Get it every month</button>
-                        <p className="mt-2 text-[12.5px] text-white/45">Free. One issue a month.</p>
-                      </>}
-                    </section>
-                  )}
+                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />}
+                  {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
                   {lib.show_badge && <div className="flex justify-center pt-8"><PoweredBy slug={slug} className="flex" /></div>}
                 </div>
               ) : (
                 <div key="issues" className="lib-swap">
                   <ShelfTabs shelves={shelfList} current={curShelf} onPick={pickShelf} className="px-4 pt-4" />
                   <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
-                  <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact />
+                  <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact pinAt={PHONE_STACK ? 0 : null} />
                 </div>
               )}
             </main>
