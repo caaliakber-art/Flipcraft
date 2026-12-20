@@ -6,7 +6,8 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { api, copyText, errMsg, fileUrl } from "../lib/api";
-import { Comments, LibraryStats, Questions, Subscribers } from "../components/LibraryInsights";
+import { Comments, Questions, Subscribers } from "../components/LibraryInsights";
+import { Insights } from "../components/Insights";
 import EmailLink from "../components/EmailLink";
 import { AudioDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
 
@@ -41,7 +42,7 @@ function SharpenPages({ id }) {
 const SHELF_OPTS = [["monthly", "Monthly Communique"], ["special", "Special Communiques"], ["articles", "Articles"], ["presentations", "Presentations & Budget"]];
 const shelfOf = (i) => i.shelf || (i.special ? "special" : "monthly");
 
-const TABS = [["issues", "Issues"], ["readers", "Readers"], ["conversations", "Questions and comments"], ["stats", "Reading stats"], ["settings", "Settings and sharing"]];
+const TABS = [["issues", "Issues"], ["readers", "Readers"], ["stats", "Insights"], ["conversations", "Questions and comments"], ["settings", "Settings and sharing"]];
 
 export default function LibraryEditor() {
   const { id } = useParams();
@@ -236,7 +237,7 @@ export default function LibraryEditor() {
         <Subscribers id={id} title={lib.title} slug={lib.slug} />
         )}
 
-        {tab === "stats" && <LibraryStats id={id} />}
+        {tab === "stats" && <Insights id={id} onOpenReaders={() => setTab("readers")} />}
 
         {tab === "conversations" && (
         <div className="space-y-8">

@@ -1304,6 +1304,148 @@ async def library_stats(lid: str, ohash: str = Depends(require_owner)):
     }
 
 
+# ---------------------------------------------------------------- insights
+# One page that answers what the firm wants to know: is each issue landing, who reads,
+# what they care about, and who to talk to next. Built from what the site already records.
+def section_at(toc: list, page: int) -> tuple:
+    """The (section, title) a page belongs to: the last contents entry at or before it."""
+    best = ("", "")
+    for sec in toc or []:
+        for it in sec.get("items", []):
+            if int(it.get("page", 0)) <= page:
+                best = (sec.get("section", ""), it.get("title", ""))
+    return best
+
+
+@api.get("/libraries/{lid}/insights")
+async def library_insights(lid: str, ohash: str = Depends(require_manager)):
+    lib = await owned_library(lid, ohash)
+    items = [i for i in sort_items(lib.get("items", []))]
+    meta = {i["flipbook_id"]: i for i in items}
+    ids = list(meta)
+    books = {b["id"]: b async for b in db.flipbooks.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "toc": 1, "page_count": 1})}
+    stats = {x["flipbook_id"]: x async for x in db.stats.find({"flipbook_id": {"$in": ids}}, {"_id": 0})}
+    vis: Dict[str, list] = {}
+    async for v in db.visitors.find({"flipbook_id": {"$in": ids}}, {"_id": 0, "flipbook_id": 1, "visitor": 1, "pages": 1, "seconds": 1}):
+        vis.setdefault(v["flipbook_id"], []).append(v)
+    useful: Dict[str, int] = {}
+    async for r in db.reactions.find({"flipbook_id": {"$in": ids}}, {"_id": 0, "flipbook_id": 1}):
+        useful[r["flipbook_id"]] = useful.get(r["flipbook_id"], 0) + 1
+    now = datetime.now(timezone.utc)
+    ago = lambda d: (now - timedelta(days=d)).isoformat()
+
+    # each issue: who opened it, how far they got, how long they stayed
+    issues, sections, pages_by = [], {}, []
+    for fid in ids:
+        it, st, vs, b = meta[fid], stats.get(fid, {}), vis.get(fid, []), books.get(fid, {})
+        pc = max(1, int(b.get("page_count") or 1))
+        through = [min(1.0, len(v.get("pages", [])) / pc) for v in vs]
+        for p, n in (st.get("pages") or {}).items():
+            sec, title = section_at(b.get("toc", []), int(p))
+            if sec:
+                sections[sec] = sections.get(sec, 0) + n
+            pages_by.append({"flipbook_id": fid, "issue": issue_name(it), "page": int(p), "views": n, "section": sec, "title": title})
+        issues.append({"flipbook_id": fid, "label": issue_name(it), "date": it.get("date", ""), "shelf": shelf_of(it),
+                       "readers": len(vs), "opens": st.get("views", 0), "pages": pc,
+                       "readthrough": round(100 * sum(through) / len(through)) if through else 0,
+                       "finished": sum(1 for t in through if t >= 0.8),
+                       "avg_seconds": round(sum(v.get("seconds", 0) for v in vs) / len(vs)) if vs else 0,
+                       "useful": useful.get(fid, 0)})
+    monthly = sorted([i for i in issues if i["shelf"] == "monthly"], key=lambda i: i["date"], reverse=True)
+    latest, prev = (monthly + [None, None])[:2]
+
+    # opens per day, 90 days
+    span = [(now.date() - timedelta(days=i)).isoformat() for i in range(89, -1, -1)]
+    days = {d: 0 for d in span}
+    regions, channels = {}, {}
+    for st in stats.values():
+        for d, n in (st.get("days") or {}).items():
+            if d in days:
+                days[d] += n
+        for k, n in (st.get("regions") or {}).items():
+            regions[k] = regions.get(k, 0) + n
+        for k, n in (st.get("channels") or {}).items():
+            channels[k] = channels.get(k, 0) + n
+
+    # the people the firm knows
+    subs = await db.subscribers.find({"library_id": lid}, {"_id": 0, "id": 1, "name": 1, "organisation": 1, "email": 1, "industry": 1, "industries": 1,
+                                                          "describes": 1, "password_hash": 1, "personal": 1, "source": 1, "wants_credentials": 1,
+                                                          "status": 1, "created_at": 1, "interests": 1}).to_list(5000)
+    reads: Dict[str, dict] = {}
+    async for r in db.readlog.find({"library_id": lid}, {"_id": 0, "sid": 1, "opens": 1, "pages": 1, "last": 1}):
+        x = reads.setdefault(r["sid"], {"opens": 0, "pages": 0, "issues": 0, "last": ""})
+        x["opens"] += r.get("opens", 0); x["pages"] += len(r.get("pages", [])); x["issues"] += 1
+        x["last"] = max(x["last"], r.get("last") or "")
+    asked: Dict[str, int] = {}
+    q30 = q_prev = 0
+    uncovered: Dict[str, dict] = {}
+    async for a in db.asks.find({"library_id": lid}, {"_id": 0, "sid": 1, "question": 1, "covered": 1, "created_at": 1, "follow_up": 1}):
+        if a.get("sid"):
+            asked[a["sid"]] = asked.get(a["sid"], 0) + 1
+        at = a.get("created_at", "")
+        if at >= ago(30):
+            q30 += 1
+        elif at >= ago(60):
+            q_prev += 1
+        if a.get("covered") is False and not a.get("follow_up"):
+            k = " ".join(a["question"].lower().split())[:140]
+            u = uncovered.setdefault(k, {"question": a["question"], "times": 0, "last": ""})
+            u["times"] += 1; u["last"] = max(u["last"], at)
+    registered = [x for x in subs if x.get("password_hash")]
+    inds: Dict[str, int] = {}
+    for x in subs:
+        for i in personal.industries_of(x):
+            inds[i] = inds.get(i, 0) + 1
+    describes = {"one": 0, "group": 0, "adviser": 0}
+    for x in registered:
+        describes[describes_of(x)] = describes.get(describes_of(x), 0) + 1
+    followed: Dict[str, int] = {}
+    for x in subs:
+        for t in x.get("interests") or []:
+            followed[t] = followed.get(t, 0) + 1
+
+    # who to talk to: known readers who keep coming back or asked, and nobody has contacted yet
+    def heat(x):
+        r = reads.get(x["id"], {})
+        return r.get("opens", 0) + 2 * r.get("issues", 0) + 3 * asked.get(x["id"], 0) + (5 if x.get("source") == "ask" or x.get("wants_credentials") else 0)
+    warm = sorted((x for x in subs if x.get("status", "new") == "new" and heat(x) > 0), key=heat, reverse=True)[:6]
+    people = len({v["visitor"] for vs in vis.values() for v in vs})
+    deep = len({v["visitor"] for vs in vis.values() for v in vs if len(v.get("pages", [])) >= 3})
+    return {
+        "latest": latest, "prev": prev,
+        "kpis": {
+            "readers_latest": latest["readers"] if latest else 0, "readers_prev": prev["readers"] if prev else None,
+            "readthrough_latest": latest["readthrough"] if latest else 0, "readthrough_prev": prev["readthrough"] if prev else None,
+            "registered": len(registered), "registered_new": sum(1 for x in registered if (x.get("created_at") or "") >= ago(30)),
+            "questions_30": q30, "questions_prev": q_prev,
+            "personal": sum(1 for x in subs if x.get("personal")),
+        },
+        "issues": sorted(issues, key=lambda i: i["date"]),
+        "days": [{"date": d, "opens": days[d]} for d in span],
+        "funnel": [
+            {"step": "Opened an issue", "n": people},
+            {"step": "Read 3 or more pages", "n": deep},
+            {"step": "Gave their name", "n": len(subs)},
+            {"step": "Registered", "n": len(registered)},
+            {"step": "Asked a question", "n": sum(1 for x in subs if asked.get(x["id"]))},
+            {"step": "Asked to talk to the firm", "n": sum(1 for x in subs if x.get("source") == "ask" or x.get("wants_credentials"))},
+        ],
+        "industries": sorted(({"name": k, "n": n} for k, n in inds.items()), key=lambda r: -r["n"])[:10],
+        "describes": describes,
+        "regions": sorted(({"name": k, "n": n} for k, n in regions.items()), key=lambda r: -r["n"])[:8],
+        "channels": sorted(({"name": k, "n": n} for k, n in channels.items()), key=lambda r: -r["n"]),
+        "sections": sorted(({"name": k, "n": n} for k, n in sections.items()), key=lambda r: -r["n"])[:8],
+        "followed": sorted(({"name": k, "n": n} for k, n in followed.items()), key=lambda r: -r["n"])[:8],
+        "top_pages": sorted(pages_by, key=lambda r: -r["views"])[:8],
+        "unanswered": sorted(uncovered.values(), key=lambda u: (-u["times"], u["last"]))[:8],
+        "warm": [{"id": x["id"], "name": x.get("name", ""), "organisation": x.get("organisation", ""), "email": x.get("email", ""),
+                  "industries": personal.industries_of(x), "issues": reads.get(x["id"], {}).get("issues", 0),
+                  "opens": reads.get(x["id"], {}).get("opens", 0), "asked": asked.get(x["id"], 0),
+                  "wants_talk": x.get("source") == "ask" or bool(x.get("wants_credentials")),
+                  "last": reads.get(x["id"], {}).get("last", "") or x.get("created_at", "")} for x in warm],
+    }
+
+
 # ---------------------------------------------------------------- "Was this useful?"
 class UsefulIn(BaseModel):
     flipbook_id: str = Field(max_length=40)
