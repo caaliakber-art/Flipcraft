@@ -1636,7 +1636,7 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests")
 
 
 @api.get("/backup")
@@ -3493,6 +3493,10 @@ async def reader_space(slug: str, fid: Optional[str] = None, industry: Optional[
     known = known_reader(lib, x_reader)
     out = {**base, "describes": describes, "keys": keys, "known": known}
     if sub and sub.get("personal") and fid == pub:
+        tn = await db.team_notes.find_one({"library_id": lib["id"], "flipbook_id": fid, "sid": sub["id"], "status": "published"}, {"_id": 0})
+        if tn and tn.get("text"):
+            out["team_note"] = {"text": tn["text"], "by": tn.get("by_name", ""), "title": tn.get("by_title", ""), "at": tn.get("published_at", "")}
+    if sub and sub.get("personal") and fid == pub:
         got = await personal_get(lib, fid, sub, toc)
         if got and got["status"] == "preparing":
             return {**out, "status": "preparing", "edition": "personal", "cards": []}
@@ -3641,6 +3645,184 @@ async def personal_card(lid: str, sid: str, fid: str, body: LensCard, ohash: str
     edit_card(card, body)
     await db.lens_personal.update_one(where, {"$set": {"cards": doc["cards"], "edited_at": now_iso()}})
     return await db.lens_personal.find_one(where, {"_id": 0})
+
+
+# ---------------------------------------------------------------- before the next issue, and the team's notes
+# What readers asked, commented on and read since the last issue, for the communique team to
+# weigh before they write the next one. Counts and questions only: no reader's name or email,
+# so every colleague can see it.
+BRIEF_DAYS = 45
+
+
+async def brief_inputs(lib: dict) -> dict:
+    lid = lib["id"]
+    pub = await public_fid_of(lib)
+    since = (datetime.now(timezone.utc) - timedelta(days=BRIEF_DAYS)).isoformat()
+    asked: Dict[str, dict] = {}
+    async for a in db.asks.find({"library_id": lid, "created_at": {"$gte": since}}, {"_id": 0, "question": 1, "covered": 1, "created_at": 1, "follow_up": 1}):
+        if a.get("follow_up"):
+            continue
+        k = " ".join(a["question"].lower().split())[:140]
+        x = asked.setdefault(k, {"question": a["question"], "times": 0, "answered": True, "topic": next(iter(personal.topics_in(a["question"])), ""), "last": ""})
+        x["times"] += 1
+        x["answered"] = x["answered"] and a.get("covered") is not False
+        x["last"] = max(x["last"], a.get("created_at", ""))
+    questions = sorted(asked.values(), key=lambda q: (q["answered"], -q["times"], q["last"]))[:25]
+    roots = await db.comments.find({"library_id": lid, "author_kind": "reader", "parent": None, "created_at": {"$gte": since},
+                                    "status": {"$in": ["live", "pending"]}}, {"_id": 0, "id": 1, "flipbook_id": 1, "page": 1, "body": 1, "created_at": 1}).sort("created_at", -1).to_list(200)
+    answered = {c["parent"] async for c in db.comments.find({"parent": {"$in": [r["id"] for r in roots]}, "author_kind": "staff"}, {"_id": 0, "parent": 1})}
+    tocs = {b["id"]: b.get("toc", []) async for b in db.flipbooks.find({"id": {"$in": list({r["flipbook_id"] for r in roots} | {pub} if pub else {r["flipbook_id"] for r in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
+    comments, areas = [], {}
+    for r in roots:
+        sec, title = section_at(tocs.get(r["flipbook_id"], []), r.get("page", 0))
+        areas[sec or "Other"] = areas.get(sec or "Other", 0) + 1
+        comments.append({"area": sec, "topic": title, "text": r["body"][:240], "answered": r["id"] in answered, "at": r["created_at"]})
+    read_most = []
+    if pub:
+        st = await db.stats.find_one({"flipbook_id": pub}, {"_id": 0, "pages": 1}) or {}
+        secs: Dict[str, int] = {}
+        for p, n in (st.get("pages") or {}).items():
+            sec, _ = section_at(tocs.get(pub, []), int(p))
+            if sec:
+                secs[sec] = secs.get(sec, 0) + n
+        read_most = [{"section": k, "views": v} for k, v in sorted(secs.items(), key=lambda kv: -kv[1])]
+    follows: Dict[str, int] = {}
+    inds: Dict[str, int] = {}
+    personal_n = 0
+    async for s in db.subscribers.find({"library_id": lid}, {"_id": 0, "interests": 1, "industry": 1, "industries": 1, "personal": 1}):
+        for t in s.get("interests", []) or []:
+            follows[t] = follows.get(t, 0) + 1
+        for i in personal.industries_of(s):
+            if i != "Other":
+                inds[i] = inds.get(i, 0) + 1
+        personal_n += 1 if s.get("personal") else 0
+    top = lambda d, n: [{"name": k, "readers": v} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:n]]
+    item = next((i for i in lib.get("items", []) if i["flipbook_id"] == pub), None)
+    return {"since": since[:10], "days": BRIEF_DAYS, "issue": issue_name(item) if item else "", "questions": questions, "comments": comments[:30],
+            "comment_areas": top(areas, 10), "read_most": read_most[:10], "follows": top(follows, 12), "industries": top(inds, 12), "personal_readers": personal_n}
+
+
+@api.get("/libraries/{lid}/brief")
+async def next_issue_brief(lid: str, authorization: Optional[str] = Header(None)):
+    ohash = await require_owner(authorization)
+    lib = await owned_library(lid, ohash)
+    out = await brief_inputs(lib)
+    saved = await db.briefs.find_one({"library_id": lid}, {"_id": 0}) or {}
+    return {**out, "themes": saved.get("themes", []), "themes_at": saved.get("made_at", ""), "can_draft": bool(lens_mod.key())}
+
+
+@api.post("/libraries/{lid}/brief/themes")
+async def next_issue_themes(lid: str, authorization: Optional[str] = Header(None)):
+    ohash = await require_owner(authorization)
+    lib = await owned_library(lid, ohash)
+    if await over_limit(f"themes:{lid}", 12, 86400):
+        raise HTTPException(status_code=429, detail="That's enough drafts for today. Edit the last one, or try again tomorrow.")
+    b = await brief_inputs(lib)
+    themes = await lens_mod.write_themes(await firm_of(lib), [q["question"] for q in b["questions"]], [c["text"] for c in b["comments"]],
+                                         [r["section"] for r in b["read_most"]], [f["name"] for f in b["follows"]])
+    if not themes:
+        raise HTTPException(status_code=503, detail="Couldn't draft themes just now. Try again in a minute.")
+    await db.briefs.update_one({"library_id": lid}, {"$set": {"themes": themes, "made_at": now_iso()}}, upsert=True)
+    return {"themes": themes, "themes_at": now_iso()}
+
+
+# A short note each month from one colleague to each Personal edition reader, shown at the top
+# of their space. Drafted from what that reader asked and read, then edited and signed by the
+# colleague: nothing reaches the reader until someone publishes it.
+class NoteIn(BaseModel):
+    text: str = Field("", max_length=1200)
+    publish: bool = False
+
+
+async def note_context(lib: dict, sub: dict, pub: Optional[str]) -> dict:
+    since = (datetime.now(timezone.utc) - timedelta(days=BRIEF_DAYS)).isoformat()
+    labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
+    asked = [a["question"] async for a in db.asks.find({"library_id": lib["id"], "sid": sub["id"], "created_at": {"$gte": since}},
+                                                        {"_id": 0, "question": 1}).sort("created_at", -1).limit(15)]
+    read = [labels[r["flipbook_id"]] async for r in db.readlog.find({"sid": sub["id"]}, {"_id": 0, "flipbook_id": 1}).sort("last", -1).limit(8)
+            if r.get("flipbook_id") in labels]
+    said = [c["body"][:200] async for c in db.comments.find({"library_id": lib["id"], "sid": sub["id"], "created_at": {"$gte": since}},
+                                                            {"_id": 0, "body": 1}).sort("created_at", -1).limit(8)]
+    cards = []
+    if pub:
+        doc = await db.lens_personal.find_one({"library_id": lib["id"], "flipbook_id": pub, "sid": sub["id"]}, {"_id": 0, "cards": 1}) or {}
+        cards = [c["headline"] for c in lens_mod.for_readers(doc.get("cards", []), 5)]
+    return {"asked": asked, "read": read, "commented": said, "cards": cards}
+
+
+async def firm_of(lib: dict) -> str:
+    return (await get_brand(lib["owner_hash"]) or {}).get("name") or "the firm"
+
+
+def note_view(n: Optional[dict]) -> Optional[dict]:
+    if not n:
+        return None
+    return {k: n.get(k, "") for k in ("text", "status", "by_name", "by_title", "updated_at", "published_at", "drafted")}
+
+
+@api.get("/libraries/{lid}/notes")
+async def team_notes(lid: str, ohash: str = Depends(require_manager)):
+    lib = await owned_library(lid, ohash)
+    pub = await public_fid_of(lib)
+    item = next((i for i in lib.get("items", []) if i["flipbook_id"] == pub), None)
+    subs = await db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0}).to_list(200)
+    notes = {n["sid"]: n async for n in db.team_notes.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0})} if pub else {}
+    out = []
+    for s in sorted(subs, key=lambda s: s.get("name", "").lower()):
+        out.append({"sid": s["id"], **reader_brief(s), "context": await note_context(lib, s, pub), "note": note_view(notes.get(s["id"]))})
+    return {"issue": issue_name(item) if item else "", "fid": pub, "readers": out, "can_draft": bool(lens_mod.key())}
+
+
+async def personal_reader(lid: str, sid: str) -> dict:
+    sub = await db.subscribers.find_one({"library_id": lid, "id": sid}, {"_id": 0})
+    if not sub or not sub.get("personal"):
+        raise HTTPException(status_code=404, detail="Notes are for Personal edition readers")
+    return sub
+
+
+@api.post("/libraries/{lid}/notes/{sid}/draft")
+async def team_note_draft(lid: str, sid: str, authorization: Optional[str] = Header(None)):
+    ohash = await require_manager(authorization)
+    user, m = await caller(authorization)
+    lib = await owned_library(lid, ohash)
+    sub = await personal_reader(lid, sid)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    if await over_limit(f"note:{lid}", 120, 86400):
+        raise HTTPException(status_code=429, detail="That's enough drafts for today. Write this one by hand, or try again tomorrow.")
+    item = next(i for i in lib["items"] if i["flipbook_id"] == pub)
+    ctx = await note_context(lib, sub, pub)
+    text = await lens_mod.write_note(await firm_of(lib), issue_name(item), reader_brief(sub), ctx["asked"], ctx["read"] + ctx["cards"], ctx["commented"],
+                                     user.get("name", ""), m.get("title", ""))
+    if not text:
+        raise HTTPException(status_code=503, detail="Couldn't draft a note just now. Write it by hand, or try again in a minute.")
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    cur = await db.team_notes.find_one(where, {"_id": 0}) or {}
+    await db.team_notes.update_one(where, {"$set": {"drafted": text, "updated_at": now_iso(), **({} if cur.get("status") == "published" else {"text": text, "status": "draft"})},
+                                           "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"note": note_view(await db.team_notes.find_one(where, {"_id": 0})), "draft": text}
+
+
+@api.put("/libraries/{lid}/notes/{sid}")
+async def team_note_save(lid: str, sid: str, body: NoteIn, authorization: Optional[str] = Header(None)):
+    ohash = await require_manager(authorization)
+    user, m = await caller(authorization)
+    lib = await owned_library(lid, ohash)
+    await personal_reader(lid, sid)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    text = body.text.strip()
+    if body.publish and not text:
+        raise HTTPException(status_code=400, detail="Write the note before showing it")
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    upd = {"text": text, "updated_at": now_iso(), "by_uid": user["id"], "by_name": user.get("name", ""), "by_title": m.get("title", ""),
+           "status": "published" if body.publish else "draft"}
+    if body.publish:
+        upd["published_at"] = now_iso()
+    await db.team_notes.update_one(where, {"$set": upd, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"note": note_view(await db.team_notes.find_one(where, {"_id": 0}))}
 
 
 # ---------------------------------------------------------------- audio briefings

@@ -252,3 +252,74 @@ async def write_share(page_text: str, title: str, section: str, firm: str) -> di
             except Exception as e:  # try the next model
                 logger.warning("Share card %s: %s", model, e)
     return {}
+
+
+# ---------------------------------------------------------------- the team's side of a personal edition
+# Two things a colleague reads, corrects and owns before anything reaches a reader: themes for
+# the next issue, from what readers asked and read, and a short monthly note to one reader.
+# Neither is ever a pitch: no services, no offers, no "call us".
+SALES = re.compile(r"\b(our services|services|engage(ment)?|offer(ing)?s?|proposal|fees?|discount|book a (call|meeting)|schedule a (call|meeting)|"
+                   r"reach out|get in touch|contact us|happy to help|we can help|let us help|assist you with)\b", re.I)
+THEMES_SCHEMA = {"type": "OBJECT", "properties": {"themes": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+    "title": {"type": "STRING"}, "why": {"type": "STRING"}}, "required": ["title", "why"]}}}, "required": ["themes"]}
+NOTE_SCHEMA = {"type": "OBJECT", "properties": {"note": {"type": "STRING"}}, "required": ["note"]}
+
+
+def plain(text: str) -> bool:
+    return bool(text.strip()) and not SALES.search(text)
+
+
+async def _json(system: str, user: str, schema: dict, tokens: int = 900) -> List[dict]:
+    """Every model's answer in turn, parsed, so the caller can keep the first that passes its checks."""
+    if not key():
+        return []
+    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user[:12000]}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": tokens, "responseMimeType": "application/json", "responseSchema": schema}}
+    out = []
+    async with httpx.AsyncClient(timeout=50) as client:
+        for model in MODELS:
+            try:
+                r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
+                if r.status_code != 200:
+                    continue
+                parts = r.json()["candidates"][0]["content"]["parts"]
+                data = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+                out.append({**data, "model": model})
+            except Exception as e:  # try the next model
+                logger.warning("Team draft %s: %s", model, e)
+    return out
+
+
+async def write_themes(firm: str, asked: List[str], comments: List[str], read_most: List[str], following: List[str]) -> List[dict]:
+    """Up to six themes the readers' own questions and reading point to, for the team to weigh."""
+    system = (f"You help the editorial team of {firm}'s monthly communique, a newsletter for clients of a firm of chartered accountants in India, "
+              "plan the next issue. From what readers asked, commented on and read, suggest at most six themes the next issue could explain. "
+              "title: at most 10 words. why: at most 30 words, naming the reader questions or reading behind it. "
+              "Only themes the inputs support. Write as an editor; never suggest selling, offering services or contacting readers.")
+    user = ("READER QUESTIONS\n" + "\n".join(f"- {q}" for q in asked[:40]) + "\n\nREADER COMMENTS\n" + "\n".join(f"- {c}" for c in comments[:25]) +
+            "\n\nMOST READ SECTIONS\n" + ", ".join(read_most[:10]) + "\n\nTOPICS READERS FOLLOW\n" + ", ".join(following[:12]))
+    for data in await _json(system, user, THEMES_SCHEMA):
+        themes = [{"title": clip_words(str(t.get("title", "")), 12)[:120], "why": clip_words(str(t.get("why", "")), 36)[:260]}
+                  for t in data.get("themes", []) if isinstance(t, dict)]
+        themes = [t for t in themes if t["title"] and plain(t["title"] + " " + t["why"])]
+        if themes:
+            return themes[:6]
+    return []
+
+
+async def write_note(firm: str, issue: str, reader: dict, asked: List[str], read: List[str], commented: List[str], signer: str, title: str) -> str:
+    """A first draft of a short monthly note from one colleague to one reader. The colleague edits it before it is shown."""
+    who = ", ".join(x for x in (reader.get("name"), reader.get("designation"), reader.get("organisation")) if x)
+    inds = ", ".join(reader.get("industries", []) or [])
+    system = (f"You draft a short monthly note from {signer}{', ' + title if title else ''} at {firm}, a firm of chartered accountants in India, "
+              f"to one reader of the firm's monthly communique ({issue}). The colleague will edit it before the reader sees it. "
+              "At most 90 words, warm and plain, first person singular, addressed to the reader by first name. "
+              "Pick up what they asked or read this month and point to what in this issue bears on it, or say what the team is watching for them. "
+              "Never sell: no services, offers, fees, meetings or calls, no 'reach out' or 'get in touch'. No sign-off line; the name is added below.")
+    user = (f"READER: {who}\nINDUSTRIES: {inds}\n\nASKED THIS MONTH\n" + "\n".join(f"- {q}" for q in asked[:15]) +
+            "\n\nREAD\n" + "\n".join(f"- {r}" for r in read[:15]) + "\n\nCOMMENTED\n" + "\n".join(f"- {c}" for c in commented[:8]))
+    for data in await _json(system, user, NOTE_SCHEMA, 500):
+        note = clip_words(str(data.get("note", "")).strip(), 100)
+        if plain(note):
+            return note[:900]
+    return ""
