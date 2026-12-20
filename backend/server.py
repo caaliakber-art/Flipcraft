@@ -200,6 +200,25 @@ async def public_fid_of(lib: dict) -> Optional[str]:
     return next((i["flipbook_id"] for i in monthly if i["flipbook_id"] in ready), None)
 
 
+def known_reader(lib: dict, token: Optional[str]) -> bool:
+    """A registered reader of this library (or a library that keeps nothing back)."""
+    if not gate_on(lib):
+        return True
+    c = read_reader(token)
+    return bool(c and c.get("lib") == lib["id"])
+
+
+LENS_SAMPLE = 1  # industry briefs a visitor reads in full before registering
+
+
+def lens_preview(cards: List[dict], known: bool) -> List[dict]:
+    """Registered readers get every brief. A visitor reads the most relevant one in full and
+    sees the headlines of the rest, so they know what registering brings."""
+    if known:
+        return cards
+    return [c if i < LENS_SAMPLE else {**c, "brief": "", "locked": True} for i, c in enumerate(cards)]
+
+
 async def gate_for(fid: str, reader: Optional[str]) -> Optional[dict]:
     """The library that locks this issue for this visitor, or None if they may read it."""
     lib = await db.libraries.find_one({"items.flipbook_id": fid, "is_deleted": False}, {"_id": 0})
@@ -2154,6 +2173,11 @@ class RegisterIn(BaseModel):
     email: str = Field(min_length=5, max_length=200)
     password: str = Field(min_length=8, max_length=200)
     website: str = Field("", max_length=200)  # honeypot
+    # optional, when registering from "Your own edition"
+    organisation: str = Field("", max_length=160)
+    industries: List[str] = Field(default_factory=list, max_length=6)
+    interests: List[str] = Field(default_factory=list, max_length=12)
+    newsletter: bool = False
 
 
 async def has_private(lid: str, sid: str) -> bool:
@@ -2191,8 +2215,25 @@ async def reader_register(slug: str, body: RegisterIn, request: Request):
         raise HTTPException(status_code=409, detail="This email already has a desk. Open it on the device you used before, then add a password there.")
     pw = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     doc = {"name": name, "reader": True, "password_hash": pw, "updated_at": now_iso()}
-    insert = {"id": uuid.uuid4().hex[:12], "owner_hash": lib["owner_hash"], "created_at": now_iso(), "source": "register", "reader_since": now_iso(), "status": "new", "newsletter": False}
-    await db.subscribers.update_one({"library_id": lib["id"], "email": email}, {"$set": doc, "$setOnInsert": insert}, upsert=True)
+    if body.organisation.strip():
+        doc["organisation"] = body.organisation.strip()
+    inds = personal.clean_industries(body.industries)
+    if inds:
+        doc["industry"], doc["industries"] = inds[0], inds
+    insert = {"id": uuid.uuid4().hex[:12], "owner_hash": lib["owner_hash"], "created_at": now_iso(), "source": "register", "reader_since": now_iso()}
+    if not prev:
+        insert["status"] = "new"
+    if body.newsletter:
+        doc["newsletter"] = True
+        if prev and prev.get("status") == "unsubscribed":
+            doc["status"] = "new"
+    elif not prev:
+        insert["newsletter"] = False
+    upd = {"$set": doc, "$setOnInsert": insert}
+    interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
+    if interests:
+        upd["$addToSet"] = {"interests": {"$each": interests}}
+    await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
     return {"token": make_reader_token(sub["id"], lib["id"], own=True), "name": name, "mode": "join"}
 
@@ -2899,10 +2940,11 @@ async def lens_public(slug: str, industry: str, fid: Optional[str] = None, x_rea
         return {"status": "off", "industry": industry, "fid": fid, "cards": []}
     doc = await db.lens.find_one({"library_id": lib["id"], "flipbook_id": fid, "industry": industry}, {"_id": 0}) or {}
     fresh = doc.get("cards") and doc.get("toc_hash") == lens_mod.toc_hash(fb.get("toc", []))
+    known = known_reader(lib, x_reader)
     if fresh and doc.get("status") != "writing":
-        return {"status": "ready", "industry": industry, "fid": fid, "cards": lens_mod.for_readers(doc["cards"])}
+        return {"status": "ready", "industry": industry, "fid": fid, "known": known, "cards": lens_preview(lens_mod.for_readers(doc["cards"]), known)}
     if doc.get("status") == "writing" and _ago(doc.get("started_at")) < 180:
-        return {"status": "preparing", "industry": industry, "fid": fid, "cards": lens_mod.for_readers(doc.get("cards") or []) if fresh else []}
+        return {"status": "preparing", "industry": industry, "fid": fid, "known": known, "cards": lens_preview(lens_mod.for_readers(doc.get("cards") or []), known) if fresh else []}
     if doc.get("status") == "failed" and _ago(doc.get("failed_at")) < 600:
         return {"status": "off", "industry": industry, "fid": fid, "cards": []}
     if await over_limit(f"lens:{lib['id']}", LENS_PER_DAY, 86400):

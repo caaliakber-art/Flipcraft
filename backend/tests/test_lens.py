@@ -95,6 +95,10 @@ def test_lens_api_writes_once_and_staff_can_edit(monkeypatch):
         assert c.put(f"{base}/card", json={"industry": "Real estate and construction", "idx": 0, "brief": "Edited brief."}).status_code == 200
         c.put(f"{base}/card", json={"industry": "Real estate and construction", "idx": 2, "hidden": False})
         r = c.get("/api/public/libraries/comm/lens", params={"industry": "Real estate and construction"}).json()
+        # a visitor reads the first brief in full and sees the headline of the rest
+        assert [x["brief"] for x in r["cards"]] == ["Edited brief.", ""] and r["cards"][1]["locked"] and calls == ["Real estate and construction"]
+        tok = c.post("/api/public/libraries/comm/register", json={"name": "Asha", "email": "asha@example.com", "password": "longpassword"}).json()["token"]
+        r = c.get("/api/public/libraries/comm/lens", params={"industry": "Real estate and construction"}, headers={"X-Reader": tok}).json()
         assert [x["brief"] for x in r["cards"]] == ["Edited brief.", "Mining royalty."] and calls == ["Real estate and construction"]
         assert c.get(base).json()["sets"][0]["industry"] == "Real estate and construction"
     finally:
