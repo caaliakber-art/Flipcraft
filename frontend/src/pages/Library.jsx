@@ -797,10 +797,31 @@ function IndustrySelect({ lib, value, onChange, className }) {
   );
 }
 
+/* Up to three industries, picked like topics. "Other" is left off: it gives the page nothing to work with. */
+function IndustryPicker({ lib, value, onChange }) {
+  const all = (lib.industries || []).filter((x) => x !== "Other");
+  const [more, setMore] = useState(false);
+  if (!all.length) return null;
+  const full = value.length >= 3;
+  const quick = [...LENS_QUICK, "Trading and distribution", "Infrastructure and logistics"];
+  const shown = more ? all : all.filter((x) => quick.includes(x) || value.includes(x));
+  return (
+    <div className="flex flex-wrap gap-2" data-testid="industry-picker">
+      {shown.map((x) => {
+        const on = value.includes(x);
+        return <button type="button" key={x} disabled={!on && full} onClick={() => onChange(on ? value.filter((v) => v !== x) : [...value, x])} aria-pressed={on}
+          className={`h-8 px-3 rounded-full text-[13px] transition-colors disabled:opacity-35 ${on ? "bg-[color:var(--mist)] text-[color:var(--ink)]" : "border border-white/15 text-white/80 hover:bg-white/10"}`}>{on && <Check className="inline w-3.5 h-3.5 mr-1 -mt-0.5" />}{x}</button>;
+      })}
+      {!more && shown.length < all.length && <button type="button" onClick={() => setMore(true)} className="h-8 px-3 rounded-full text-[13px] text-[color:var(--mist)] hover:bg-white/10" data-testid="industry-more">{all.length - shown.length} more industries</button>}
+    </div>
+  );
+}
+
 function GateDialog({ slug, lib, item, topics = [], personalise = false, onClose, onDone }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "us";
   const [f, setF] = useState({ name: "", email: "", organisation: "", website: "" });
-  const [industry, setIndustry] = useState("");
+  // an industry already picked on the "in short" cards carries over
+  const [industries, setIndustries] = useState(() => { try { const x = localStorage.getItem(LENS_KEY(slug)); return x && lib.industries?.includes(x) ? [x] : []; } catch { return []; } });
   const [interests, setInterests] = useState([]);
   const [news, setNews] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -810,7 +831,7 @@ function GateDialog({ slug, lib, item, topics = [], personalise = false, onClose
     e.preventDefault();
     setBusy(true);
     try {
-      const { data } = await publicApi.post(`/public/libraries/${slug}/reader`, { ...f, industry, interests, newsletter: news });
+      const { data } = await publicApi.post(`/public/libraries/${slug}/reader`, { ...f, industry: industries[0] || "", industries, interests, newsletter: news });
       const r = { token: data.token, name: data.name };
       try { localStorage.setItem(READER_KEY(slug), JSON.stringify(r)); if (news) localStorage.setItem(SUB_KEY(slug), "1"); } catch { /* private mode */ }
       onDone(r, news);
@@ -841,10 +862,13 @@ function GateDialog({ slug, lib, item, topics = [], personalise = false, onClose
           <input required value={f.name} onChange={set("name")} placeholder="Your name" autoComplete="name" className={field} data-testid="gate-name" />
           <input required type="email" value={f.email} onChange={set("email")} placeholder="Work email" autoComplete="email" className={field} data-testid="gate-email" />
         </div>
-        <div className="grid sm:grid-cols-2 gap-3">
-          <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
-          <IndustrySelect lib={lib} value={industry} onChange={setIndustry} className={field} />
-        </div>
+        <input value={f.organisation} onChange={set("organisation")} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
+        {lib.industries?.length > 0 && (
+          <div>
+            <p className="text-[13px] text-white/55 mb-2">Your industry (up to 3): each update, retold in a few lines for a business like yours</p>
+            <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
+          </div>
+        )}
         {topics.length > 0 && (
           <div>
             <p className="text-[13px] text-white/55 mb-2">{personalise ? "Topics you follow" : "Topics you follow (optional): we'll put these first for you"}</p>
@@ -862,7 +886,7 @@ function GateDialog({ slug, lib, item, topics = [], personalise = false, onClose
 
 /* A known reader changing what comes first for them. */
 function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
-  const [industry, setIndustry] = useState(profile?.industry || "");
+  const [industries, setIndustries] = useState(() => profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []);
   const [interests, setInterests] = useState(() => [...(profile?.interests || []), ...(profile?.also || []).filter((t) => !(profile?.interests || []).includes(t))]);
   const [busy, setBusy] = useState(false);
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
@@ -872,7 +896,7 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
   const all = [...topics, ...interests.filter((t) => !topics.some(([x]) => x.toLowerCase() === t.toLowerCase())).map((t) => [t, 0])];
   const save = async (e) => {
     e.preventDefault(); setBusy(true);
-    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industry, interests }); onSaved(data); onClose(); toast.success("Saved. Your topics now come first."); }
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industries, interests }); onSaved(data); onClose(); toast.success("Saved. Your topics now come first."); }
     catch (err) { toast.error(errMsg(err)); setBusy(false); }
   };
   return (
@@ -886,8 +910,13 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
           <p className="mt-2 text-[14px] text-white/60 leading-relaxed">Pick the subjects you follow. They lead every visit, in the dates to act on, and in your short audio briefing.</p>
         </div>
         <TopicPicker topics={all} value={interests} onChange={setInterests} />
-        <IndustrySelect lib={lib} value={industry} onChange={setIndustry} className={field} />
-        <p className="text-[12.5px] text-white/45 -mt-2">Your sector helps Ask point out what matters for a business like yours.</p>
+        {lib.industries?.length > 0 && (
+          <div>
+            <p className="text-[13px] text-white/55 mb-2">Your industry, up to 3</p>
+            <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
+            <p className="text-[12.5px] text-white/45 mt-2">You'll get each update in a few lines, read from your industry's side, and Ask will point out what matters for a business like yours.</p>
+          </div>
+        )}
         <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="prefs-save">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Save my topics</button>
       </form>
     </div>
@@ -935,6 +964,114 @@ function ForYou({ items, profile, onOpen, onTune, compact = false }) {
               <span className="mt-3 flex items-center justify-between lib-cond text-[12.5px] text-white/45"><span>{issueName(x.it)}</span><span className="group-hover:text-white/80">Page {x.page + 1} →</span></span>
             </button>
           ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ in short, for your industry
+   Each update of the latest issue retold in under 60 words from one industry's side, as
+   swipeable cards. Readers who picked industries get theirs; anyone else can pick one here. */
+const LENS_KEY = (slug) => `fc_lens_${slug}`;
+const LENS_QUICK = ["Real estate and construction", "Mining and metals", "Banking and NBFC", "Manufacturing", "IT and IT-enabled services", "Healthcare and pharma"];
+const lensShort = (x) => x.replace(/ and .*$/, "").replace(/,.*$/, "");
+
+function LensStrip({ slug, lib, items, profile, onOpen, onTune, compact = false }) {
+  const theirs = useMemo(() => (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other"), [profile]);
+  const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
+  const [more, setMore] = useState(false);
+  const options = theirs.length ? theirs : picked ? [picked] : [];
+  const [cur, setCur] = useState("");
+  const industry = options.includes(cur) ? cur : options[0] || "";
+  const [res, setRes] = useState(null);
+  const all = (lib.industries || []).filter((x) => x !== "Other");
+  useEffect(() => {
+    if (!industry || !lib.ask_ai) { setRes(null); return; }
+    let live = true, tries = 0, timer;
+    setRes({ status: "loading", industry, cards: [] });
+    const load = () => publicApi.get(`/public/libraries/${slug}/lens`, { params: { industry }, timeout: 70000 })
+      .then((r) => { if (!live) return; setRes(r.data); if (r.data.status === "preparing" && ++tries < 30) timer = setTimeout(load, 4000); })
+      .catch(() => live && setRes({ status: "off", industry, cards: [] }));
+    load();
+    return () => { live = false; clearTimeout(timer); };
+  }, [slug, industry, lib.ask_ai]);
+  const choose = (x) => { setPicked(x); setCur(x); setMore(false); try { localStorage.setItem(LENS_KEY(slug), x); } catch { /* private mode */ } };
+  const issue = items.find((i) => i.flipbook_id === (res?.fid || lib.public_fid)) || items.find((i) => i.flipbook_id === lib.public_fid);
+  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  if (!lib.ask_ai || !all.length || !issue) return null;
+  if (res?.status === "off" && !options.length) return null;
+
+  if (!industry) {
+    return (
+      <section className={`${pad} ${compact ? "pt-4" : "pb-8"}`} data-testid="lens-invite">
+        <div className="max-w-3xl rounded-2xl lib-glass px-5 py-4">
+          <p className="text-[16px]">This month, in short, for your industry</p>
+          <p className="text-[13.5px] text-white/60 mt-0.5">Pick your industry and read each update in a few lines, from your side of the table.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {(more ? all : LENS_QUICK.filter((x) => all.includes(x))).map((x) => (
+              <button key={x} onClick={() => choose(x)} className="h-8 px-3 rounded-full border border-white/15 text-[13px] text-white/85 hover:bg-white/10" data-testid="lens-pick">{more ? x : lensShort(x)}</button>
+            ))}
+            {!more && <button onClick={() => setMore(true)} className="h-8 px-3 rounded-full text-[13px] text-[color:var(--mist)] hover:bg-white/10">More industries</button>}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  if (res?.status === "off") return null;
+  const cards = res?.industry === industry ? res.cards || [] : [];
+  const waiting = !cards.length && ["loading", "preparing"].includes(res?.status);
+  return (
+    <section className={`${compact ? "pt-4" : "pb-8"}`} aria-label={`In short, for ${industry}`} data-testid="lens">
+      <div className={`${pad} flex items-end justify-between gap-4 mb-3`}>
+        <div className="min-w-0">
+          <p className="lib-cond uppercase tracking-[0.16em] text-[12px] text-[color:var(--mist)] flex items-center gap-2"><AlignLeft className="w-3.5 h-3.5" />{issueName(issue)}, in short</p>
+          <h2 className={`${compact ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>For {industry.toLowerCase()}</h2>
+        </div>
+        <div className="shrink-0 flex items-center gap-1">
+          {options.length > 1 && options.map((x) => (
+            <button key={x} onClick={() => setCur(x)} aria-pressed={x === industry} className={`hidden sm:inline-flex h-8 px-3 rounded-full text-[13px] items-center ${x === industry ? "bg-white text-[color:var(--ink)]" : "text-white/75 hover:bg-white/10"}`}>{lensShort(x)}</button>
+          ))}
+          {theirs.length ? (
+            <button onClick={onTune} className="h-9 px-3.5 rounded-full text-[13.5px] text-white/75 hover:text-white hover:bg-white/10 flex items-center gap-2" data-testid="lens-edit"><SlidersHorizontal className="w-4 h-4" /><span className="hidden sm:inline">Change</span></button>
+          ) : (
+            <select value={industry} onChange={(e) => choose(e.target.value)} aria-label="Read for another industry" className="h-9 max-w-[180px] rounded-full bg-white/10 border border-white/10 px-3 text-[13px] text-white/85 focus:outline-none" data-testid="lens-select">
+              {all.map((x) => <option key={x} value={x} className="text-black">{x}</option>)}
+            </select>
+          )}
+        </div>
+      </div>
+      {options.length > 1 && (
+        <div className={`${pad} sm:hidden flex gap-2 mb-3 overflow-x-auto lib-noscroll`}>
+          {options.map((x) => <button key={x} onClick={() => setCur(x)} aria-pressed={x === industry} className={`shrink-0 h-8 px-3 rounded-full text-[13px] ${x === industry ? "bg-white text-[color:var(--ink)]" : "border border-white/15 text-white/80"}`}>{lensShort(x)}</button>)}
+        </div>
+      )}
+      {waiting ? (
+        <div className={`lib-shelf flex gap-3 overflow-hidden ${pad} pb-2`} data-testid="lens-waiting">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="shrink-0 w-[300px] sm:w-[340px] h-[250px] rounded-2xl lib-glass p-5 animate-pulse" style={{ animationDelay: `${i * 150}ms` }}>
+              {i === 0 && <p className="text-[13.5px] text-white/60 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Reading this issue for {industry.toLowerCase()}...</p>}
+            </div>
+          ))}
+        </div>
+      ) : cards.length === 0 ? (
+        <p className={`${pad} text-[14.5px] text-white/60`}>Nothing in this issue is specific to {industry.toLowerCase()}. The general updates below still apply.</p>
+      ) : (
+        <div className={`lib-shelf flex gap-3 overflow-x-auto snap-x snap-mandatory ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
+          {cards.map((c, i) => (
+            <article key={`${industry}-${c.idx}`} className="snap-start shrink-0 w-[300px] sm:w-[340px] rounded-2xl lib-glass p-5 flex flex-col lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`lens-card-${i}`}>
+              <div className="flex items-center gap-2">
+                <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center truncate max-w-[60%]">{sectionTopic(c.section) || c.section}</span>
+                {c.relevance === "high" && <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-[rgba(157,184,212,0.2)] text-[12px] text-[color:var(--mist)] items-center">Most relevant</span>}
+              </div>
+              <h3 className="mt-3 text-[17px] leading-snug text-white">{c.headline}</h3>
+              <p className="mt-2 text-[14.5px] leading-relaxed text-white/75 flex-1">{c.brief}</p>
+              <button onClick={() => onOpen(issue, c.page)} onMouseEnter={() => prefetch(issue)} className="mt-4 self-start lib-cond text-[13px] text-[color:var(--mist)] hover:text-white" data-testid={`lens-open-${i}`}>Read the full update, page {(c.page ?? 0) + 1} →</button>
+            </article>
+          ))}
+          <div className="shrink-0 w-[220px] rounded-2xl border border-white/10 p-5 flex flex-col justify-center text-[13.5px] text-white/60 leading-relaxed">
+            Short reads to help you spot what touches your business. The full page has the detail and the references, and {shortName(lib.brand?.name) || "we"} can look at your own facts with you.
+          </div>
         </div>
       )}
     </section>
@@ -2985,6 +3122,7 @@ export default function Library({ embed = false }) {
           ) : !open && mobile ? (
             <main className={`min-h-0 overflow-y-auto lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`}>
               <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} compact />
+              <LensStrip slug={slug} lib={lib} items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} compact />
               <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
               <MobileBrowse items={shown} latest={latest} onOpen={(x, el) => fly(x, el)} onActive={setFocus} tagline={lib.pitch_title}
                 pitch={{ title: lib.pitch_title, text: lib.pitch_text }} onSubscribe={subscribed ? null : () => setSubOpen("subscribe")}
@@ -3037,6 +3175,7 @@ export default function Library({ embed = false }) {
               </section>
 
               {curShelf === "monthly" && <ForYou items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} />}
+              {curShelf === "monthly" && <LensStrip slug={slug} lib={lib} items={items} profile={profile} onOpen={(x, p) => openIssue(x, p)} onTune={() => setTune(true)} />}
 
               {/* topics + shelves */}
               <div ref={shelvesRef} className="scroll-mt-4">

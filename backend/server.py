@@ -21,6 +21,7 @@ import uuid
 import pymupdf as fitz
 from toc import parse_toc
 import ask as ask_mod
+import lens as lens_mod
 import personal
 from covermask import cover_mask
 from readtext import paragraphs
@@ -2087,6 +2088,7 @@ class ReaderIn(BaseModel):
     email: str = Field(min_length=5, max_length=200)
     organisation: str = Field("", max_length=160)
     industry: str = Field("", max_length=60)
+    industries: List[str] = Field(default_factory=list, max_length=6)
     interests: List[str] = Field(default_factory=list, max_length=12)
     newsletter: bool = False
     website: str = Field("", max_length=200)  # honeypot
@@ -2108,8 +2110,9 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
     doc = {"name": body.name.strip(), "reader": True, "updated_at": now_iso()}
     if body.organisation.strip():
         doc["organisation"] = body.organisation.strip()
-    if body.industry in personal.INDUSTRIES:
-        doc["industry"] = body.industry
+    inds = personal.clean_industries(body.industries or [body.industry])
+    if inds:
+        doc["industry"], doc["industries"] = inds[0], inds
     if body.newsletter:
         doc["newsletter"] = True
         if prev and prev.get("status") == "unsubscribed":
@@ -2120,7 +2123,7 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
         if not body.newsletter:
             insert["newsletter"] = False
     shown_name = (prev or {}).get("name") or doc["name"]
-    keep_known(prev, doc, ("name", "organisation", "industry"))
+    keep_known(prev, doc, ("name", "organisation", "industry", "industries"))
     upd = {"$set": doc, "$setOnInsert": insert}
     interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
     if interests and not prev:  # someone else's chosen topics are theirs to change
@@ -2223,7 +2226,8 @@ async def learned_scores(lib: dict, sids: List[str]) -> Dict[str, Dict[str, floa
 
 def profile_view(sub: dict, score: Dict[str, float]) -> dict:
     chosen = sub.get("interests", []) or []
-    return {"name": sub.get("name", ""), "industry": sub.get("industry", ""), "interests": chosen,
+    inds = personal.industries_of(sub)
+    return {"name": sub.get("name", ""), "industry": inds[0] if inds else "", "industries": inds, "interests": chosen,
             "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
             "own": sub.get("_own", True),
             **({"designation": sub.get("designation", ""), "organisation": sub.get("organisation", ""), "show_company": bool(sub.get("show_company"))} if sub.get("_own", True) else {}),
@@ -2710,6 +2714,7 @@ async def comment_moderate(lid: str, cid: str, body: ModerateIn, authorization: 
 
 class ReaderPrefs(BaseModel):
     industry: Optional[str] = Field(None, max_length=60)
+    industries: Optional[List[str]] = Field(None, max_length=6)
     interests: Optional[List[str]] = Field(None, max_length=12)
     designation: Optional[str] = Field(None, max_length=80)
     organisation: Optional[str] = Field(None, max_length=160)
@@ -2720,8 +2725,9 @@ class ReaderPrefs(BaseModel):
 async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = Header(None)):
     lib, sub = await reader_of(slug, x_reader)
     doc = {"updated_at": now_iso()}
-    if body.industry is not None:
-        doc["industry"] = body.industry if body.industry in personal.INDUSTRIES else ""
+    if body.industries is not None or body.industry is not None:
+        inds = personal.clean_industries(body.industries if body.industries is not None else [body.industry])
+        doc["industry"], doc["industries"] = (inds[0] if inds else ""), inds
     if body.interests is not None:
         doc["interests"] = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
     ident = {k: v for k, v in (("designation", body.designation), ("organisation", body.organisation), ("show_company", body.show_company)) if v is not None}
@@ -2803,6 +2809,137 @@ async def reader_pdf(slug: str, fid: str, t: str = ""):
     item = next((i for i in lib["items"] if i["flipbook_id"] == fid), {})
     name = re.sub(r"[^\w .&,()-]+", "", f"{lib['title']} - {issue_name(item) or fb.get('title', 'issue')}").strip()[:120] or "issue"
     return FileResponse(local, media_type="application/pdf", filename=f"{name}.pdf")
+
+
+# ---------------------------------------------------------------- industry briefs
+# Each update of an issue retold in under 60 words for one industry. Written once per issue
+# and industry, the first time a reader in that industry opens the library, then served to
+# all of them; staff can read, edit, hide or rewrite the cards from the dashboard.
+LENS_JOBS: Dict[tuple, asyncio.Task] = {}
+LENS_PER_DAY = 80  # fresh sets of cards a library can have written in a day
+
+
+async def lens_write(lib: dict, fid: str, industry: str) -> dict:
+    fb = await db.flipbooks.find_one({"id": fid, "is_deleted": False}, {"_id": 0, "toc": 1}) or {}
+    toc = fb.get("toc", [])
+    item = next((i for i in lib.get("items", []) if i["flipbook_id"] == fid), {})
+    pages = [{**p, "text": clean_page_text(p["text"])} async for p in db.pagetext.find({"flipbook_id": fid}, {"_id": 0}).sort("page", 1)]
+    brand = await get_brand(lib["owner_hash"]) or {}
+    firm = brand.get("name") or "the publisher"
+    where = {"library_id": lib["id"], "flipbook_id": fid, "industry": industry}
+    await db.lens.update_one(where, {"$set": {"status": "writing", "started_at": now_iso()}}, upsert=True)
+    try:
+        cards = await lens_mod.write_cards(pages, lens_mod.updates_of(toc), industry=industry, firm=firm,
+                                           short=firm_short(firm) or firm, title=lib["title"], issue=issue_name(item))
+        await db.lens.update_one(where, {"$set": {"status": "ready", "cards": cards, "toc_hash": lens_mod.toc_hash(toc), "made_at": now_iso(), "error": ""}})
+    except lens_mod.LensError as e:
+        logger.warning("Industry cards for %s / %s failed: %s", fid, industry, e)
+        await db.lens.update_one(where, {"$set": {"status": "failed", "error": str(e)[:300], "failed_at": now_iso()}})
+    return await db.lens.find_one(where, {"_id": 0}) or {}
+
+
+def lens_start(lib: dict, fid: str, industry: str) -> None:
+    k = (fid, industry)
+    job = LENS_JOBS.get(k)
+    if job and not job.done():
+        return
+    LENS_JOBS[k] = asyncio.create_task(lens_write(lib, fid, industry))
+
+
+def _ago(iso: str) -> float:
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds()
+    except (TypeError, ValueError):
+        return 1e9
+
+
+@api.get("/public/libraries/{slug}/lens")
+async def lens_public(slug: str, industry: str, fid: Optional[str] = None, x_reader: Optional[str] = Header(None)):
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if industry not in personal.INDUSTRIES or industry == "Other":
+        raise HTTPException(status_code=400, detail="Pick an industry from the list")
+    pub = await public_fid_of(lib)
+    fid = fid or pub
+    if not fid or fid not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=404, detail="Issue not found")
+    if fid != pub and await gate_for(fid, x_reader):
+        raise HTTPException(status_code=401, detail="reader")
+    plan = await workspace_plan(lib["owner_hash"])
+    if not plan.get("ai_search") or not lens_mod.key():
+        return {"status": "off", "industry": industry, "fid": fid, "cards": []}
+    fb = await db.flipbooks.find_one({"id": fid, "is_deleted": False}, {"_id": 0, "toc": 1, "status": 1}) or {}
+    if fb.get("status") != "ready" or not lens_mod.updates_of(fb.get("toc", [])):
+        return {"status": "off", "industry": industry, "fid": fid, "cards": []}
+    doc = await db.lens.find_one({"library_id": lib["id"], "flipbook_id": fid, "industry": industry}, {"_id": 0}) or {}
+    fresh = doc.get("cards") and doc.get("toc_hash") == lens_mod.toc_hash(fb.get("toc", []))
+    if fresh and doc.get("status") != "writing":
+        return {"status": "ready", "industry": industry, "fid": fid, "cards": lens_mod.for_readers(doc["cards"])}
+    if doc.get("status") == "writing" and _ago(doc.get("started_at")) < 180:
+        return {"status": "preparing", "industry": industry, "fid": fid, "cards": lens_mod.for_readers(doc.get("cards") or []) if fresh else []}
+    if doc.get("status") == "failed" and _ago(doc.get("failed_at")) < 600:
+        return {"status": "off", "industry": industry, "fid": fid, "cards": []}
+    if await over_limit(f"lens:{lib['id']}", LENS_PER_DAY, 86400):
+        return {"status": "off", "industry": industry, "fid": fid, "cards": []}
+    lens_start(lib, fid, industry)
+    return {"status": "preparing", "industry": industry, "fid": fid, "cards": []}
+
+
+@api.get("/libraries/{lid}/items/{fid}/lens")
+async def lens_staff(lid: str, fid: str, ohash: str = Depends(require_owner)):
+    await owned_library(lid, ohash)
+    sets = await db.lens.find({"library_id": lid, "flipbook_id": fid}, {"_id": 0}).to_list(100)
+    order = {n: i for i, n in enumerate(personal.INDUSTRIES)}
+    sets.sort(key=lambda d: order.get(d.get("industry"), 99))
+    return {"industries": [i for i in personal.INDUSTRIES if i != "Other"], "sets": sets}
+
+
+class LensMake(BaseModel):
+    industry: str = Field(min_length=1, max_length=60)
+
+
+@api.post("/libraries/{lid}/items/{fid}/lens/make")
+async def lens_make(lid: str, fid: str, body: LensMake, ohash: str = Depends(require_owner)):
+    lib = await owned_library(lid, ohash)
+    if body.industry not in personal.INDUSTRIES or body.industry == "Other":
+        raise HTTPException(status_code=400, detail="Pick an industry from the list")
+    if not any(i["flipbook_id"] == fid for i in lib.get("items", [])):
+        raise HTTPException(status_code=404, detail="Issue not found")
+    doc = await lens_write(lib, fid, body.industry)
+    if doc.get("status") != "ready":
+        raise HTTPException(status_code=503, detail=doc.get("error") or "The briefs couldn't be written just now. Please try again in a minute.")
+    return doc
+
+
+class LensCard(BaseModel):
+    industry: str = Field(min_length=1, max_length=60)
+    idx: int = Field(ge=0, le=2000)
+    headline: Optional[str] = Field(None, max_length=140)
+    brief: Optional[str] = Field(None, max_length=600)
+    hidden: Optional[bool] = None
+
+
+@api.put("/libraries/{lid}/items/{fid}/lens/card")
+async def lens_card(lid: str, fid: str, body: LensCard, ohash: str = Depends(require_owner)):
+    await owned_library(lid, ohash)
+    where = {"library_id": lid, "flipbook_id": fid, "industry": body.industry}
+    doc = await db.lens.find_one(where, {"_id": 0})
+    card = next((c for c in (doc or {}).get("cards", []) if c["idx"] == body.idx), None)
+    if not card:
+        raise HTTPException(status_code=404, detail="Card not found")
+    if body.headline is not None and body.headline.strip():
+        card["headline"], card["edited"] = " ".join(body.headline.split()), True
+    if body.brief is not None and body.brief.strip():
+        if len(body.brief.split()) > lens_mod.MAX_WORDS:
+            raise HTTPException(status_code=400, detail=f"Keep it to {lens_mod.MAX_WORDS} words or fewer")
+        card["brief"], card["edited"] = " ".join(body.brief.split()), True
+    if body.hidden is not None:
+        card["hidden"] = body.hidden
+    if card["relevance"] == "none" and body.hidden is False:
+        card["relevance"] = "some"  # staff chose to show it
+    await db.lens.update_one(where, {"$set": {"cards": doc["cards"], "edited_at": now_iso()}})
+    return await db.lens.find_one(where, {"_id": 0})
 
 
 # ---------------------------------------------------------------- audio briefings
@@ -3003,7 +3140,7 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
         raise HTTPException(status_code=404, detail="Library not found")
     rd = read_reader(x_reader)
     sid = rd["sid"] if rd and rd.get("lib") == lib["id"] else None
-    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "industry": 1}) if sid else None
+    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "industry": 1, "industries": 1}) if sid else None
     plan = await workspace_plan(lib["owner_hash"])
     if not plan.get("ai_search") or not ask_mod.key():
         raise HTTPException(status_code=503, detail="Ask isn't available on this library.")
@@ -3032,7 +3169,7 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
     try:
         out = await ask_mod.ask(question=q, history=[t.model_dump() for t in body.history], pages=pages, meta=data["meta"],
                                 firm=firm, short=firm_short(firm) or firm, title=lib["title"],
-                                extra=personal.industry_note((who or {}).get("industry", "")))
+                                extra=personal.industry_note(personal.industries_of(who or {})))
     except ask_mod.AskError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     sources = []
@@ -3269,6 +3406,7 @@ async def startup():
     await db.brands.create_index("owner_hash", unique=True)
     await db.stats.create_index("flipbook_id", unique=True)
     await db.visitors.create_index([("flipbook_id", 1), ("visitor", 1)], unique=True)
+    await db.lens.create_index([("library_id", 1), ("flipbook_id", 1), ("industry", 1)], unique=True)
     # finish conversions a restart cut short; older uploads without a saved PDF can't be resumed
     async for fb in db.flipbooks.find({"status": "processing", "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1, "pdf_src": 1}):
         if fb.get("pdf_src"):

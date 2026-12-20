@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, CalendarPlus, Code2, ExternalLink, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
+import { ArrowLeft, CalendarPlus, Code2, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -8,7 +8,7 @@ import { Switch } from "../components/ui/switch";
 import { api, copyText, errMsg, fileUrl } from "../lib/api";
 import { Comments, LibraryStats, Questions, Subscribers } from "../components/LibraryInsights";
 import EmailLink from "../components/EmailLink";
-import { AudioDialog, DatesDialog, datesLabel } from "../components/IssueTools";
+import { AudioDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
 
 const Field = ({ label, children }) => (
   <label className="block space-y-1.5">
@@ -51,6 +51,7 @@ export default function LibraryEditor() {
   const [queue, setQueue] = useState([]);
   const [datesFor, setDatesFor] = useState(null);
   const [audioFor, setAudioFor] = useState(null);
+  const [lensFor, setLensFor] = useState(null);
   const [upShelf, setUpShelf] = useState("");
   const [view, setView] = useState("all");
   const fileRef = useRef(null);
@@ -209,6 +210,7 @@ export default function LibraryEditor() {
                       <div className="sm:col-span-2 flex flex-wrap gap-2">
                         <Button variant="secondary" size="sm" onClick={() => setDatesFor(it)} data-testid={`dates-${it.flipbook_id}`}><CalendarPlus className="w-4 h-4 mr-1.5" />{datesLabel(it.deadlines)}</Button>
                         <Button variant="secondary" size="sm" onClick={() => setAudioFor(it)} data-testid={`audio-${it.flipbook_id}`}><Headphones className="w-4 h-4 mr-1.5" />{it.audio ? "Audio ready" : "Audio briefing"}</Button>
+                        {shelfOf(it) === "monthly" && <Button variant="secondary" size="sm" onClick={() => setLensFor(it)} data-testid={`lens-${it.flipbook_id}`}><Factory className="w-4 h-4 mr-1.5" />Industry briefs</Button>}
                       </div>
                     )}
                   </div>
@@ -260,6 +262,7 @@ export default function LibraryEditor() {
         </aside>
       </main>
       {datesFor && <DatesDialog libraryId={id} item={datesFor} onClose={() => setDatesFor(null)} onChange={(ds) => setItem(datesFor.flipbook_id, { deadlines: ds })} />}
+      {lensFor && <LensDialog libraryId={id} item={lensFor} onClose={() => setLensFor(null)} />}
       {audioFor && <AudioDialog libraryId={id} item={audioFor} onClose={() => { setAudioFor(null); load(true); }} />}
     </div>
   );

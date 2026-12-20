@@ -22,13 +22,42 @@ INDUSTRIES = [
     "IT and IT-enabled services",
     "Trading and distribution",
     "Real estate and construction",
+    "Mining and metals",
+    "Energy and power",
+    "Infrastructure and logistics",
     "Healthcare and pharma",
+    "Retail and consumer goods",
+    "Hospitality and travel",
+    "Automobile and auto components",
+    "Agriculture and food processing",
+    "Textiles and apparel",
+    "Chemicals and petrochemicals",
+    "Media, telecom and entertainment",
+    "Education",
+    "Exporters and importers",
     "Startups and funded companies",
     "Funds and investment",
+    "Insurance",
     "Not-for-profit",
     "Individuals and family offices",
     "Other",
 ]
+MAX_INDUSTRIES = 3
+
+
+def clean_industries(values) -> List[str]:
+    """Up to three known industries, in the order picked, without "Other" next to real ones."""
+    out = list(dict.fromkeys(v for v in (values or []) if v in INDUSTRIES))
+    if len(out) > 1:
+        out = [v for v in out if v != "Other"]
+    return out[:MAX_INDUSTRIES]
+
+
+def industries_of(sub: dict) -> List[str]:
+    """A reader's industries; older records hold just one, under "industry"."""
+    got = clean_industries(sub.get("industries") or [])
+    return got or clean_industries([sub.get("industry", "")])
+
 
 _SMALL = {"and", "of", "the", "on", "for", "in"}
 
@@ -116,10 +145,12 @@ def top_learned(score: Dict[str, float], chosen: List[str], n: int = 4, floor: f
     return [k for _, k in ranked[:n]]
 
 
-def industry_note(industry: str) -> str:
-    """The line added to Ask's instructions for a reader in a known industry."""
-    if not industry or industry == "Other" or industry not in INDUSTRIES:
+def industry_note(industry) -> str:
+    """The line added to Ask's instructions for a reader in known industries (one name or a list)."""
+    names = [i for i in clean_industries(industry if isinstance(industry, list) else [industry]) if i != "Other"]
+    if not names:
         return ""
-    return (f"\n13. The reader works in {industry.lower()}. Where the sources allow, point out what matters most "
+    sector = " and ".join(n.lower() for n in names)
+    return (f"\n13. The reader works in {sector}. Where the sources allow, point out what matters most "
             f"for a business in that sector, in one short sentence at the end. Never invent sector rules that the "
             f"sources don't state, and don't mention that you know their sector unless it helps the answer.")
