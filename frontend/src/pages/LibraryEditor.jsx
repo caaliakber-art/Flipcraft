@@ -239,7 +239,7 @@ export default function LibraryEditor() {
 
           <section className="space-y-3">
             <h2 className="font-display font-semibold">Readers, subscribers and conversation requests</h2>
-            <Subscribers id={id} title={lib.title} lib={lib} />
+            <Subscribers id={id} title={lib.title} slug={lib.slug} />
           </section>
         </div>
 

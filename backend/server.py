@@ -613,7 +613,7 @@ async def reset_password(body: ResetIn):
     if not rec or exp < datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="This reset link has expired or was already used. Please ask for a new one.")
     await db.resets.update_one({"h": h}, {"$set": {"used": True}})
-    await db.users.update_one({"id": rec["user_id"]}, {"$set": {"password_hash": bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()}})
+    await db.users.update_one({"id": rec["user_id"]}, {"$set": {"password_hash": bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode(), "must_change": False}})
     return {"ok": True}
 
 
@@ -1864,6 +1864,7 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
 @api.get("/libraries/{lid}/subscribers")
 async def list_subscribers(lid: str, ohash: str = Depends(require_manager)):
     lib = await owned_library(lid, ohash)
+    with_pw = {x["id"] async for x in db.subscribers.find({"library_id": lid, "password_hash": {"$exists": True}}, {"_id": 0, "id": 1})}
     subs = await db.subscribers.find({"library_id": lid}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(5000)
     labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
     reads: Dict[str, list] = {}
@@ -1880,7 +1881,21 @@ async def list_subscribers(lid: str, ohash: str = Depends(require_manager)):
         s_["follows"] = personal.top_learned(sc, s_.get("interests", []) or [], n=5)
         s_["topic_scores"] = {k: round(v, 1) for k, v in sc.items()}
         s_["asked"] = questions.get(s_["id"], [])[:20]
+        s_["has_password"] = s_["id"] in with_pw
     return subs
+
+
+@api.post("/libraries/{lid}/subscribers/{sid}/reset")
+async def reset_subscriber_password(lid: str, sid: str, ohash: str = Depends(require_manager)):
+    """For a reader who can't use the emailed link: a temporary password the firm passes on
+    by phone or message. The reader is asked to choose their own once they sign in with it."""
+    await owned_library(lid, ohash)
+    sub = await db.subscribers.find_one({"library_id": lid, "id": sid}, {"_id": 0, "id": 1})
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subscriber not found")
+    pw = temp_password()
+    await db.subscribers.update_one({"id": sid}, {"$set": {"password_hash": bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(), "must_change": True, "updated_at": now_iso()}})
+    return {"password": pw}
 
 
 
@@ -2162,7 +2177,7 @@ async def reader_register(slug: str, body: RegisterIn, request: Request):
         if not prev or not prev.get("password_hash") or not bcrypt.checkpw(body.password.encode(), prev["password_hash"].encode()):
             raise HTTPException(status_code=401, detail="That email and password don't match. Check them, or register if you're new here.")
         await db.subscribers.update_one({"id": prev["id"]}, {"$set": {"reader": True, "updated_at": now_iso()}})
-        return {"token": make_reader_token(prev["id"], lib["id"], own=True), "name": prev.get("name") or "", "mode": "signin"}
+        return {"token": make_reader_token(prev["id"], lib["id"], own=True), "name": prev.get("name") or "", "mode": "signin", "must_change": bool(prev.get("must_change"))}
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Please tell us your name")
@@ -2187,7 +2202,7 @@ class PasswordIn(BaseModel):
 async def reader_password(slug: str, body: PasswordIn, x_reader: Optional[str] = Header(None)):
     """A reader whose desk is open on this device adds or changes the password that opens it elsewhere."""
     lib, sub = await desk_owner(slug, x_reader)
-    await db.subscribers.update_one({"id": sub["id"]}, {"$set": {"password_hash": bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode(), "updated_at": now_iso()}})
+    await db.subscribers.update_one({"id": sub["id"]}, {"$set": {"password_hash": bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode(), "must_change": False, "updated_at": now_iso()}})
     return {"ok": True}
 
 
@@ -2227,7 +2242,8 @@ def profile_view(sub: dict, score: Dict[str, float]) -> dict:
             "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
             "own": sub.get("_own", True),
             **({"designation": sub.get("designation", ""), "organisation": sub.get("organisation", ""), "show_company": bool(sub.get("show_company"))} if sub.get("_own", True) else {}),
-            "has_password": bool(sub.get("password_hash")) and sub.get("_own", True)}
+            "has_password": bool(sub.get("password_hash")) and sub.get("_own", True),
+            "must_change": bool(sub.get("must_change")) and sub.get("_own", True)}
 
 
 @api.get("/public/libraries/{slug}/me")
@@ -2368,6 +2384,7 @@ async def desk_handoff(slug: str, body: HandoffIn):
 
 class DeskEmailIn(BaseModel):
     email: str = Field(min_length=5, max_length=200)
+    reset: bool = False  # "Forgot password": the link opens the desk and asks for a new password
     website: str = Field("", max_length=200)  # honeypot
 
 
@@ -2390,10 +2407,18 @@ async def desk_email(slug: str, body: DeskEmailIn, request: Request):
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1, "name": 1, "status": 1})
     if sub and sub.get("status") != "unsubscribed":
         k = make_handoff(sub["id"], lib["id"], 30)
-        url = f"{FRONTEND_URL}/library/{slug}?k={k}"
+        url = f"{FRONTEND_URL}/library/{slug}?k={k}" + ("&reset=1" if body.reset else "")
         brand = await get_brand(lib["owner_hash"]) or {}
         firm = brand.get("name") or lib["title"]
         first = (sub.get("name") or "").split(" ")[0]
+        if body.reset:
+            html = (f"<p>{html_escape('Hello ' + first + ',' if first else 'Hello,')}</p>"
+                    f"<p>You asked to reset your password for the {html_escape(lib['title'])}. This link signs you in and lets you choose a new one:</p>"
+                    f"<p><a href=\"{html_escape(url)}\">Choose a new password</a></p>"
+                    f"<p>The link works once, for 30 minutes. If you didn't ask for it, you can ignore this email; your password stays the same.</p><p>{html_escape(firm)}</p>")
+            text = f"Choose a new password for the {lib['title']}: {url}\nThe link works once, for 30 minutes. If you didn't ask for it, ignore this email.\n{firm}"
+            await send_email(email, f"Reset your password for the {lib['title']}", html, text, sub.get("name", ""))
+            return {"ok": True}
         html = (f"<p>{html_escape('Hello ' + first + ',' if first else 'Hello,')}</p>"
                 f"<p>Here is your link to open your desk on the {html_escape(lib['title'])}: your saved pages, notes and answers.</p>"
                 f"<p><a href=\"{html_escape(url)}\">Open my desk</a></p>"

@@ -27,6 +27,14 @@ services:
         sync: false
       - key: S3_BUCKET
         sync: false
+      # Password reset emails (Forgot password, for the team and for readers): a Resend API key
+      # and a sender address on a domain verified in Resend, such as noreply@sdu.works
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: SDU Monthly Communique
 
   - type: web
     name: flipcraft
