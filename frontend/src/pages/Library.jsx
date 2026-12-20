@@ -1522,20 +1522,9 @@ const wrapText = (ctx, text, width) => {
   return lines;
 };
 // the firm's own logo, turned white for the navy card; null when it can't be loaded
-function whiteLogo(src) {
-  return new Promise((res) => {
-    if (!src) { res(null); return; }
-    const im = new Image(); im.crossOrigin = "anonymous";
-    im.onload = () => {
-      const c = document.createElement("canvas"); c.width = im.naturalWidth; c.height = im.naturalHeight;
-      const x = c.getContext("2d"); x.drawImage(im, 0, 0); x.globalCompositeOperation = "source-in"; x.fillStyle = "#ffffff"; x.fillRect(0, 0, c.width, c.height);
-      res(c);
-    };
-    im.onerror = () => res(null);
-    im.src = src;
-  });
-}
-async function drawInsight({ firm, logo, headline, summary, section, issue, page }) {
+const INSIGHT_LOGO = "/insight-logo.svg";
+const loadImage = (src) => new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
+async function drawInsight({ headline, summary, section, issue, page }) {
   const W = 1080, H = 1350, P = 96;
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const x = cv.getContext("2d");
@@ -1544,13 +1533,12 @@ async function drawInsight({ firm, logo, headline, summary, section, issue, page
   x.fillStyle = g; x.fillRect(0, 0, W, H);
   const font = (w, size) => `${w} ${size}px Roboto, "Segoe UI", Helvetica, Arial, sans-serif`;
   x.textBaseline = "top";
-  const mark = await whiteLogo(logo);
+  // the firm's own mark (white), the only branding on the card
+  const mark = await loadImage(INSIGHT_LOGO);
   let top = P;
   if (mark) {
-    const h = 128, w = Math.min(W - 2 * P, (mark.width / mark.height) * h);
-    x.drawImage(mark, P, P, w, (w / mark.width) * mark.height); top = P + (w / mark.width) * mark.height + 44;
-  } else {
-    x.fillStyle = "#ffffff"; x.font = font(500, 34); x.fillText((firm || "").toUpperCase(), P, P + 10); top = P + 74;
+    const w = 400, h = w * (mark.naturalHeight || 235) / (mark.naturalWidth || 515);
+    x.drawImage(mark, P, P, w, h); top = P + h + 56;
   }
   x.fillStyle = "#9db8d4"; x.font = font(400, 30); x.fillText(section ? `INSIGHT  ·  ${section.toUpperCase()}` : "INSIGHT", P, top);
   let y = top + 100;
@@ -1571,8 +1559,7 @@ async function shareInsight({ slug, lib, c, it }) {
   const link = `${window.location.origin}/library/${slug}?item=${encodeURIComponent(it?.flipbook_id || "")}&page=${(c.page ?? 0) + 1}`;
   let d = {};
   try { d = (await publicApi.get(`/public/libraries/${slug}/share`, { params: { flipbook_id: it?.flipbook_id, page: c.page ?? 0, title: c.title || c.headline, section: c.section || "" } })).data; } catch { /* draw from the title */ }
-  const firm = d.firm || lib.brand?.name || "";
-  const blob = await drawInsight({ firm, logo: lib.brand?.logo ? fileUrl(lib.brand.logo) : "", headline: d.headline || c.title || c.headline, summary: d.summary || "", section: sectionTopic(c.section) || c.section, issue: d.issue || issueName(it), page: (c.page ?? 0) + 1 });
+  const blob = await drawInsight({ headline: d.headline || c.title || c.headline, summary: d.summary || "", section: sectionTopic(c.section) || c.section, issue: d.issue || issueName(it), page: (c.page ?? 0) + 1 });
   if (!blob) throw new Error("Could not make the image");
   const file = new File([blob], "insight.png", { type: "image/png" });
   const text = `${d.headline || c.title || c.headline}\n${link}`;
@@ -1680,13 +1667,15 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const move = (e) => {
     const g = drag.current; if (!g) return;
     const dx = e.clientX - g.x;
-    // the first few pixels decide the gesture: mostly sideways reveals Share, mostly up or down moves the cards
+    // the first few pixels decide the gesture. Share wins the doubt: anything that leans sideways,
+    // even a rough diagonal, slides the card for Share; only a clearly upright swipe changes the card.
     if (compact && !g.moved && !g.side) {
       const ax = Math.abs(dx), ay = Math.abs(e.clientY - g.y);
       if (Math.max(ax, ay) < 8) return;
-      if (ax > ay) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+      if (ay < ax * 1.7) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
     }
-    g.vy = (e.clientY - (g.ly ?? g.y)) / Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16)); g.ly = e.clientY; g.lt = e.timeStamp;
+    const dt = Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16));
+    g.vy = (e.clientY - (g.ly ?? g.y)) / dt; g.vx = (e.clientX - (g.lx ?? g.x)) / dt; g.ly = e.clientY; g.lx = e.clientX; g.lt = e.timeStamp;
     if (g.side) { setSlide(Math.max(0, Math.min(SHARE_W, (g.peek ? SHARE_W : 0) + dx))); return; }
     const d = compact ? e.clientY - g.y : e.clientX - g.x;
     if (!g.moved && Math.abs(d) > 6) { g.moved = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
@@ -1694,7 +1683,12 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   };
   const up = () => {
     const g = drag.current; drag.current = null;
-    if (g?.side) { const open = slideRef.current > SHARE_W / 2; setPeek(open); setSlide(open ? SHARE_W : 0); return; }
+    if (g?.side) {
+      // a short or quick push is enough: right opens Share, left puts it away
+      const flick = Math.abs(g.vx || 0) > 0.25 ? Math.sign(g.vx) : 0;
+      const open = flick ? flick > 0 : g.peek ? slideRef.current > SHARE_W * 0.7 : slideRef.current > SHARE_W * 0.3;
+      setPeek(open); setSlide(open ? SHARE_W : 0); return;
+    }
     if (g && !g.moved && g.peek) { setPeek(false); setSlide(0); return; } // a tap on the card puts Share away
     if (!g || !g.moved) return;
     setPeek(false); setSlide(0);
