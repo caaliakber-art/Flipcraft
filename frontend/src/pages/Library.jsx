@@ -1643,6 +1643,7 @@ async function shareInsight({ slug, lib, c, it }) {
 
 function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, compact = false }) {
   const desk = useDesk();
+  const [noteMore, setNoteMore] = useState(false);
   const known = !!who;
   const keyNote = [profile?.describes, ...(profile?.industries || []), profile?.edition, profile?.organisation, profile?.name].join("|");
   const { blocks, busy, more } = useSpace(slug, lib, items, keyNote, known, picked);
@@ -1815,6 +1816,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const personal = first?.edition === "personal";
 
   const rail = blocks.filter((b, i) => i === 0 || b.cards?.length || b.status === "locked");
+  const noteOpen = noteMore, setNoteOpen = setNoteMore;
   const curBlock = belt[cur]?.bi ?? 0;
   const head = (
     <div className={compact ? "px-4 pt-5" : ""}>
@@ -1822,14 +1824,21 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         {compact && name ? greet() + ", " + name : `Your space at ${firm}`}
         {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">Personal edition</span>}
       </p>
-      <h2 className={`${compact ? "text-[22px]" : "text-[26px]"} font-light leading-tight mt-1`} data-testid="space-title">{compact && name ? `Here is ${month} for ${whoFor}` : title}</h2>
+      <h2 className={`${compact ? "text-[22px]" : "text-[24px]"} font-light leading-tight mt-1`} data-testid="space-title">{compact && name ? `Here is ${month} for ${whoFor}` : title}</h2>
       {first?.team_note ? (
         <figure className="mt-3 max-w-[62ch] rounded-2xl bg-[#fbf8f2] text-[#1b2f45] px-4 py-3.5 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.6)]" data-testid="space-team-note">
           <p className="lib-cond text-[11px] uppercase tracking-[0.14em] text-[#5b6b7d]">A note for you this month</p>
           <blockquote className="mt-1.5 text-[14.5px] leading-relaxed whitespace-pre-line">{first.team_note.text}</blockquote>
           <figcaption className="mt-2.5 text-[12.5px] text-[#44546a]"><span className="font-medium text-[#1b2f45]">{first.team_note.by}</span>{first.team_note.title ? `, ${first.team_note.title}` : ""} · {firm}</figcaption>
         </figure>
-      ) : first?.note && <p className="mt-2 text-[14.5px] leading-relaxed text-white/80 max-w-[60ch]" data-testid="space-note">{first.note}</p>}
+      ) : first?.note && (
+        <p className={`mt-2 text-[14.5px] leading-relaxed text-white/80 max-w-[60ch] ${!compact && !noteOpen ? "line-clamp-2" : ""}`} data-testid="space-note">
+          {first.note}
+        </p>
+      )}
+      {!compact && first?.note && !first?.team_note && first.note.length > 150 && (
+        <button onClick={() => setNoteOpen((v) => !v)} className="mt-0.5 text-[12.5px] text-[color:var(--mist)] hover:text-white">{noteOpen ? "Less" : "More"}</button>
+      )}
       <div className="mt-2 flex items-center gap-3 text-[12.5px]">
         <span className="text-[color:var(--mist)] flex items-center gap-1.5"><Check className="w-3.5 h-3.5" />Prepared for you by {firm}</span>
         {onTune && <button onClick={onTune} className="ml-auto h-8 px-3 rounded-full text-white/70 hover:text-white hover:bg-white/10 flex items-center gap-1.5" data-testid="space-tune"><SlidersHorizontal className="w-3.5 h-3.5" />Change</button>}
@@ -1876,7 +1885,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
           <span className={`px-2.5 py-0.5 rounded-full shrink-0 ${c.part ? "bg-[color:var(--navy)] text-white" : "bg-[rgba(32,66,98,0.12)]"}`}>{c.part ? `For your ${c.part.toLowerCase()} side` : sectionTopic(c.section) || c.section}</span>
           <span className="text-[#44546a] truncate">{x.bi > 0 ? `${issueName(it)} · ` : ""}Page {(c.page ?? 0) + 1}</span>
         </div>
-        <h3 className={`mt-3 ${compact ? "text-[19px] line-clamp-3" : "text-[18.5px]"} leading-[1.28] font-medium`}>{c.headline}</h3>
+        <h3 className={`mt-3 ${compact ? "text-[19px] line-clamp-3" : "text-[17.5px] line-clamp-3"} leading-[1.28] font-medium`}>{c.headline}</h3>
         {c.locked ? (
           <>
             <div className="mt-3 space-y-2 flex-1" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-2.5 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
@@ -1884,8 +1893,8 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
           </>
         ) : (
           <>
-            <p className={`mt-2 ${compact ? "text-[14.5px] line-clamp-5" : "text-[14px]"} leading-[1.5]`}>{c.brief}</p>
-            {c.act && <p className={`mt-3 rounded-[10px] bg-[rgba(32,66,98,0.08)] px-3 py-2.5 ${compact ? "text-[13.5px] line-clamp-3" : "text-[13.5px]"} leading-[1.45]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "What we'd do: "}</b>{c.act}</p>}
+            <p className={`mt-2 ${compact ? "text-[14.5px] line-clamp-5" : "text-[14px] line-clamp-4"} leading-[1.5]`}>{c.brief}</p>
+            {c.act && <p className={`mt-3 rounded-[10px] bg-[rgba(32,66,98,0.08)] px-3 py-2.5 ${compact ? "text-[13.5px] line-clamp-3" : "text-[13px] line-clamp-3"} leading-[1.45]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "Worth checking: "}</b>{c.act}</p>}
             <div className="mt-auto pt-3 flex items-center gap-1">
               <button onClick={() => keep(c, it)} tabIndex={front ? 0 : -1} aria-pressed={!!k} className={`h-9 px-3.5 rounded-full border text-[13px] flex items-center gap-1.5 ${k ? "bg-[color:var(--navy)] text-white border-transparent" : "border-[rgba(32,66,98,0.3)] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]"}`} data-testid="space-keep">
                 {k ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{k ? "Kept" : "Keep"}
@@ -1982,7 +1991,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel} onKeyDown={onKey}
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}
           tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Use the arrow keys to move along."
-          className="relative h-[450px] -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
+          className="relative -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(380px, calc(100vh - 350px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
           <div aria-hidden="true" className="absolute -left-[20%] -right-[20%] -bottom-10 h-[150px] origin-bottom"
             style={{ transform: "rotateX(74deg)", backgroundColor: "rgba(157,184,212,0.05)", backgroundImage: "repeating-linear-gradient(90deg, rgba(157,184,212,0.22) 0 2px, transparent 2px 54px)", backgroundPositionX: `${(-pos * 250).toFixed(1)}px` }} />
           {belt.map((x, i) => {
@@ -1990,7 +1999,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
             if (a > 3.2) return null;
             return (
               <article key={x.key} aria-hidden={a > 0.5} onClick={() => { if (a > 0.5 && !drag.current) setTarget((t) => Math.round(t + circ(i - t))); }}
-                className={`absolute top-[10px] left-1/2 w-[min(330px,80%)] min-h-[400px] rounded-[18px] px-5 py-5 shadow-[0_24px_40px_-18px_rgba(0,0,0,0.8)] transition-[filter] duration-300 ${skin(x)}`}
+                className={`absolute top-[10px] bottom-[36px] left-1/2 w-[min(330px,80%)] overflow-hidden rounded-[18px] px-5 py-5 shadow-[0_24px_40px_-18px_rgba(0,0,0,0.8)] transition-[filter] duration-300 ${skin(x)}`}
                 style={{ translate: "-50% 0", zIndex: 100 - Math.round(a * 10), opacity: a > 3.1 ? 0 : 1, filter: `brightness(${Math.max(0.35, 1 - a * 0.28).toFixed(2)})`,
                   transform: `translateX(${(d * 250).toFixed(1)}px) translateZ(${(-a * 190).toFixed(1)}px) rotateY(${(-d * 32).toFixed(2)}deg)` }} data-testid="space-card">
                 {cardBody(x, a < 0.5)}
@@ -2209,7 +2218,7 @@ const TOUR_KEY = (slug) => `fc_tour_${slug}`;
 const toured = (slug) => { try { return !!localStorage.getItem(TOUR_KEY(slug)); } catch { return true; } };
 function tourStops(lib, phone, describes) {
   const firm = shortName(lib.brand?.name) || "the firm";
-  const act = describes === "adviser" ? "what to tell your clients" : "what we'd do";
+  const act = describes === "adviser" ? "what to tell your clients" : "what is worth checking";
   if (phone) return [
     ["space-reel", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Swipe up for the next; tap Keep to save one.`],
     ["nav-ask", `Ask ${firm}`, "Ask anything across every issue. Answers point to the page."],
@@ -4647,21 +4656,15 @@ export default function Library({ embed = false }) {
               <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_480px] xl:grid-cols-[minmax(0,1fr)_600px] md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
               <div className="min-w-0">
               {/* hero: the one bold moment. Laptop: words beside the cover. Tablet: cover above, in its own column. */}
-              <section className={`px-4 sm:px-8 lg:px-12 pt-8 pb-8 grid gap-8 items-center ${curShelf === "monthly" ? "xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-10" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
+              <section className={`px-4 sm:px-8 lg:px-12 pt-6 pb-8 grid gap-8 items-center ${curShelf === "monthly" ? "xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-10" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
                 <div key={featured?.flipbook_id} className={`lib-swap max-w-xl order-2 ${curShelf === "monthly" ? "xl:order-1" : "md:order-1"}`}>
-                  {lib.pitch_title && (
-                    <div className="hidden xl:flex items-center gap-3 mb-7" data-testid="masthead">
-                      <Barcode count={5} active={2} height={16} />
-                      <span className="lib-cond uppercase tracking-[0.18em] text-[12.5px] text-[color:var(--mist)]">{lib.pitch_title}</span>
-                    </div>
-                  )}
                   <p className="text-[15px] text-white/60">{featured?.special ? featured.kind : featured?.flipbook_id === latest?.flipbook_id ? "Latest issue" : "From the archive"}</p>
                   <h1 className="mt-2 leading-[0.92] tracking-[-0.035em]">
                     {undated(featured) || curShelf === "articles" || curShelf === "presentations" ? <>
                       <span className="block text-[clamp(36px,4.6vw,64px)] font-light leading-[1.05] tracking-[-0.02em]">{featured.label}</span>
                       {!undated(featured) && <span className="block mt-3 text-[clamp(18px,1.8vw,24px)] font-light tracking-normal text-[color:var(--mist)]">{new Date(featured.date + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</span>}</> : <>
-                    <span className="block text-[52px] xl:text-[clamp(56px,7vw,104px)] font-light">{monthOf(featured)}</span>
-                    <span className="block text-[28px] xl:text-[clamp(28px,3.4vw,48px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
+                    <span className="block text-[52px] xl:text-[clamp(56px,5.6vw,92px)] font-light">{monthOf(featured)}</span>
+                    <span className="block text-[28px] xl:text-[clamp(26px,2.8vw,42px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
                   </h1>
                   {featured?.toc?.length > 0 && (
                     <div className="mt-5 xl:mt-7 space-y-3">
@@ -4676,23 +4679,31 @@ export default function Library({ embed = false }) {
                     </div>
                   )}
                   {upcoming(featured).length > 0 && <div className="mt-6 max-w-lg"><DatesToAct lib={lib} item={featured} slug={slug} max={3} /></div>}
-                  <div className="mt-6 xl:mt-8 flex items-center gap-4">
-                    <button onClick={() => fly(featured, hero.target.current)} className="h-12 px-7 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] active:scale-[0.98] transition" data-testid="library-read">{curShelf === "articles" ? "Read article" : curShelf === "presentations" ? "Open" : featured?.special ? "Read edition" : `Read ${monthOf(featured)}`}</button>
-                    {featured?.audio && <button onClick={() => listenTo(featured)} className="h-12 pl-4 pr-5 rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
-                    <button onClick={() => setShareOf({ item: featured, page: 0 })} className="h-12 w-12 rounded-full lib-glass grid place-items-center hover:bg-white/15 transition-colors" aria-label={`Share ${issueName(featured)}`} title="Share" data-testid="hero-share"><Share2 className="w-[18px] h-[18px]" /></button>
-                    <span className="lib-cond text-[13px] text-white/50">{featured?.page_count} pages{isLocked(featured) ? ", free with your email" : ""}</span>
+                  <div className="mt-6 xl:mt-8 flex flex-wrap items-center gap-x-4 gap-y-3">
+                    <button onClick={() => fly(featured, hero.target.current)} className="h-12 px-7 shrink-0 whitespace-nowrap rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] active:scale-[0.98] transition" data-testid="library-read">{curShelf === "articles" ? "Read article" : curShelf === "presentations" ? "Open" : featured?.special ? "Read edition" : `Read ${monthOf(featured)}`}</button>
+                    {featured?.audio && <button onClick={() => listenTo(featured)} className="h-12 pl-4 pr-5 shrink-0 whitespace-nowrap rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
+                    <button onClick={() => setShareOf({ item: featured, page: 0 })} className="h-12 w-12 shrink-0 rounded-full lib-glass grid place-items-center hover:bg-white/15 transition-colors" aria-label={`Share ${issueName(featured)}`} title="Share" data-testid="hero-share"><Share2 className="w-[18px] h-[18px]" /></button>
+                    <span className="lib-cond text-[13px] text-white/50 whitespace-nowrap">{featured?.page_count} pages{isLocked(featured) ? ", free with your email" : ""}</span>
                   </div>
                 </div>
                 <div className={`lib-tilt order-1 justify-self-center lib-enter ${curShelf === "monthly" ? "xl:order-2 xl:justify-self-end" : "md:order-2 md:justify-self-end"}`}>
                   <button onClick={(e) => fly(featured, e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${featured?.label}`} className="block focus:outline-none">
-                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(150px, 16vw, 290px)" reflect coverRef={hero.target} eager />
+                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(150px, 14vw, 250px)" reflect coverRef={hero.target} eager />
                   </button>
                 </div>
               </section>
-
+              {curShelf === "monthly" && (
+                <footer className="hidden md:flex px-8 lg:px-12 pb-10 flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
+                {brand.footer && <span>{brand.footer}</span>}
+                {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
+                {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
+                {lib.offer_credentials && <button onClick={() => setSubOpen("credentials")} className="hover:text-white underline-offset-4 hover:underline" data-testid="request-credentials">Request {shortName(brand.name) || "our"} credentials</button>}
+                <button onClick={() => setShareOf({ item: null, page: 0 })} className="hover:text-white underline-offset-4 hover:underline">Share this library</button>
+              </footer>
+              )}
               </div>
               {curShelf === "monthly" && (
-                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start" data-testid="deck-side">
+                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start lg:relative lg:z-30 lg:-mt-[49px] lg:pt-3 lg:top-0" data-testid="deck-side">
                   <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} narrow />
                   {deskOk && deskItems.length > 0 && (
                     <button onClick={desk.open} className="mt-5 w-full rounded-2xl lib-glass px-4 py-3 flex items-center gap-3 text-left hover:bg-white/[0.12]" data-testid="side-desk">
@@ -4706,23 +4717,7 @@ export default function Library({ embed = false }) {
                 <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
               )}
 
-              {lib.pitch_title && lib.pitch_text && (
-                <section className="px-4 sm:px-8 lg:px-12 pt-10 pb-16" data-testid="pitch">
-                  <div className="lib-closing max-w-5xl pt-12">
-                    <p className="lib-cond uppercase tracking-[0.18em] text-[12.5px] text-[color:var(--mist)]">Why read the {lib.title}</p>
-                    <h2 className="mt-4 text-[clamp(34px,4.4vw,60px)] font-light leading-[1.05] tracking-[-0.025em]">{lib.pitch_title}</h2>
-                    <p className="mt-5 text-[17px] sm:text-[19px] font-light text-white/70 leading-relaxed max-w-2xl">{lib.pitch_text}</p>
-                    {!subscribed && (
-                      <div className="mt-8 flex flex-wrap items-center gap-4">
-                        <button onClick={() => setSubOpen("subscribe")} className="h-12 px-7 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] transition" data-testid="pitch-subscribe">Get it every month</button>
-                        <span className="text-[14px] text-white/50">Free. One issue a month.</span>
-                      </div>
-                    )}
-                  </div>
-                </section>
-              )}
-
-              <footer className="px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45">
+              <footer className={`px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45 ${view === "home" && curShelf === "monthly" ? "md:hidden" : ""}`}>
                 {brand.footer && <span>{brand.footer}</span>}
                 {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
@@ -4749,8 +4744,8 @@ export default function Library({ embed = false }) {
         )}
       </div>
 
-      <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />
-      {lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
+      {open && <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />}
+      {open && lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
 
       {spot && !open && (phone && lib.ask_ai
         ? <AskChat slug={slug} lib={lib} onOpen={(it, p, t) => openIssue(it, p, t)} onClose={() => setSpot(null)} />

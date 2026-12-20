@@ -103,3 +103,11 @@ def test_lens_api_writes_once_and_staff_can_edit(monkeypatch):
         assert c.get(base).json()["sets"][0]["industry"] == "Real estate and construction"
     finally:
         server.app.dependency_overrides.clear()
+
+
+def test_next_step_never_leads_to_the_firm():
+    import lens
+    cards = [{"idx": 0, "page": 1, "section": "GST", "title": "t", "relevance": "high", "headline": "h", "brief": "b", "act": "Send us your refund working and we'll check it."},
+             {"idx": 1, "page": 2, "section": "GST", "title": "t2", "relevance": "high", "headline": "h2", "brief": "b2", "act": "Ask your ERP vendor to confirm the new format."}]
+    out = lens.for_readers(cards)
+    assert [c["act"] for c in out] == ["", "Ask your ERP vendor to confirm the new format."]
