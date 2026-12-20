@@ -832,10 +832,10 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
 }
 
 /* The first thing a known reader sees: this month's updates on their own subjects. */
-function ForYou({ items, profile, onOpen, onTune, compact = false }) {
+function ForYou({ items, profile, onOpen, onTune, compact = false, narrow = false }) {
   const mine = useMine();
   const picks = useMemo(() => picksFor(items, mine), [items, mine]);
-  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
   if (!mine.topics.length) {
     return (
       <section className={`${pad} ${compact ? "pt-4" : "pt-2 pb-8"}`} data-testid="for-you-invite">
@@ -1066,7 +1066,7 @@ function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin
   );
 }
 
-function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin, onPicked = null, onTopics = null, compact = false }) {
+function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin, onPicked = null, onTopics = null, compact = false, narrow = false }) {
   const theirs = useMemo(() => (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other"), [profile]);
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
   const [more, setMore] = useState(false);
@@ -1080,7 +1080,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   const [at, setAt] = useState(0);
   // Phones and portrait tablets: one wide card in the middle with its neighbours peeking in.
   // Wider screens: a row of cards with arrows. Either way one swipe moves exactly one card.
-  const cardW = compact ? "snap-center snap-always shrink-0 w-[calc(100vw-48px)] max-w-[440px] min-h-[300px]"
+  const cardW = narrow ? "snap-center snap-always shrink-0 w-full min-h-[290px]" : compact ? "snap-center snap-always shrink-0 w-[calc(100vw-48px)] max-w-[440px] min-h-[300px]"
     : "snap-center md:snap-start snap-always shrink-0 w-[min(560px,80vw)] md:w-[340px] min-h-[290px]";
   const frame = useRef(0);
   const [edge, setEdge] = useState({ start: true, end: false });
@@ -1089,7 +1089,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
     frame.current = requestAnimationFrame(() => {
       const el = deck.current; if (!el) return;
       const kids = [...el.children]; if (!kids.length) return;
-      const row = !compact && window.matchMedia("(min-width: 768px)").matches;
+      const row = !compact && !narrow && window.matchMedia("(min-width: 768px)").matches;
       // a row reads from its left edge; a single centred card from the middle
       const spot = row ? el.scrollLeft : el.scrollLeft + el.clientWidth / 2;
       let best = 0, gap = Infinity;
@@ -1100,7 +1100,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   };
   const go = (i) => {
     const el = deck.current; const kids = el ? [...el.children] : []; const k = kids[Math.max(0, Math.min(i, kids.length - 1))]; if (!k) return;
-    const center = compact || !window.matchMedia("(min-width: 768px)").matches;
+    const center = compact || narrow || !window.matchMedia("(min-width: 768px)").matches;
     el.scrollTo({ left: center ? k.offsetLeft - (el.clientWidth - k.offsetWidth) / 2 : k.offsetLeft - kids[0].offsetLeft, behavior: reduceMotion() ? "auto" : "smooth" });
   };
   // Mouse: drag the row like a touch swipe; a short flick moves one card.
@@ -1159,13 +1159,13 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   }, [slug, industry, lib.ask_ai, who]);
   const choose = (x) => { setPicked(x); setCur(x); setMore(false); onPicked?.(x); try { localStorage.setItem(LENS_KEY(slug), x); } catch { /* private mode */ } };
   const issue = items.find((i) => i.flipbook_id === (res?.fid || lib.public_fid)) || items.find((i) => i.flipbook_id === lib.public_fid);
-  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
   if (!lib.ask_ai || !all.length || !issue) return null;
   if (res?.status === "off" && !options.length) return null;
 
   if (!industry) {
     return (
-      <section className={`${pad} ${compact ? "pt-4" : "pb-8"}`} data-testid="lens-invite">
+      <section className={`${pad} ${compact ? "pt-4" : narrow ? "" : "pb-8"}`} data-testid="lens-invite">
         <div className="max-w-3xl rounded-2xl lib-glass px-5 py-4">
           <p className="text-[16px] flex items-center gap-2"><Sparkles className="w-4 h-4 text-[color:var(--mist)]" />Make this your own edition</p>
           <p className="text-[13.5px] text-white/60 mt-0.5">Pick your industry and read this month's updates in a few lines each, from your side of the table.</p>
@@ -1184,11 +1184,11 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   const cards = res?.industry === industry ? res.cards || [] : [];
   const waiting = !cards.length && ["loading", "preparing"].includes(res?.status);
   return (
-    <section className={`${compact ? "pt-4" : "pb-8"}`} aria-label={`In short, for ${industry}`} data-testid="lens">
-      <div className={`${pad} flex items-end justify-between gap-4 mb-3`}>
+    <section className={`${compact ? "pt-4" : narrow ? "" : "pb-8"}`} aria-label={`In short, for ${industry}`} data-testid="lens">
+      <div className={`${pad} flex ${narrow || compact ? "flex-col items-start gap-2" : "items-end justify-between gap-4"} mb-3`}>
         <div className="min-w-0">
           <p className="lib-cond uppercase tracking-[0.16em] text-[12px] text-[color:var(--mist)] flex items-center gap-2"><AlignLeft className="w-3.5 h-3.5" />{issueName(issue)}, in short</p>
-          <h2 className={`${compact ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>For {industry.toLowerCase()}</h2>
+          <h2 className={`${compact || narrow ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>For {industry.toLowerCase()}</h2>
         </div>
         <div className="shrink-0 flex items-center gap-1">
           {cards.length > 0 && !waiting && <button onClick={() => setReel(0)} className="h-9 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-1.5 mr-1" data-testid="lens-reel-open"><Play className="w-3.5 h-3.5 fill-current" /><span className="hidden sm:inline">Swipe through</span><span className="sm:hidden">Swipe</span></button>}
@@ -1256,12 +1256,12 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="lens-join">Register free</button>
             </div>
           ) : (
-          <div className="shrink-0 w-[220px] rounded-2xl border border-white/10 p-5 flex flex-col justify-center text-[13.5px] text-white/60 leading-relaxed">
+          <div className={`${narrow ? "hidden" : ""} shrink-0 w-[220px] rounded-2xl border border-white/10 p-5 flex flex-col justify-center text-[13.5px] text-white/60 leading-relaxed`}>
             Short reads to help you spot what touches your business. The full page has the detail and the references, and {shortName(lib.brand?.name) || "we"} can look at your own facts with you.
           </div>
           )}
         </div>
-        {!compact && cards.length > 1 && <>
+        {!compact && !narrow && cards.length > 1 && <>
           <button onClick={() => go(at - 1)} disabled={edge.start} aria-label="Previous brief" data-testid="lens-prev"
             className="hidden [@media(hover:hover)]:grid absolute left-2 lg:left-5 top-1/2 -translate-y-1/2 w-11 h-11 place-items-center rounded-full lib-solid shadow-xl opacity-0 group-hover/deck:opacity-100 focus:opacity-100 disabled:!opacity-0 transition-opacity"><ChevronLeft className="w-5 h-5" /></button>
           <button onClick={() => go(at + 1)} disabled={edge.end} aria-label="Next brief" data-testid="lens-next"
@@ -1269,11 +1269,13 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
         </>}
         </div>
         {cards.length > 1 && (
-          <div className={`mt-2.5 flex items-center justify-center gap-3 ${compact ? "" : "md:hidden"}`} data-testid="lens-dots">
+          <div className={`mt-2.5 flex items-center justify-center gap-3 ${compact || narrow ? "" : "md:hidden"}`} data-testid="lens-dots">
+            {narrow && <button onClick={() => go(at - 1)} disabled={edge.start} aria-label="Previous brief" className="w-9 h-9 grid place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30" data-testid="lens-prev"><ChevronLeft className="w-4 h-4" /></button>}
             <div className="flex items-center gap-1">
               {cards.map((c, i) => <button key={c.idx} onClick={() => go(i)} aria-label={`Brief ${i + 1}`} aria-current={i === Math.min(at, cards.length - 1)} className="h-6 grid place-items-center px-0.5"><span className={`block h-1.5 rounded-full transition-all duration-300 ${i === Math.min(at, cards.length - 1) ? "w-5 bg-white/85" : "w-1.5 bg-white/25"}`} /></button>)}
             </div>
             <span className="lib-cond text-[12px] text-white/45 tabular-nums" aria-live="polite">{Math.min(at, cards.length - 1) + 1} / {cards.length}</span>
+            {narrow && <button onClick={() => go(at + 1)} disabled={edge.end} aria-label="Next brief" className="w-9 h-9 grid place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30" data-testid="lens-next"><ChevronRight className="w-4 h-4" /></button>}
           </div>
         )}
         </>
@@ -2284,7 +2286,7 @@ function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) 
 }
 
 /* For you and the industry briefs share one place, with a two-way switch once a reader has both. */
-function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, compact = false }) {
+function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, compact = false, narrow = false }) {
   const mine = useMine();
   const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
@@ -2292,23 +2294,23 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, com
   const lensOn = !!(lib.ask_ai && (lib.industries || []).some((x) => x !== "Other"));
   const hasInd = theirs.length > 0 || !!picked;
   const hasTopics = mine.topics.length > 0;
-  const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
-  if (!lensOn) return <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} />;
+  const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  if (!lensOn) return <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />;
   const cur = tab || (hasInd || !hasTopics ? "lens" : "you");
   const seg = (key, label) => (
     <button key={key} onClick={() => setTab(key)} aria-pressed={cur === key} data-testid={`deck-${key}`}
       className={`h-9 px-4 rounded-full text-[13.5px] transition-colors ${cur === key ? "bg-white text-[color:var(--ink)] font-medium" : "text-white/75 hover:text-white"}`}>{label}</button>
   );
   return (
-    <div className={compact ? "" : "pb-6"} data-testid="today-deck">
+    <div className={compact || narrow ? "" : "pb-6"} data-testid="today-deck">
       {hasTopics && (
         <div className={`${pad} ${compact ? "pt-5" : ""} mb-1`}>
           <div className="inline-flex p-1 rounded-full bg-white/[0.07] border border-white/10" role="group" aria-label="Show">{seg("you", "For you")}{seg("lens", "Your industry")}</div>
         </div>
       )}
       {cur === "you" && hasTopics
-        ? <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} />
-        : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} />}
+        ? <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />
+        : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
       {!hasTopics && hasInd && (
         <div className={`${pad} pt-3`}>
           <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Add the topics you follow for a For you list</button>
@@ -2443,46 +2445,6 @@ function ShelfTabs({ shelves, current, onPick, className = "" }) {
   );
 }
 
-/* Laptop side panel: Ask, the reader's desk and the newest past issues, beside this month. */
-function SidePanel({ lib, askLabel, topics, recent, deskOk, deskCount, onAsk, onTopic, onDesk, onJoin, onOpen, onAll }) {
-  return (
-    <aside className="hidden lg:flex flex-col gap-4 sticky top-16 self-start pt-8 pb-8" data-testid="side-panel">
-      <div className="rounded-2xl lib-glass p-4">
-        <p className="text-[15px] font-medium">{askLabel}</p>
-        <button onClick={onAsk} className="mt-3 w-full h-11 rounded-full bg-black/20 border border-white/10 px-4 flex items-center gap-2.5 text-left text-[14px] text-white/55 hover:bg-black/30" data-testid="side-ask"><Search className="w-4 h-4 shrink-0" /><span className="truncate">Ask a question, or search every issue</span></button>
-        {topics.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{topics.slice(0, 5).map(([t]) => <button key={t} onClick={() => onTopic(t)} className="lib-cond h-7 px-3 rounded-full bg-white/[0.08] text-[12.5px] text-white/80 hover:bg-white/[0.16]">{t}</button>)}</div>}
-      </div>
-      <div className="rounded-2xl lib-glass p-4">
-        <p className="text-[15px] font-medium flex items-center gap-2"><NotebookPen className="w-4 h-4" />My desk</p>
-        {deskOk ? (
-          <>
-            <p className="mt-1.5 text-[13.5px] text-white/60">{deskCount ? `${deskCount} saved ${deskCount === 1 ? "item" : "items"}: pages, notes and answers.` : "Save pages, notes and Ask answers here as you read."}</p>
-            <button onClick={onDesk} className="mt-3 h-9 px-4 rounded-full bg-white/[0.12] hover:bg-white/20 text-[13.5px]" data-testid="side-desk">Open my desk</button>
-          </>
-        ) : (
-          <>
-            <p className="mt-1.5 text-[13.5px] text-white/60 leading-relaxed">Keep pages, highlights, notes and answers in one place, on every device.</p>
-            <button onClick={onJoin} className="mt-3 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="side-join">Register free</button>
-          </>
-        )}
-      </div>
-      {recent.length > 0 && (
-        <div className="rounded-2xl lib-glass p-4">
-          <div className="flex items-baseline justify-between"><p className="text-[15px] font-medium">Past issues</p><button onClick={onAll} className="text-[13px] text-[color:var(--mist)] hover:text-white" data-testid="side-all">See all →</button></div>
-          <div className="mt-3 grid grid-cols-4 gap-2.5">
-            {recent.map((it) => (
-              <button key={it.flipbook_id} onClick={(e) => onOpen(it, e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${issueName(it)}`} className="min-w-0 text-left group">
-                <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
-                <span className="lib-cond block mt-1 text-[11.5px] text-white/60 group-hover:text-white truncate">{shortLabel(it)}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {lib.pitch_text && <p className="px-1 text-[13px] text-white/45 leading-relaxed">{lib.pitch_text}</p>}
-    </aside>
-  );
-}
 
 /* Dates the firm has marked as worth acting on, each one a tap away from the calendar. */
 function DatesToAct({ lib, item, slug, compact = false, max = 6 }) {
@@ -3689,13 +3651,13 @@ export default function Library({ embed = false }) {
                 )}
               </ViewTabs>
               {view === "home" ? (
-              <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-4 lg:pr-12" data-testid="home-view">
+              <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_400px] md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
               <div className="min-w-0">
-              {/* hero: the one bold moment */}
-              <section className="px-4 sm:px-8 lg:px-12 pt-8 pb-8 grid md:grid-cols-[minmax(0,1fr)_auto] gap-8 md:gap-10 items-center" {...hero.bind}>
-                <div key={featured?.flipbook_id} className="lib-swap max-w-xl order-2 md:order-1">
+              {/* hero: the one bold moment. Laptop: words beside the cover. Tablet: cover above, in its own column. */}
+              <section className={`px-4 sm:px-8 lg:px-12 pt-8 pb-8 grid gap-8 items-center ${curShelf === "monthly" ? "xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-10" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
+                <div key={featured?.flipbook_id} className={`lib-swap max-w-xl order-2 ${curShelf === "monthly" ? "xl:order-1" : "md:order-1"}`}>
                   {lib.pitch_title && (
-                    <div className="flex items-center gap-3 mb-7" data-testid="masthead">
+                    <div className="hidden xl:flex items-center gap-3 mb-7" data-testid="masthead">
                       <Barcode count={5} active={2} height={16} />
                       <span className="lib-cond uppercase tracking-[0.18em] text-[12.5px] text-[color:var(--mist)]">{lib.pitch_title}</span>
                     </div>
@@ -3705,11 +3667,11 @@ export default function Library({ embed = false }) {
                     {undated(featured) || curShelf === "articles" || curShelf === "presentations" ? <>
                       <span className="block text-[clamp(36px,4.6vw,64px)] font-light leading-[1.05] tracking-[-0.02em]">{featured.label}</span>
                       {!undated(featured) && <span className="block mt-3 text-[clamp(18px,1.8vw,24px)] font-light tracking-normal text-[color:var(--mist)]">{new Date(featured.date + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</span>}</> : <>
-                    <span className="block text-[clamp(56px,7vw,104px)] font-light">{monthOf(featured)}</span>
-                    <span className="block text-[clamp(28px,3.4vw,48px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
+                    <span className="block text-[52px] xl:text-[clamp(56px,7vw,104px)] font-light">{monthOf(featured)}</span>
+                    <span className="block text-[28px] xl:text-[clamp(28px,3.4vw,48px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
                   </h1>
                   {featured?.toc?.length > 0 && (
-                    <div className="mt-7 space-y-3">
+                    <div className="mt-5 xl:mt-7 space-y-3">
                       <div className="flex flex-wrap gap-2">
                         {topicsOf(featured).filter((t) => t !== "Special editions").map((t) => (
                           <button key={t} onClick={() => pickTopic(t)} title={`Show every issue covering ${t}`} className={`lib-cond h-7 px-3 rounded-full border text-[13px] inline-flex items-center transition-colors ${topic === t ? "bg-white text-[color:var(--ink)] border-white" : "bg-white/[0.08] border-white/10 text-white/80 hover:bg-white/[0.18] hover:text-white"}`}>{t}</button>
@@ -3721,24 +3683,31 @@ export default function Library({ embed = false }) {
                     </div>
                   )}
                   {upcoming(featured).length > 0 && <div className="mt-6 max-w-lg"><DatesToAct lib={lib} item={featured} slug={slug} max={3} /></div>}
-                  <div className="mt-8 flex items-center gap-4">
+                  <div className="mt-6 xl:mt-8 flex items-center gap-4">
                     <button onClick={() => fly(featured, hero.target.current)} className="h-12 px-7 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] active:scale-[0.98] transition" data-testid="library-read">{curShelf === "articles" ? "Read article" : curShelf === "presentations" ? "Open" : featured?.special ? "Read edition" : `Read ${monthOf(featured)}`}</button>
                     {featured?.audio && <button onClick={() => (isLocked(featured) ? setGate({ it: featured, page: 0, then: () => setListen({ it: featured, autoplay: true }) }) : setListen({ it: featured, autoplay: true }))} className="h-12 pl-4 pr-5 rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
                     <button onClick={() => setShareOf({ item: featured, page: 0 })} className="h-12 w-12 rounded-full lib-glass grid place-items-center hover:bg-white/15 transition-colors" aria-label={`Share ${issueName(featured)}`} title="Share" data-testid="hero-share"><Share2 className="w-[18px] h-[18px]" /></button>
                     <span className="lib-cond text-[13px] text-white/50">{featured?.page_count} pages{isLocked(featured) ? ", free with your email" : ""}</span>
                   </div>
                 </div>
-                <div className="lib-tilt order-1 md:order-2 justify-self-center md:justify-self-end lib-enter">
+                <div className={`lib-tilt order-1 justify-self-center lib-enter ${curShelf === "monthly" ? "xl:order-2 xl:justify-self-end" : "md:order-2 md:justify-self-end"}`}>
                   <button onClick={(e) => fly(featured, e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${featured?.label}`} className="block focus:outline-none">
-                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(180px, 19vw, 290px)" reflect coverRef={hero.target} eager />
+                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(150px, 16vw, 290px)" reflect coverRef={hero.target} eager />
                   </button>
                 </div>
               </section>
 
-              {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} />}
               </div>
-              <SidePanel lib={lib} askLabel={ask} topics={topics} recent={items.filter((x) => x.flipbook_id !== featured?.flipbook_id).slice(0, 4)} deskOk={deskOk} deskCount={deskItems.length}
-                onAsk={openSpot} onTopic={pickTopic} onDesk={desk.open} onJoin={() => desk.need("desk")} onOpen={(x, el) => fly(x, el)} onAll={() => setView("issues")} />
+              {curShelf === "monthly" && (
+                <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start" data-testid="deck-side">
+                  <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} narrow />
+                  {deskOk && deskItems.length > 0 && (
+                    <button onClick={desk.open} className="mt-5 w-full rounded-2xl lib-glass px-4 py-3 flex items-center gap-3 text-left hover:bg-white/[0.12]" data-testid="side-desk">
+                      <NotebookPen className="w-4 h-4 shrink-0 text-[color:var(--mist)]" /><span className="flex-1 text-[14px]">My desk: {deskItems.length} saved</span><span className="text-[13px] text-[color:var(--mist)]">Open →</span>
+                    </button>
+                  )}
+                </aside>
+              )}
               </div>
               ) : (
                 <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
