@@ -1182,11 +1182,11 @@ async def library_view(lib: dict, public: bool) -> dict:
                       "cover": (b.get("pages") or [""])[0], "thumb": (b.get("thumbs") or [""])[0],
                       "aspect": (b.get("page_width") or 595) / max(b.get("page_height") or 842, 1),
                       "toc": b.get("toc", []) if public else [], "title": b["title"], "cover_mask": b.get("cover_mask"), "shelf": shelf_of(it)})
-    audio = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lib["id"], "path": {"$nin": [None, ""]}}, {"_id": 0, "flipbook_id": 1, "path": 1, "duration": 1, "chapters": 1, "kind": 1})}
+    audio = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lib["id"], "path": {"$nin": [None, ""]}}, {"_id": 0, "flipbook_id": 1, "path": 1, "duration": 1, "chapters": 1, "kind": 1, "live_kind": 1})}
     for i in items:
         a = audio.get(i["flipbook_id"])
         if a:
-            i["audio"] = {"path": a["path"], "duration": a.get("duration", 0), "chapters": a.get("chapters", []), "kind": a.get("kind", "briefing")}
+            i["audio"] = {"path": a["path"], "duration": a.get("duration", 0), "chapters": a.get("chapters", []), "kind": a.get("live_kind") or a.get("kind", "briefing")}
     plan = await workspace_plan(lib["owner_hash"])
     brand = await get_brand(lib["owner_hash"])
     return {"id": lib["id"], "slug": lib["slug"], "title": lib["title"], "subtitle": lib.get("subtitle", ""),
@@ -3877,24 +3877,195 @@ async def audio_save(lid: str, fid: str, body: AudioScript, ohash: str = Depends
     if cur.get("status") == "generating":
         raise HTTPException(status_code=409, detail="The audio is being made from the approved script. Wait for it to finish.")
     await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"script": [x.model_dump() for x in body.sections], "updated_at": now_iso(),
-                                                                              **({"status": "draft"} if cur.get("status") in ("none", "draft", "failed") else {"edited_after": True})}}, upsert=True)
+                                                                              **({"status": "draft"} if cur.get("status") in ("none", "draft", "failed", "queued", "waiting") else {"edited_after": True})}}, upsert=True)
     return await audio_doc(lid, fid)
+
+
+def next_allowance() -> str:
+    """When Google's daily allowance comes back: midnight Pacific time, plus a few minutes."""
+    try:
+        from zoneinfo import ZoneInfo
+        pt = datetime.now(ZoneInfo("America/Los_Angeles"))
+        back = (pt + timedelta(days=1)).replace(hour=0, minute=10, second=0, microsecond=0)
+        return back.astimezone(timezone.utc).isoformat()
+    except Exception:
+        now = datetime.now(timezone.utc)
+        return (now + timedelta(days=1)).replace(hour=8, minute=10, second=0, microsecond=0).isoformat()
+
+
+class PartCache:
+    """Finished parts of one issue's audio, kept until the whole file is made. A part is
+    reused only while its words are unchanged."""
+    def __init__(self, fid: str):
+        self.fid = fid
+
+    @staticmethod
+    def h(text: str) -> str:
+        return hashlib.sha1(text.encode()).hexdigest()
+
+    async def get(self, i: int, text: str):
+        d = await db.audio_parts.find_one({"flipbook_id": self.fid, "i": i, "h": self.h(text)})
+        return (bytes(d["mp3"]), d["secs"]) if d else None
+
+    async def put(self, i: int, text: str, mp3: bytes, secs: float) -> None:
+        await db.audio_parts.update_one({"flipbook_id": self.fid, "i": i}, {"$set": {"h": self.h(text), "mp3": mp3, "secs": secs, "at": now_iso()}}, upsert=True)
+
+
+AUDIO_RUNNING: set = set()
 
 
 async def audio_job(lid: str, fid: str, ohash: str, sections: list) -> None:
     import audio as audio_mod
+    if fid in AUDIO_RUNNING:
+        return
+    AUDIO_RUNNING.add(fid)
     try:
         async def progress(done: int, total: int) -> None:
             await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"progress": [done, total]}})
-        out = await audio_mod.render(sections, progress)
+        out = await audio_mod.render(sections, progress, PartCache(fid))
         path = await store_file(out["mp3"], "audio/mpeg", "mp3", f"audio/{fid}", ohash)
         old = (await audio_doc(lid, fid)).get("path")
         await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "ready", "path": path, "duration": out["duration"],
-                                                                                  "chapters": out["chapters"], "made_at": now_iso(), "error": "", "edited_after": False, "source": "gemini"}})
+                                                                                  "chapters": out["chapters"], "made_at": now_iso(), "error": "", "edited_after": False, "source": "gemini"},
+                                                                         "$unset": {"resume_at": ""}})
+        await db.audio_parts.delete_many({"flipbook_id": fid})
         await drop_old_audio(old, path)
+    except audio_mod.QuotaError as e:
+        logger.info("Audio for %s paused for the daily allowance: %s", fid, e)
+        await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "waiting", "resume_at": next_allowance(), "error": ""}})
     except Exception as e:
         logger.warning("Audio for %s failed: %s", fid, e)
         await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "failed", "error": str(e)[:300]}})
+    finally:
+        AUDIO_RUNNING.discard(fid)
+
+
+async def draft_for(lib: dict, item: dict, kind: str) -> list:
+    import audio as audio_mod
+    fid = item["flipbook_id"]
+    pages = [{**p, "text": clean_page_text(p["text"])} async for p in db.pagetext.find({"flipbook_id": fid}, {"_id": 0}).sort("page", 1)]
+    brand = await get_brand(lib["owner_hash"]) or {}
+    firm = brand.get("name") or "the publisher"
+    draft = audio_mod.draft_reading if kind == "reading" else audio_mod.draft_script
+    return await draft(pages, firm=firm, short=firm_short(firm) or firm, title=lib["title"], issue=issue_name(item))
+
+
+async def audio_queue_step() -> bool:
+    """One piece of queued audio work, oldest first: an issue whose making paused for the
+    daily allowance and is due again, else an issue waiting for its reading to be drafted.
+    Returns True when something ran."""
+    import audio as audio_mod
+    if AUDIO_RUNNING:
+        return False
+    now = now_iso()
+    due = await db.audio.find_one({"status": "waiting", "resume_at": {"$lte": now}}, sort=[("resume_at", 1)])
+    if not due:
+        due = await db.audio.find_one({"status": "queued", "$or": [{"resume_at": {"$exists": False}}, {"resume_at": {"$lte": now}}]}, sort=[("queued_at", 1)])
+    if not due:
+        return False
+    lid, fid = due["library_id"], due["flipbook_id"]
+    lib = await db.libraries.find_one({"id": lid}, {"_id": 0})
+    item = next((i for i in (lib or {}).get("items", []) if i["flipbook_id"] == fid), None)
+    if not item:
+        await db.audio.delete_one({"library_id": lid, "flipbook_id": fid, "status": {"$in": ["queued", "waiting"]}, "path": {"$in": [None, ""]}})
+        return True
+    if due["status"] == "waiting":
+        await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "generating"}, "$unset": {"resume_at": ""}})
+        await audio_job(lid, fid, lib["owner_hash"], due.get("script") or [])
+        return True
+    try:
+        sections = await draft_for(lib, item, due.get("kind") or "reading")
+    except audio_mod.QuotaError:
+        await db.audio.update_many({"status": "queued", "resume_at": {"$exists": False}}, {"$set": {"resume_at": next_allowance()}})
+        return False
+    except audio_mod.AudioError as e:
+        await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "failed", "error": str(e)[:300]}})
+        return True
+    if due.get("auto"):
+        await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "generating", "script": sections, "approved_at": now_iso(),
+                                                                                  "approved_by": "queue", "progress": [0, len(sections)]}, "$unset": {"resume_at": ""}})
+        await audio_job(lid, fid, lib["owner_hash"], sections)
+    else:
+        await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "draft", "script": sections, "updated_at": now_iso(), "for_review": True}, "$unset": {"resume_at": ""}})
+    return True
+
+
+async def audio_queue_loop() -> None:
+    """Works through queued audio a piece at a time, and picks paused work up again once
+    the daily allowance is back. Runs inside the API, so nothing else needs scheduling."""
+    await asyncio.sleep(90)
+    while True:
+        try:
+            while await audio_queue_step():
+                await asyncio.sleep(5)
+        except Exception as e:
+            logger.warning("Audio queue: %s", e)
+        await asyncio.sleep(900)
+
+
+class AudioQueueIn(BaseModel):
+    auto: bool = False
+    flipbook_ids: List[str] = Field(default_factory=list, max_length=500)
+
+
+@api.get("/libraries/{lid}/audio/queue")
+async def audio_queue_get(lid: str, ohash: str = Depends(require_owner)):
+    lib = await owned_library(lid, ohash)
+    docs = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lid}, {"_id": 0, "script": 0})}
+    rows = []
+    for it in lib.get("items", []):
+        a = docs.get(it["flipbook_id"], {})
+        rows.append({"flipbook_id": it["flipbook_id"], "label": it.get("label", ""), "status": a.get("status", "none"), "kind": a.get("kind", ""),
+                     "has_audio": bool(a.get("path")), "resume_at": a.get("resume_at"), "auto": bool(a.get("auto")), "for_review": bool(a.get("for_review")),
+                     "progress": a.get("progress")})
+    return {"items": rows, "paused_until": min([r["resume_at"] for r in rows if r["resume_at"]] or [None], key=lambda x: x or "")}
+
+
+@api.post("/libraries/{lid}/audio/queue")
+async def audio_queue_add(lid: str, body: AudioQueueIn, ohash: str = Depends(require_owner)):
+    """Lines up a page-by-page reading for every chosen issue (by default, each issue with
+    no reading yet). With auto, the reading is voiced as drafted; otherwise each draft
+    waits in its issue for someone to check and approve."""
+    lib = await owned_library(lid, ohash)
+    ready = {b["id"] async for b in db.flipbooks.find({"id": {"$in": [i["flipbook_id"] for i in lib.get("items", [])]}, "status": "ready"}, {"id": 1})}
+    docs = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lid}, {"_id": 0, "script": 0})}
+    want = set(body.flipbook_ids)
+    added = 0
+    for it in lib.get("items", []):
+        fid = it["flipbook_id"]
+        a = docs.get(fid, {})
+        if fid not in ready or (want and fid not in want):
+            continue
+        if a.get("status") in ("generating", "queued", "waiting"):
+            continue
+        if not want and ((a.get("path") and a.get("live_kind", a.get("kind")) == "reading") or (a.get("status") == "draft" and a.get("kind") == "reading")):
+            # already read aloud, or a reading draft is waiting for someone here
+            continue
+        await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "queued", "kind": "reading", "auto": body.auto, "queued_at": now_iso(), "error": ""},
+                                                                         "$unset": {"resume_at": ""}}, upsert=True)
+        added += 1
+    asyncio.create_task(audio_queue_kick())
+    return {"added": added, **(await audio_queue_get(lid, ohash))}
+
+
+@api.delete("/libraries/{lid}/audio/queue")
+async def audio_queue_clear(lid: str, ohash: str = Depends(require_owner)):
+    """Stops the queue for this library: queued issues go back to how they were, and paused
+    ones keep their words as a draft."""
+    await owned_library(lid, ohash)
+    await db.audio.delete_many({"library_id": lid, "status": "queued", "path": {"$in": [None, ""]}, "script": {"$exists": False}})
+    await db.audio.update_many({"library_id": lid, "status": "queued", "path": {"$nin": [None, ""]}}, {"$set": {"status": "ready"}, "$unset": {"resume_at": ""}})
+    await db.audio.update_many({"library_id": lid, "status": "queued"}, {"$set": {"status": "draft"}, "$unset": {"resume_at": ""}})
+    await db.audio.update_many({"library_id": lid, "status": "waiting"}, {"$set": {"status": "draft"}, "$unset": {"resume_at": ""}})
+    return await audio_queue_get(lid, ohash)
+
+
+async def audio_queue_kick() -> None:
+    try:
+        while await audio_queue_step():
+            await asyncio.sleep(5)
+    except Exception as e:
+        logger.warning("Audio queue: %s", e)
 
 
 @api.post("/libraries/{lid}/items/{fid}/audio/approve")
@@ -3904,7 +4075,8 @@ async def audio_approve(lid: str, fid: str, body: AudioScript, ohash: str = Depe
     if cur.get("status") == "generating":
         return cur
     sections = [x.model_dump() for x in body.sections]
-    await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "generating", "script": sections, "approved_at": now_iso(), "error": "", "progress": [0, len(sections)]}}, upsert=True)
+    await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "generating", "script": sections, "approved_at": now_iso(), "error": "", "progress": [0, len(sections)], "for_review": False},
+                                                                     "$unset": {"resume_at": ""}}, upsert=True)
     asyncio.create_task(audio_job(lid, fid, ohash, sections))
     return await audio_doc(lid, fid)
 
@@ -3967,7 +4139,8 @@ async def audio_upload(lid: str, fid: str, file: UploadFile = File(...), duratio
     path = await store_file(data, ctype, ext, f"audio/{fid}", ohash, name=file.filename or "")
     await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {
         "status": "ready", "source": "upload", "path": path, "duration": round(duration, 1), "chapters": clean_chapters(rows, duration),
-        "made_at": now_iso(), "error": "", "edited_after": False, "file_name": file.filename or ""}}, upsert=True)
+        "made_at": now_iso(), "error": "", "edited_after": False, "file_name": file.filename or "", "live_kind": cur.get("kind", "briefing")},
+        "$unset": {"resume_at": ""}}, upsert=True)
     await drop_old_audio(cur.get("path"), path)
     return await audio_doc(lid, fid)
 
@@ -3994,6 +4167,7 @@ async def audio_delete(lid: str, fid: str, keep_script: bool = False, ohash: str
                                                                           "$unset": {"source": "", "file_name": ""}})
     else:
         await db.audio.delete_one({"library_id": lid, "flipbook_id": fid})
+        await db.audio_parts.delete_many({"flipbook_id": fid})
     return {"ok": True}
 
 
@@ -4270,8 +4444,10 @@ async def startup():
     await db.asks.create_index("sid", sparse=True)
     await db.hits.create_index([("k", 1), ("at", 1)])
     await db.audio.create_index([("library_id", 1), ("flipbook_id", 1)], unique=True)
-    # an audio job cut short by a restart can't resume: let the owner try again
-    await db.audio.update_many({"status": "generating"}, {"$set": {"status": "failed", "error": "The server restarted while making the audio. Please approve again."}})
+    # audio cut short by a restart carries on from its last finished part
+    await db.audio.update_many({"status": "generating"}, {"$set": {"status": "waiting", "resume_at": now_iso()}})
+    await db.audio_parts.create_index([("flipbook_id", 1), ("i", 1)], unique=True)
+    asyncio.create_task(audio_queue_loop())
     await db.resets.create_index("exp", expireAfterSeconds=86400)
     await db.readlog.create_index([("sid", 1), ("flipbook_id", 1)], unique=True)
     await db.readlog.create_index("library_id")

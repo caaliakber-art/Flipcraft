@@ -27,6 +27,16 @@ class AudioError(Exception):
     pass
 
 
+class QuotaError(AudioError):
+    """Google's daily allowance for the key is used up. The work keeps what it has made
+    and carries on after the allowance resets (midnight, Pacific time)."""
+
+
+def daily_limit(status: int, text: str) -> bool:
+    t = text.lower()
+    return status == 429 and ("perday" in t or "per day" in t or "per_day" in t or "daily" in t)
+
+
 def key() -> str:
     return os.environ.get("GEMINI_API_KEY", "").strip()
 
@@ -92,11 +102,13 @@ async def draft_reading(pages: List[dict], *, firm: str, short: str, title: str,
             body = {"systemInstruction": {"parts": [{"text": reading_prompt(firm, short, title, issue)}]},
                     "contents": [{"role": "user", "parts": [{"text": f"PAGES\n\n{src}"}]}],
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192, "responseMimeType": "application/json", "responseSchema": SCRIPT_SCHEMA}}
-            got, last = None, ""
+            got, last, daily, gone = None, "", 0, 0
             for model in TEXT_MODELS:
                 r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
                 if r.status_code != 200:
                     last = f"{model}: {r.status_code} {r.text[:200]}"
+                    daily += daily_limit(r.status_code, r.text)
+                    gone += r.status_code == 404
                     continue
                 try:
                     parts = r.json()["candidates"][0]["content"]["parts"]
@@ -104,6 +116,8 @@ async def draft_reading(pages: List[dict], *, firm: str, short: str, title: str,
                     break
                 except Exception as e:
                     last = f"{model}: {e}"
+            if got is None and daily and daily + gone == len(TEXT_MODELS):
+                raise QuotaError("Today's writing allowance is used up. " + last[:160])
             if got is None:
                 raise AudioError("The reading couldn't be drafted just now. Please try again in a minute." + (f" ({last[:120]})" if last else ""))
             pages_in = {p["page"] for p in batch}
@@ -223,7 +237,9 @@ async def voice(text: str, client: httpx.AsyncClient, voices: List[str] = None) 
     voices = voices or [VOICE or FALLBACK_VOICE]
     last = ""
     for attempt in range(6):
-        for model, voice in [(m, v) for m in TTS_MODELS for v in voices]:
+        daily, gone = 0, 0
+        pairs = [(m, v) for m in TTS_MODELS for v in voices]
+        for model, voice in pairs:
             body = {"contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
             r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
@@ -235,7 +251,11 @@ async def voice(text: str, client: httpx.AsyncClient, voices: List[str] = None) 
                     last = f"{model}/{voice}: bad answer {e}"
                     continue
             last = f"{model}/{voice}: {r.status_code} {r.text[:160]}"
+            daily += daily_limit(r.status_code, r.text)
+            gone += r.status_code == 404
             # 404, 429 or any other error: try the next voice model before waiting.
+        if daily and daily + gone == len(pairs):
+            raise QuotaError("Today's voice allowance is used up. " + last[:160])
         await asyncio.sleep(25 + attempt * 15)
     raise AudioError("The voice service is busy or unavailable. " + last[:200])
 
@@ -250,26 +270,34 @@ def to_mp3(pcm: bytes, rate: int = RATE, channels: int = 1) -> bytes:
     return enc.encode(pcm) + enc.flush()
 
 
-async def render(sections: List[dict], on_progress=None) -> dict:
+async def render(sections: List[dict], on_progress=None, cache=None) -> dict:
+    """Voices each part and joins them. With a cache (async get(i, text) -> (mp3, secs) or None,
+    async put(i, text, mp3, secs)), finished parts are kept, so work stopped by the daily
+    allowance or a restart picks up at the next part instead of starting again."""
     if not key():
         raise AudioError("The AI key isn't set up on the server.")
-    import lameenc
-    enc = lameenc.Encoder()
-    enc.set_bit_rate(64); enc.set_in_sample_rate(RATE); enc.set_channels(1); enc.set_quality(5)
     mp3, chapters, t = bytearray(), [], 0.0
     gap = b"\x00\x00" * int(RATE * 0.9)  # a short pause between sections, and before each page turns
     async with httpx.AsyncClient(timeout=180) as client:
-        voices = await pick_voices(client)
+        voices = None
         for i, s in enumerate(sections):
-            chunk = await speak(s["text"], client, voices)
+            got = await cache.get(i, s["text"]) if cache else None
+            if got:
+                part, secs = got
+            else:
+                if voices is None:
+                    voices = await pick_voices(client)
+                pcm = await speak(s["text"], client, voices) + gap
+                part, secs = await asyncio.to_thread(to_mp3, pcm), len(pcm) / (2 * RATE)
+                if cache:
+                    await cache.put(i, s["text"], part, secs)
+                if i < len(sections) - 1:
+                    await asyncio.sleep(4)
             chapters.append({"title": s["title"], "page": s.get("page", 0), "start": round(t, 2)})
-            mp3 += await asyncio.to_thread(enc.encode, chunk + gap)
-            t += (len(chunk) + len(gap)) / (2 * RATE)
+            mp3 += part  # MP3 frames join end to end; each part ends in its own pause
+            t += secs
             if on_progress:
                 await on_progress(i + 1, len(sections))
-            if i < len(sections) - 1:
-                await asyncio.sleep(4)
-    mp3 += enc.flush()
     return {"mp3": bytes(mp3), "duration": round(t, 1), "chapters": chapters}
 
 
