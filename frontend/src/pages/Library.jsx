@@ -262,7 +262,7 @@ function useSuggestions(lib) {
     const counts = {};
     lib.items.forEach((it) => it.toc?.forEach((s) => { counts[s.section] = (counts[s.section] || 0) + s.items.length; }));
     const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k]) => k).filter((k) => k.length < 24).slice(0, 5);
-    return [...new Set(["GSTAT", "TDS", ...top])].slice(0, 7);
+    return top.slice(0, 4);
   }, [lib]);
 }
 
@@ -602,6 +602,8 @@ function SearchPanel({ slug, lib, current, readPage, onOpen, onClose, autoFocus 
   );
 }
 
+const STARTERS = ["What's new this month?", "Which dates are coming up?", "What should my business act on first?"];
+
 /* Home screen search: one large bar, Google style. It drops in on click or "/",
    and folds away when the pointer leaves it with nothing typed. */
 function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
@@ -620,13 +622,13 @@ function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
   const assistant = `Ask ${shortName(lib.brand?.name) || "the archive"}`;
   return (
     <div className={`absolute inset-0 top-16 z-40 ${closing ? "lib-spot-out" : "lib-spot-in"}`} role="dialog" aria-label={assistant} data-testid="spotlight">
-      <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-md cursor-default lib-fade" onClick={onClose} aria-label="Close search" tabIndex={-1} />
+      <button className="absolute inset-0 w-full h-full bg-[#081320] sm:bg-[#081320]/80 backdrop-blur-md cursor-default lib-fade" onClick={onClose} aria-label="Close search" tabIndex={-1} />
       <div className="lib-spot relative mx-auto mt-5 w-[min(880px,calc(100vw-24px))]"
         onMouseLeave={() => { if (!q.trim() && !thread.length) leave.current = setTimeout(onClose, 650); }} onMouseEnter={() => clearTimeout(leave.current)}>
         <label className="lib-solid lib-spot-bar flex items-center gap-3 h-16 rounded-full pl-5 pr-3 shadow-2xl">
           <Barcode count={5} active={2} height={18} />
           <span className="hidden sm:inline text-[15px] text-[color:var(--mist)] shrink-0">{assistant}</span>
-          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder={askOn ? (thread.length ? "Ask a follow-up" : "Ask a question, or search: GSTAT, TDS on rent...") : "Search every issue: GSTAT, TDS on rent, FEMA reporting..."}
+          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder={askOn ? (thread.length ? "Ask a follow-up" : "Ask a question") : "Search every issue"}
             onKeyDown={(e) => { if (e.key === "Escape") { if (q) setQ(""); else onClose(); } else if (e.key === "Enter" && looksLikeQuestion(q)) send(); }}
             enterKeyHint={askOn ? "send" : "search"}
             className="flex-1 min-w-0 bg-transparent text-[18px] sm:text-[19px] placeholder:text-white/40 focus:outline-none" data-testid="spotlight-input" />
@@ -645,14 +647,23 @@ function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
             {thread.length > 0 && <div className="max-w-[680px] pb-4"><AskThread slug={slug} lib={lib} thread={thread} current={null} onOpen={onOpen} onReset={() => { reset(); setQ(""); inputRef.current?.focus(); }} /></div>}
             {!res && !thread.length && (
               <div className="space-y-5">
-                <div>
-                  <p className="lib-cond text-[12.5px] text-white/50 mb-2">Try</p>
-                  <div className="flex flex-wrap gap-2">
-                    {suggestions.map((s) => <button key={s} onClick={() => setQ(s)} className="h-9 px-3.5 rounded-full border border-white/15 text-[14px] text-white/85 hover:bg-white/10 hover:border-white/30 transition-colors">{s}</button>)}
-                  </div>
-                </div>
-                {topics.length > 0 && (
+                {askOn ? (
                   <div>
+                    <p className="lib-cond text-[12.5px] text-white/50 mb-2">You could ask</p>
+                    <div className="grid gap-2">
+                      {STARTERS.map((s) => <button key={s} onClick={() => { if (!asking) ask(s); }} className="text-left min-h-11 px-4 py-2.5 rounded-2xl bg-white/[0.06] text-[15px] text-white/85 hover:bg-white/[0.12] transition-colors" data-testid="spot-starter">{s}</button>)}
+                    </div>
+                  </div>
+                ) : suggestions.length > 0 && (
+                  <div>
+                    <p className="lib-cond text-[12.5px] text-white/50 mb-2">Try</p>
+                    <div className="flex flex-wrap gap-2">
+                      {suggestions.map((s) => <button key={s} onClick={() => setQ(s)} className="h-9 px-3.5 rounded-full border border-white/15 text-[14px] text-white/85 hover:bg-white/10 hover:border-white/30 transition-colors">{s}</button>)}
+                    </div>
+                  </div>
+                )}
+                {topics.length > 0 && (
+                  <div className="hidden sm:block">
                     <p className="lib-cond text-[12.5px] text-white/50 mb-2">Or browse issues by topic</p>
                     <div className="flex flex-wrap gap-2">
                       {topics.map(([t, n]) => <button key={t} onClick={() => onTopic(t)} className="h-9 px-3.5 rounded-full bg-white/[0.08] text-[14px] text-white/85 hover:bg-white/15 transition-colors">{t}<span className="lib-cond ml-2 text-[12px] text-white/45">{n}</span></button>)}
@@ -795,13 +806,13 @@ function IndustryPicker({ lib, value, onChange }) {
 /* A known reader changing what comes first for them. */
 /* Who the reader is decides how their space is written: one business, a group, or an adviser. */
 const DESCRIBES = [
-  ["one", "I run or work in one business", "Your space is written for that business."],
-  ["group", "Our group works across industries", "Pick up to three. Each card says which part of the group it touches."],
-  ["adviser", "I advise others", "CA, lawyer, CFO or consultant. Cards come by topic, with what to tell your clients."],
+  ["one", "My company", "Your cards are written for your company's industry."],
+  ["group", "A group of companies", "Across several industries? Pick up to three. Each card says which part of the group it touches."],
+  ["adviser", "My clients", "For CAs, lawyers, CFOs and consultants. Cards come by topic, with what to tell your clients."],
 ];
 function DescribesPicker({ value, onChange }) {
   return (
-    <div className="grid gap-2" role="radiogroup" aria-label="What best describes you?" data-testid="describes-picker">
+    <div className="grid gap-2" role="radiogroup" aria-label="Who are you reading for?" data-testid="describes-picker">
       {DESCRIBES.map(([k, t, d]) => (
         <button type="button" key={k} role="radio" aria-checked={value === k} onClick={() => onChange(k)} data-testid={`describes-${k}`}
           className={`text-left rounded-xl px-3.5 py-2.5 border transition-colors ${value === k ? "border-[color:var(--mist)] bg-white/[0.10]" : "border-white/12 bg-black/20 hover:bg-white/[0.06]"}`}>
@@ -840,12 +851,12 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
         </div>
         <TopicPicker topics={all} value={interests} onChange={setInterests} />
         <div>
-          <p className="text-[13px] text-white/55 mb-2">What best describes you?</p>
+          <p className="text-[13px] text-white/55 mb-2">Who are you reading for?</p>
           <DescribesPicker value={describes} onChange={setDescribes} />
         </div>
         {lib.industries?.length > 0 && describes !== "adviser" && (
           <div>
-            <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries, up to 3" : "Your industry"}</p>
+            <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries, up to 3" : "Your company's industry"}</p>
             <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
             <p className="text-[12.5px] text-white/45 mt-2">You'll get each update in a few lines, read from your industry's side, and Ask will point out what matters for a business like yours.</p>
           </div>
@@ -1316,6 +1327,17 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
    that keeps going back through past issues. On a laptop the cards ride a curved 3D belt that
    drifts along by itself; on a phone they stack up and the reader swipes up through them.
    Cards they keep land on their desk and stack up, month by month, under the belt. */
+// The reader's company as it should read in a headline: "sdu" becomes "SDU", "harbourline developers"
+// becomes "Harbourline Developers", and the firm's own people just see "you".
+const orgName = (org, lib) => {
+  const o = (org || "").trim();
+  if (!o) return "";
+  const key = (t) => (t || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if ([shortName(lib.brand?.name), lib.brand?.name].some((f) => f && key(f) === key(o))) return "";
+  if (o !== o.toLowerCase()) return o; // they typed capitals: keep their spelling
+  if (!/\s/.test(o) && o.length <= 5) return o.toUpperCase(); // "abc" is most likely an acronym
+  return o.replace(/\b([a-z])/g, (m) => m.toUpperCase());
+};
 const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
 
 function useSpace(slug, lib, items, keyNote, known, picked) {
@@ -1449,7 +1471,8 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const latest = meta(first?.fid) || items[0];
   const month = monthOf(latest);
   const adviser = first?.describes === "adviser";
-  const whoFor = adviser ? "your clients" : profile?.organisation || ((first?.keys?.length === 1 && first.keys[0] !== "Advisers") ? `your ${first.keys[0].toLowerCase()} business` : "your business");
+  const org = orgName(profile?.organisation, lib);
+  const whoFor = adviser ? "your clients" : org || (profile?.organisation ? "you" : (first?.keys?.length === 1 && first.keys[0] !== "Advisers") ? `your ${first.keys[0].toLowerCase()} business` : "your business");
   const title = name ? `${name}, here is ${month} for ${whoFor}` : `${month}, for ${whoFor}`;
   const waiting = !first || first.status === "preparing";
   const personal = first?.edition === "personal";
@@ -1510,7 +1533,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
           <span className={`px-2.5 py-0.5 rounded-full shrink-0 ${c.part ? "bg-[color:var(--navy)] text-white" : "bg-[rgba(32,66,98,0.12)]"}`}>{c.part ? `For your ${c.part.toLowerCase()} side` : sectionTopic(c.section) || c.section}</span>
           <span className="text-[#44546a] truncate">{x.bi > 0 ? `${issueName(it)} · ` : ""}Page {(c.page ?? 0) + 1}</span>
         </div>
-        <h3 className={`mt-3 ${compact ? "text-[20px]" : "text-[18.5px]"} leading-[1.28] font-medium`}>{c.headline}</h3>
+        <h3 className={`mt-3 ${compact ? "text-[19px] line-clamp-3" : "text-[18.5px]"} leading-[1.28] font-medium`}>{c.headline}</h3>
         {c.locked ? (
           <>
             <div className="mt-3 space-y-2 flex-1" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-2.5 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
@@ -1518,8 +1541,8 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
           </>
         ) : (
           <>
-            <p className={`mt-2 ${compact ? "text-[15px]" : "text-[14px]"} leading-[1.52]`}>{c.brief}</p>
-            {c.act && <p className={`mt-3 rounded-[10px] bg-[rgba(32,66,98,0.08)] px-3 py-2.5 ${compact ? "text-[14px]" : "text-[13.5px]"} leading-[1.45]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "What we'd do: "}</b>{c.act}</p>}
+            <p className={`mt-2 ${compact ? "text-[14.5px] line-clamp-5" : "text-[14px]"} leading-[1.5]`}>{c.brief}</p>
+            {c.act && <p className={`mt-3 rounded-[10px] bg-[rgba(32,66,98,0.08)] px-3 py-2.5 ${compact ? "text-[13.5px] line-clamp-3" : "text-[13.5px]"} leading-[1.45]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "What we'd do: "}</b>{c.act}</p>}
             <div className="mt-auto pt-3 flex items-center gap-1">
               <button onClick={() => keep(c, it)} tabIndex={front ? 0 : -1} aria-pressed={!!k} className={`h-9 px-3.5 rounded-full border text-[13px] flex items-center gap-1.5 ${k ? "bg-[color:var(--navy)] text-white border-transparent" : "border-[rgba(32,66,98,0.3)] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]"}`} data-testid="space-keep">
                 {k ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{k ? "Kept" : "Keep"}
@@ -1553,8 +1576,10 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   );
 
   const loadingCard = (
-    <div className={`${compact ? "mx-4" : "mx-auto"} w-[min(330px,100%)] h-[380px] rounded-[18px] bg-white/90 p-5 animate-pulse`} data-testid="space-waiting">
-      <p className="text-[14px] text-[#44546a] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Preparing your cards for {month}…</p>
+    <div className={`${compact ? "mx-4" : "mx-auto max-w-[420px]"} rounded-2xl border border-white/10 bg-white/[0.04] p-5`} data-testid="space-waiting" aria-live="polite">
+      <p className="text-[15px] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin text-[color:var(--mist)]" />{firm} is writing your {month} cards</p>
+      <p className="mt-1 text-[13px] text-white/55">The first time takes about a minute. You can start reading meanwhile.</p>
+      <div className="mt-4 space-y-2" aria-hidden="true">{[88, 72, 80].map((w, i) => <span key={i} className="block h-2 rounded-full bg-white/10 animate-pulse" style={{ width: `${w}%`, animationDelay: `${i * 150}ms` }} />)}</div>
     </div>
   );
 
@@ -1569,12 +1594,12 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
         </div>
         {waiting ? <div className="pt-6">{loadingCard}</div> : (
           <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={onKey} tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Swipe up for the next one."
-            className="relative h-[490px] mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: "pan-x" }} data-testid="space-reel">
+            className="relative h-[474px] mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: "pan-x" }} data-testid="space-reel">
             {belt.map((x, i) => {
               const d = circ(i - pos); const a = Math.abs(d); const gone = d < 0;
               if (a > 3.2) return null;
               return (
-                <article key={x.key} aria-hidden={a > 0.5} className={`absolute left-4 right-4 top-[46px] min-h-[400px] rounded-[20px] p-5 shadow-[0_-10px_30px_-12px_rgba(0,0,0,0.7)] ${skin(x)}`}
+                <article key={x.key} aria-hidden={a > 0.5} className={`absolute left-4 right-4 top-[46px] h-[420px] overflow-hidden rounded-[20px] p-5 shadow-[0_-10px_30px_-12px_rgba(0,0,0,0.7)] ${skin(x)}`}
                   style={{ transformOrigin: "50% 0", zIndex: 100 - Math.round(d * 10), opacity: gone ? Math.max(0, 1 + d) : d > 2.6 ? 0 : 1,
                     transform: gone ? `translateY(${(d * 620).toFixed(1)}px) rotateX(${(-d * 18).toFixed(2)}deg)` : `translateY(${(-d * 24).toFixed(1)}px) translateZ(${(-d * 60).toFixed(1)}px) scale(${(1 - d * 0.06).toFixed(3)})`,
                     filter: gone ? "none" : `brightness(${Math.max(0.4, 1 - d * 0.22).toFixed(2)})` }} data-testid="space-card">
@@ -1582,7 +1607,11 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
                 </article>
               );
             })}
-            {n > 1 && <button onClick={() => go(1)} className="absolute left-1/2 -translate-x-1/2 bottom-1 z-[200] h-9 px-3.5 rounded-full bg-[rgba(10,22,38,0.75)] text-white/80 text-[12.5px] flex items-center gap-1.5" data-testid="space-next"><ChevronLeft className="w-4 h-4 rotate-90" />Swipe up for the next</button>}
+          </div>
+        )}
+        {!waiting && n > 1 && (
+          <div className="px-4 pt-1 flex justify-center">
+            <button onClick={() => go(1)} className="h-8 px-3.5 rounded-full text-white/65 hover:text-white text-[12.5px] flex items-center gap-1.5" data-testid="space-next"><ChevronLeft className="w-4 h-4 rotate-90" />Swipe up, or tap for the next</button>
           </div>
         )}
         {shelfRow}
@@ -1785,12 +1814,12 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
           {mode === "join" && edition && (<>
             <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
             <div className="pt-2">
-              <p className="text-[13px] text-white/55 mb-2">What best describes you?</p>
+              <p className="text-[13px] text-white/55 mb-2">Who are you reading for?</p>
               <DescribesPicker value={describes} onChange={setDescribes} />
             </div>
             {lib.industries?.length > 0 && describes !== "adviser" && (
               <div className="pt-2">
-                <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries (up to 3)" : "Your industry"}: each update, retold in a few lines for you</p>
+                <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries (up to 3)" : "Your company's industry"}: each update, retold in a few lines for you</p>
                 <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
               </div>
             )}
@@ -1827,17 +1856,17 @@ function tourStops(lib, phone, describes) {
   const firm = shortName(lib.brand?.name) || "the firm";
   const act = describes === "adviser" ? "what to tell your clients" : "what we'd do";
   if (phone) return [
-    ["space", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Swipe up for the next; tap Keep to save one.`],
+    ["space-reel", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Swipe up for the next; tap Keep to save one.`],
     ["nav-ask", `Ask ${firm}`, "Ask anything across every issue. Answers point to the page."],
     ["nav-desk", "My desk", "Everything you keep: cards, pages, notes and answers."],
     ["profile-open", "Your profile", "Change what your space follows. Replay this tour from here."],
   ];
   return [
     ["tab-home", "This month", "The latest issue always opens here first, the day it is out."],
-    ["space", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Earlier issues keep coming along the belt, and every card you keep builds your space.`],
+    ["space-belt", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Earlier issues keep coming along the belt, and every card you keep builds your space.`],
     ["tab-ask|ask-pill", `Ask ${firm}`, "Ask anything across every issue. Each answer points to the page it comes from."],
     ["tab-desk", "My desk", "Everything you keep lives here: cards, saved pages, private notes and answers, on any device you sign in on."],
-    ["profile-open", "Your profile", "Change your industries, topics and how you describe yourself. You can take this tour again from here."],
+    ["profile-open", "Your profile", "Change your industries, topics and who you read for. You can take this tour again from here."],
   ];
 }
 function findStop(sel) {
@@ -1860,13 +1889,13 @@ function Tour({ lib, phone, describes, onDone }) {
     if (!stop) return undefined;
     const el = findStop(stop[0]);
     if (!el) return undefined;
-    el.scrollIntoView({ block: "nearest", behavior: "auto" });
+    el.scrollIntoView({ block: phone ? "start" : "nearest", behavior: "auto" });
     const measure = () => { const r = el.getBoundingClientRect(); setRect({ x: r.left, y: r.top, w: r.width, h: r.height }); setVw([window.innerWidth, window.innerHeight]); };
     measure();
     const t = setTimeout(measure, 250);
     window.addEventListener("resize", measure); window.addEventListener("scroll", measure, true);
     return () => { clearTimeout(t); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
-  }, [stop]);
+  }, [stop, phone]);
   const last = i >= live.length - 1;
   const next = useCallback(() => (last ? onDone() : setI((n) => n + 1)), [last, onDone]);
   useEffect(() => {
@@ -1880,15 +1909,17 @@ function Tour({ lib, phone, describes, onDone }) {
   // the hole, kept on screen even when the target is taller than the window
   const x = Math.max(4, rect.x - pad), y = Math.max(4, rect.y - pad);
   const w = Math.min(W - 4, rect.x + rect.w + pad) - x, h = Math.min(H - 4, rect.y + rect.h + pad) - y;
-  const cw = Math.min(340, W - 24);
+  // phone: the card is a sheet along the bottom (or the top, when the stop is the bottom bar)
+  const sheetTop = phone && rect.y + rect.h / 2 > H * 0.55;
+  const cw = phone ? W - 24 : Math.min(340, W - 24);
   const below = H - (y + h) > 210, above = y > 210;
   // a tall target (the space) gets the card beside it, whichever side has room
   const right = !below && !above && W - (x + w) > cw + 32;
   const lside = !below && !above && !right && x > cw + 32;
   const side = right || lside;
-  const left = right ? x + w + 16 : lside ? x - cw - 16 : Math.min(Math.max(12, x + w / 2 - cw / 2), W - cw - 12);
-  const top = side ? Math.min(Math.max(12, y + 40), H - 280) : below ? y + h + 14 : above ? undefined : undefined;
-  const bottom = side || below ? undefined : above ? H - y + 14 : 16;
+  const left = phone ? 12 : right ? x + w + 16 : lside ? x - cw - 16 : Math.min(Math.max(12, x + w / 2 - cw / 2), W - cw - 12);
+  const top = phone ? (sheetTop ? 12 : undefined) : side ? Math.min(Math.max(12, y + 40), H - 280) : below ? y + h + 14 : above ? undefined : undefined;
+  const bottom = phone ? (sheetTop ? undefined : 12) : side || below ? undefined : above ? H - y + 14 : 16;
   const veil = "fixed bg-[#081320]/70 backdrop-blur-[5px]";
   return createPortal(
     <div className="lib fixed inset-0 z-[95] text-white lib-spot-in" style={{ background: "transparent" }} role="dialog" aria-modal="true" aria-label="A quick tour" data-testid="tour">
@@ -2195,7 +2226,7 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
         </div>
         <div className="flex-1 overflow-y-auto lib-scroll p-6 space-y-7">
           <section>
-            <p className={label}>What best describes you?</p>
+            <p className={label}>Who are you reading for?</p>
             <DescribesPicker value={f.describes} onChange={(v) => setF({ ...f, describes: v })} />
             {profile?.edition === "personal" && <p className="text-[12.5px] text-[color:var(--mist)] mt-2" data-testid="profile-personal">Your space is written personally for you{profile?.organisation ? ` and ${profile.organisation}` : ""} by {lib.brand?.name || "the firm"}.</p>}
           </section>
@@ -4019,7 +4050,14 @@ export default function Library({ embed = false }) {
     if (!tourWant || tour || busyUi || view !== "home") return undefined;
     // wait for the space to be on screen before starting
     let n = 0;
-    const t = setInterval(() => { if (findStop("space") || ++n > 20) { clearInterval(t); setTourWant(false); setTour(true); } }, 400);
+    // wait until the cards are on screen (the first write can take a minute), so the tour
+    // never opens over a half-made page; if the reader has no space at all, start anyway
+    const t = setInterval(() => {
+      n++;
+      const ready = findStop("space-reel") || findStop("space-belt");
+      const none = !findStop("space") && n > 10;
+      if (ready || none || n > 225) { clearInterval(t); setTourWant(false); setTour(true); }
+    }, 400);
     return () => clearInterval(t);
   }, [tourWant, tour, busyUi, view]);
   const endTour = useCallback(() => { setTour(false); try { localStorage.setItem(TOUR_KEY(slug), new Date().toISOString()); } catch { /* private mode */ } }, [slug]);

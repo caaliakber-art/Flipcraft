@@ -58,7 +58,7 @@ def clip_words(text: str, limit: int = MAX_WORDS) -> str:
 
 
 ADVISERS = "Advisers"  # the set written for readers who advise others (CAs, lawyers, CFOs), by topic
-VERSION = 2  # bump when the cards' voice changes, so stored sets are written again
+VERSION = 3  # bump when the cards' voice changes, so stored sets are written again
 MAX_ACT = 28
 MAX_NOTE = 45
 
@@ -110,14 +110,14 @@ def prompt(*, industry: str, firm: str, short: str, title: str, issue: str, read
     adviser = industry == ADVISERS or (reader or {}).get("describes") == "adviser"
     lens = "their clients" if adviser else ("their business" if reader else f"a {industry} business")
     return f"""You are {firm} ({short}), a firm of chartered accountants in India, writing a reader's own cards for "{title}", {issue}, your monthly regulatory update.
-The cards appear in the reader's personal space, chosen and checked by your team. They must read as {short} speaking to the reader, not as a filter or a summary engine.
+The cards appear in the reader's personal space, prepared by your team. They must read as {short} speaking to the reader, not as a filter or a summary engine.
 {audience(industry, reader)}
 
 Return a note and one card for every update in UPDATES:
 - note: at most 45 words, in the firm's voice ("we"). Say what this issue means for {lens} in one or two sentences: which updates come first and why, and that what doesn't touch them has been set aside. No greeting line, no sign-off.
 - relevance: "high" when the update directly changes something {lens} does, pays, files or decides; "some" when it applies as it does to most businesses; "none" when it has nothing to do with them. Be honest; most updates are "some".
 - headline: at most 12 words, written to the reader, for example "Your e-way bills change number on 1 January". No clickbait, no colon-led labels like "Builders:".
-- brief: 35 to 55 words. What changed, then what it means for {lens} in concrete terms, then the date if the page gives one. Plain sentences.
+- brief: 30 to 50 words, spoken to the reader. Open with what changes for {lens} ("You will need...", "Your refunds now..."), then the change itself in one plain sentence, then the date if the page gives one. Never open by restating the circular, notification or form number; mention a form only if the reader has to use it.
 - act: at most 25 words, what we would do or check first, offered as a practical next step in the firm's voice ("Ask your ERP vendor to confirm...", "Send us your next refund working and we'll check it..."). Never a conclusion on their own tax position.
   For "none": brief is one short sentence on what the update is about, and act is empty.
 
