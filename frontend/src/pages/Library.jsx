@@ -2318,40 +2318,113 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, com
   );
 }
 
-/* A year at a time, every month's cover in a grid: no hover needed to see what is there. */
+/* A vertical picker wheel, like the iPhone date picker. Rows snap to the centre,
+   tilt away as they leave it, and the settled row is reported back. */
+function Wheel({ options, index, onPick, row = 52, className = "", align = "center", testid }) {
+  const ref = useRef(null);
+  const raf = useRef(0);
+  const timer = useRef(0);
+  const auto = useRef(false);
+  const first = useRef(true);
+  const paint = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const mid = el.scrollTop + el.clientHeight / 2;
+    el.querySelectorAll("[data-row]").forEach((r) => {
+      const d = (r.offsetTop + row / 2 - mid) / row;
+      const a = Math.max(-2, Math.min(2, d));
+      r.style.opacity = String(Math.max(0.12, 1 - Math.abs(a) * 0.5));
+      if (!reduceMotion()) r.style.transform = `perspective(400px) rotateX(${-a * 24}deg) scale(${1 - Math.min(Math.abs(a), 2) * 0.1})`;
+    });
+  }, [row]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || index < 0) return;
+    const top = index * row;
+    if (Math.abs(el.scrollTop - top) < 2) { paint(); return; }
+    auto.current = true;
+    el.scrollTo({ top, behavior: first.current || reduceMotion() ? "auto" : "smooth" });
+    first.current = false;
+    const t = setTimeout(() => { auto.current = false; paint(); }, 450);
+    return () => clearTimeout(t);
+  }, [index, row, options.length, paint]);
+  const onScroll = () => {
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(paint);
+    if (auto.current) return;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const i = Math.max(0, Math.min(options.length - 1, Math.round(ref.current.scrollTop / row)));
+      if (i !== index) onPick(i);
+    }, 130);
+  };
+  return (
+    <div ref={ref} onScroll={onScroll} className={`lib-wheel lib-noscroll overflow-y-auto ${className}`} style={{ height: row * 3, scrollSnapType: "y mandatory" }} data-testid={testid}>
+      <div style={{ height: row }} aria-hidden="true" />
+      {options.map((o, i) => (
+        <button key={o.key} data-row type="button" onClick={() => onPick(i)} aria-pressed={i === index}
+          className={`block w-full whitespace-nowrap truncate will-change-transform ${align === "right" ? "text-right" : align === "left" ? "text-left" : "text-center"}`}
+          style={{ height: row, lineHeight: `${row}px`, scrollSnapAlign: "center" }}>{o.label}</button>
+      ))}
+      <div style={{ height: row }} aria-hidden="true" />
+    </div>
+  );
+}
+
+const yearKey = (it) => (undated(it) ? "More" : yearOf(it));
+const wheelLabel = (it) => (undated(it) ? it.label : it.special ? (it.kind || "Special").replace(/\s*edition$/i, "") : monthOf(it));
+
+/* Past issues, a year at a time: a month and year dial (the clock from the earlier phone
+   version) to jump anywhere, beside that year's covers, six to a row on a laptop. */
 function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false }) {
   const [year, setYear] = useState("");
+  const [month, setMonth] = useState(0);
   const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
+  const grid = useRef(null);
   if (!rows.length) return <p className={`${pad} pt-4 text-white/60`}>No issues under this topic yet.</p>;
-  const pick = compact ? rows.find((r) => r.key === year) || rows[0] : null;
-  const show = compact ? [pick] : rows;
+  const yi = Math.max(0, rows.findIndex((r) => r.key === year));
+  const row = rows[yi];
+  const mi = Math.min(month, row.list.length - 1);
+  const cur = row.list[mi];
+  const pickYear = (i) => { setYear(rows[i].key); setMonth(0); };
+  const coverOf = (it) => grid.current?.querySelector(`[data-testid="shelf-${it.flipbook_id}"] .lib-cover`);
   return (
-    <div className="pb-10" data-testid="issue-grid">
-      {compact && rows.length > 1 && (
-        <div className={`${pad} pt-4 flex gap-1 overflow-x-auto lib-noscroll`} role="group" aria-label="Year">
-          {rows.map((r) => (
-            <button key={r.key} onClick={() => setYear(r.key)} aria-pressed={r.key === pick.key} data-testid={`year-${r.key}`}
-              className={`shrink-0 h-9 px-4 rounded-full text-[14px] ${r.key === pick.key ? "bg-white/[0.16] text-white font-medium" : "text-white/60"}`}>{r.title}</button>
+    <div className={`${pad} pb-12 ${compact ? "pt-3" : "pt-6"} lg:grid lg:grid-cols-[250px_minmax(0,1fr)] lg:gap-10 lg:items-start`} data-testid="issue-grid">
+      <div className="lg:sticky lg:top-[150px] flex flex-col items-center" data-testid="issue-dial">
+        <div className="relative flex items-center justify-center gap-2 w-full max-w-[300px]">
+          <div className="lib-wheel-band" aria-hidden="true" />
+          <Wheel testid="dial-month" options={row.list.map((x) => ({ key: x.flipbook_id, label: wheelLabel(x) }))} index={mi} onPick={setMonth} row={44} align="right"
+            className={`${row.key === "More" || row.key === "Other" ? "w-[190px] text-[17px]" : "w-[150px] text-[28px]"} font-light tracking-[-0.02em]`} />
+          {rows.length > 1 && (
+            <Wheel testid="dial-year" options={rows.map((r) => ({ key: r.key, label: r.title }))} index={yi} onPick={pickYear} row={44} align="left"
+              className="w-[96px] text-[21px] font-light text-[color:var(--mist)]" />
+          )}
+        </div>
+        {cur && (
+          <>
+            <button onClick={() => onOpen(cur, coverOf(cur))} className="mt-3 h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium active:scale-[0.98] transition" data-testid="dial-read">
+              {cur.special ? "Read edition" : `Read ${monthOf(cur)} ${yearOf(cur)}`}
+            </button>
+            <p className="lib-cond mt-2 text-[12.5px] text-white/45 text-center">{cur.page_count} pages{locked(cur) ? ", free when you register" : ""}. Spin the month or year.</p>
+          </>
+        )}
+      </div>
+      <section key={row.key} ref={grid} aria-label={row.title} className="mt-6 lg:mt-0 lib-swap" data-testid={`row-${row.key}`}>
+        <h2 className="flex items-baseline gap-3 mb-4"><span className="text-[28px] font-thin tracking-[-0.03em] leading-none">{row.title}</span><span className="lib-cond text-[13px] text-white/45">{row.list.length} {row.list.length === 1 ? "issue" : "issues"}</span></h2>
+        <div className={`grid gap-x-4 gap-y-5 ${compact ? "grid-cols-3" : "grid-cols-4 lg:grid-cols-6"}`}>
+          {row.list.map((it, i) => (
+            <button key={it.flipbook_id} type="button" onClick={(e) => onOpen(it, e.currentTarget.querySelector(".lib-cover"))}
+              onMouseEnter={() => { onFocus(it); prefetch(it); }} onFocus={() => onFocus(it)} aria-label={`Open ${issueName(it)}`}
+              className={`lib-card group relative text-left min-w-0 focus:outline-none rounded-md transition-shadow ${i === mi ? "ring-2 ring-white/70 ring-offset-4 ring-offset-transparent" : ""}`}
+              data-focus={featured?.flipbook_id === it.flipbook_id ? "1" : "0"} data-testid={`shelf-${it.flipbook_id}`}>
+              <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
+              {locked(it) && <span className="absolute z-[2] top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers"><Sparkles className="w-3 h-3 text-[color:var(--mist)]" /></span>}
+              <span className={`block mt-2 ${compact ? "text-[13px]" : "text-[14.5px]"} leading-tight text-white/85 group-hover:text-white truncate`}>{it.special ? it.kind : monthOf(it)}</span>
+              {!compact && <span className="lib-cond block text-[12px] text-white/45 mt-0.5 truncate">{it.special ? it.label : `${it.page_count} pages`}</span>}
+            </button>
           ))}
         </div>
-      )}
-      {show.map((row) => (
-        <section key={row.key} aria-label={row.title} className={`${pad} ${compact ? "pt-4" : "pt-7"} lib-swap`} data-testid={`row-${row.key}`}>
-          {!compact && <h2 className="flex items-baseline gap-3 mb-4"><span className={`${row.key === "special" ? "text-[22px] font-light" : "text-[30px] font-thin tracking-[-0.03em] leading-none"}`}>{row.title}</span><span className="lib-cond text-[13px] text-white/45">{row.list.length}</span></h2>}
-          <div className={`grid gap-x-4 gap-y-5 ${compact ? "grid-cols-3" : "grid-cols-[repeat(auto-fill,minmax(118px,1fr))] lg:grid-cols-[repeat(auto-fill,minmax(128px,1fr))]"}`}>
-            {row.list.map((it) => (
-              <button key={it.flipbook_id} type="button" onClick={(e) => onOpen(it, e.currentTarget.querySelector(".lib-cover"))}
-                onMouseEnter={() => { onFocus(it); prefetch(it); }} onFocus={() => onFocus(it)} aria-label={`Open ${issueName(it)}`}
-                className="lib-card group relative text-left min-w-0 focus:outline-none" data-focus={featured?.flipbook_id === it.flipbook_id ? "1" : "0"} data-testid={`shelf-${it.flipbook_id}`}>
-                <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
-                {locked(it) && <span className="absolute z-[2] top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers"><Sparkles className="w-3 h-3 text-[color:var(--mist)]" /></span>}
-                <span className={`block mt-2 ${compact ? "text-[13px]" : "text-[14.5px]"} leading-tight text-white/85 group-hover:text-white truncate`}>{it.special ? it.kind : monthOf(it)}</span>
-                {!compact && <span className="lib-cond block text-[12px] text-white/45 mt-0.5 truncate">{it.special ? it.label : `${it.page_count} pages`}</span>}
-              </button>
-            ))}
-          </div>
-        </section>
-      ))}
+      </section>
     </div>
   );
 }
