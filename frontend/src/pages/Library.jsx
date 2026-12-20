@@ -3041,15 +3041,16 @@ function ReaderBell({ slug, items, onOpen }) {
       {open && (
         <div className="fixed left-3 right-3 top-[60px] sm:absolute sm:left-auto sm:right-0 sm:top-11 sm:w-[340px] rounded-2xl lib-solid p-2 z-50 lib-spot-in" role="dialog" aria-label="Updates" data-testid="bell-panel">
           <p className="px-2.5 pt-1.5 pb-2 text-[13px] text-[color:var(--mist)]">Updates for you</p>
-          {!d.items.length && <p className="px-2.5 pb-3 text-[14px] text-white/65">Nothing new yet. A new issue and our replies to your comments will show here.</p>}
+          {!d.items.length && <p className="px-2.5 pb-3 text-[14px] text-white/65">There is nothing new at present. New editions and our responses to your comments will appear here.</p>}
           {d.items.map((n, i) => {
             const it = items.find((x) => x.flipbook_id === n.flipbook_id);
             return (
               <button key={i} onClick={() => { setOpen(false); if (it) onOpen(it, n.page || 0); }} className="w-full text-left rounded-xl px-2.5 py-2 hover:bg-white/[0.07] flex gap-2.5">
                 <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${n.new ? "bg-[color:var(--mist)]" : "bg-transparent"}`} />
                 <span className="min-w-0">
-                  <span className="block text-[14px] text-white leading-snug">{n.kind === "issue" ? n.text : `${n.who || "SDU"} replied to your comment`}</span>
-                  {n.kind === "reply" && <span className="block text-[13px] text-white/65 leading-snug line-clamp-2 mt-0.5">{n.text}</span>}
+                  <span className="block text-[14px] text-white leading-snug">{n.kind === "issue" ? n.text : `${n.who || "A member of our team"} has responded to your comment`}</span>
+                  {n.kind === "issue" && n.detail && <span className="block text-[13px] text-white/65 leading-snug mt-0.5">{n.detail}</span>}
+                  {n.kind === "reply" && <span className="block text-[13px] text-white/65 leading-snug line-clamp-2 mt-0.5">“{n.text}”</span>}
                   <span className="block text-[11.5px] text-white/45 mt-0.5">{ago(n.at)}</span>
                 </span>
               </button>
