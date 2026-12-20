@@ -791,7 +791,7 @@ function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
 /* ------------------------------------------------------------------ audio briefing player
    A slim bar at the bottom: play, progress, and chapters that jump to their page. */
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
-function AudioBar({ item, autoplay, onChapter, onClose }) {
+function AudioBar({ item, autoplay, onChapter, onClose, follow = false, page = null, firm = "" }) {
   const ref = useRef(null);
   const mine = useMine();
   const [t, setT] = useState(0);
@@ -826,6 +826,36 @@ function AudioBar({ item, autoplay, onChapter, onClose }) {
   };
   useEffect(() => { if (autoplay) ref.current?.play().catch(() => {}); }, [autoplay]);
   const seek = (s) => { if (ref.current) { ref.current.currentTime = s; ref.current.play().catch(() => {}); } };
+  /* Listening along: as the reading moves to the next page the book turns with it, and a
+     page the reader turns to by hand is where the reading picks up. */
+  const reading = item.audio.kind === "reading";
+  const turned = useRef(null);
+  useEffect(() => {
+    if (!follow || !playing || !chapters[cur]) return;
+    const p = chapters[cur].page;
+    if (p !== page && turned.current !== cur) { turned.current = cur; onChapter?.(p); }
+  }, [cur, follow, playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!follow || !reading || page == null || !chapters.length || !ref.current) return;
+    const here = chapters[cur]?.page;
+    if (page === here || page === here + 1) return; // a two-page spread shows both
+    const j = chapters.findIndex((c) => c.page === page || c.page === page + 1);
+    if (j >= 0 && j !== cur) { turned.current = j; ref.current.currentTime = chapters[j].start; }
+  }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the phone's lock screen and the car's buttons: play, pause, next and previous page
+  useEffect(() => {
+    const ms = navigator.mediaSession; if (!ms || typeof window.MediaMetadata === "undefined") return undefined;
+    ms.metadata = new window.MediaMetadata({ title: chapters[cur]?.title || issueName(item), artist: firm, album: `${issueName(item)}${reading ? "" : ", briefing"}`,
+      artwork: item.cover ? [{ src: fileUrl(item.cover), sizes: "512x512" }] : [] });
+    const go = (d) => { const j = Math.max(0, Math.min(chapters.length - 1, cur + d)); if (chapters[j]) seek(chapters[j].start); };
+    const set = (k, fn) => { try { ms.setActionHandler(k, fn); } catch { /* not offered here */ } };
+    set("play", () => ref.current?.play()); set("pause", () => ref.current?.pause());
+    set("nexttrack", chapters.length > 1 ? () => go(1) : null); set("previoustrack", chapters.length > 1 ? () => go(-1) : null);
+    set("seekbackward", () => { if (ref.current) ref.current.currentTime = Math.max(0, ref.current.currentTime - 15); });
+    set("seekforward", () => { if (ref.current) ref.current.currentTime += 15; });
+    return undefined;
+  }, [cur, chapters.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { const ms = navigator.mediaSession; if (ms) { ms.metadata = null; ["play", "pause", "nexttrack", "previoustrack", "seekbackward", "seekforward"].forEach((k) => { try { ms.setActionHandler(k, null); } catch { /* ignore */ } }); } }, []);
   return (
     <div className="fixed z-[60] inset-x-0 mx-auto bottom-3 w-[min(640px,calc(100vw-16px))] lib-swap" data-testid="audio-bar">
       {list && (
@@ -848,7 +878,7 @@ function AudioBar({ item, autoplay, onChapter, onClose }) {
           {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
         </button>
         <button onClick={() => setList((v) => !v)} className="min-w-0 flex-1 text-left" aria-expanded={list} title="Chapters">
-          <span className="block text-[13.5px] truncate">{short && <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Your topics</span>}{chapters[cur]?.title || "Audio briefing"}</span>
+          <span className="block text-[13.5px] truncate">{short && <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Your topics</span>}{reading && chapters[cur] ? <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Page {chapters[cur].page + 1}</span> : null}{chapters[cur]?.title || "Audio briefing"}</span>
           <span className="block h-1 mt-1.5 rounded bg-white/10 overflow-hidden"><span className="block h-full bg-[color:var(--mist)]" style={{ width: `${(t / Math.max(a.duration || 1, 1)) * 100}%` }} /></span>
         </button>
         <span className="lib-cond text-[12px] text-white/50 shrink-0 tabular-nums">{clock(t)} / {clock(a.duration || 0)}</span>
@@ -3102,7 +3132,7 @@ function useScrollOf(ref) {
   return y;
 }
 
-function IssueBar({ item, p, onRead, shelf }) {
+function IssueBar({ item, p, onRead, shelf, onListen }) {
   if (!item) return null;
   return (
     <div className="sticky top-0 z-40 h-0" aria-hidden={p < 0.5}>
@@ -3110,6 +3140,7 @@ function IssueBar({ item, p, onRead, shelf }) {
         style={{ height: BAR_H, opacity: p, transform: `translateY(${((1 - p) * -12).toFixed(1)}px)`, pointerEvents: p > 0.5 ? "auto" : "none" }} data-testid="issue-bar">
         <Cover src={item.thumb || item.cover} aspect={item.aspect} width="26px" />
         <p className="flex-1 min-w-0 text-[17px] font-light truncate">{undated(item) ? item.label : <>{monthOf(item)} <span className="text-[color:var(--mist)]">{yearOf(item)}</span></>}</p>
+        {item.audio && onListen && <button onClick={onListen} className="h-9 w-9 rounded-full lib-glass grid place-items-center" aria-label={`Listen to ${issueName(item)}`} data-testid="issue-bar-listen"><Headphones className="w-4 h-4" /></button>}
         <button onClick={(e) => onRead(e.currentTarget.parentElement.querySelector(".lib-cover"))} className="h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="issue-bar-read">{readWord(item, shelf)}</button>
       </div>
     </div>
@@ -3137,7 +3168,7 @@ function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) 
           )}
           <div className="mt-3 flex items-center gap-2">
             <button onClick={(e) => onRead(e.currentTarget.closest("section")?.querySelector(".lib-cover"))} className="h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium active:scale-[0.98] transition" data-testid="latest-read">{readWord(item, shelf)}</button>
-            {item.audio && <button onClick={onListen} className="h-10 px-3.5 rounded-full lib-glass flex items-center gap-1.5 text-[13.5px]" data-testid="latest-listen"><Headphones className="w-4 h-4" />Listen</button>}
+            {item.audio && <button onClick={onListen} className="h-10 px-3.5 rounded-full lib-glass flex items-center gap-1.5 text-[13.5px]" data-testid="latest-listen"><Headphones className="w-4 h-4" />Listen<span className="lib-cond text-[12px] text-white/55">{Math.max(1, Math.round((item.audio.duration || 0) / 60))} min</span></button>}
             <button onClick={onShare} className="h-10 w-10 rounded-full lib-glass grid place-items-center" aria-label={`Share ${issueName(item)}`}><Share2 className="w-4 h-4" /></button>
           </div>
           <p className="lib-cond mt-2 text-[12px] text-white/45">{item.page_count} pages{locked ? ", free when you register" : ""}</p>
@@ -3285,6 +3316,7 @@ function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false, p
               data-focus={featured?.flipbook_id === it.flipbook_id ? "1" : "0"} data-testid={`shelf-${it.flipbook_id}`}>
               <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
               {locked(it) && <span className="absolute z-[2] top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers"><Sparkles className="w-3 h-3 text-[color:var(--mist)]" /></span>}
+              {it.audio && <span className="absolute z-[2] bottom-1.5 left-1.5 h-6 px-2 rounded-full bg-[#0a1626]/85 border border-white/20 flex items-center gap-1 text-[11px] lib-cond text-white/85" title="You can listen to this issue" data-testid={`audio-mark-${it.flipbook_id}`}><Headphones className="w-3 h-3" />{Math.max(1, Math.round((it.audio.duration || 0) / 60))} min</span>}
               <span className={`block mt-2 ${compact ? "text-[13px]" : "text-[14.5px]"} leading-tight text-white/85 group-hover:text-white truncate`}>{it.special ? it.kind : monthOf(it)}</span>
               {!compact && <span className="lib-cond block text-[12px] text-white/45 mt-0.5 truncate">{it.special ? it.label : `${it.page_count} pages`}</span>}
             </button>
@@ -4334,6 +4366,12 @@ export default function Library({ embed = false }) {
 
   const onFocus = (it) => { clearTimeout(focusTimer.current); focusTimer.current = setTimeout(() => setFocus(it), 90); };
   const isLocked = (it) => !!(lib?.archive_gate && it && it.flipbook_id !== lib.public_fid && !reader);
+  // a whole-issue reading opens the book and turns its pages as it goes; a briefing just plays
+  const listenTo = (it) => {
+    if (!it?.audio) return;
+    const go = () => { setListen({ it, autoplay: true }); if (it.audio.kind === "reading" && open?.flipbook_id !== it.flipbook_id) openIssue(it, it.audio.chapters?.[0]?.page || 0); };
+    if (isLocked(it)) setGate({ it, page: 0, then: go }); else go();
+  };
   const openIssue = (it, page = 0, terms = null) => {
     if (isLocked(it)) { setGate({ it, page, terms }); if (spot) setSpot(null); setSearchSheet(false); return; }
     setSharedH(null);
@@ -4512,11 +4550,11 @@ export default function Library({ embed = false }) {
             <main ref={browseRef} className={`min-h-0 overflow-y-auto lib-noscroll pb-24 transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`} data-testid="library-mobile">
               {view === "home" ? (
                 <div key="home" className={`lib-swap ${stack ? "relative" : ""}`}>
-                  {stack && <IssueBar item={latest} p={barP} shelf={curShelf} onRead={(el) => fly(latest, el)} />}
+                  {stack && <IssueBar item={latest} p={barP} shelf={curShelf} onRead={(el) => fly(latest, el)} onListen={() => listenTo(latest)} />}
                   <div ref={latestRef} style={stack ? { transform: `scale(${(1 - 0.08 * barP).toFixed(3)})`, opacity: (1 - barP).toFixed(2), transformOrigin: "50% 0" } : undefined}>
                   <LatestCard item={latest} latest={latest} shelf={curShelf} locked={isLocked(latest)}
                     onRead={(el) => fly(latest, el)} onShare={() => setShareOf({ item: latest, page: 0 })}
-                    onListen={() => (isLocked(latest) ? setGate({ it: latest, page: 0, then: () => setListen({ it: latest, autoplay: true }) }) : setListen({ it: latest, autoplay: true }))} />
+                    onListen={() => listenTo(latest)} />
                   </div>
                   {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />}
                   {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
@@ -4575,7 +4613,7 @@ export default function Library({ embed = false }) {
                   {upcoming(featured).length > 0 && <div className="mt-6 max-w-lg"><DatesToAct lib={lib} item={featured} slug={slug} max={3} /></div>}
                   <div className="mt-6 xl:mt-8 flex items-center gap-4">
                     <button onClick={() => fly(featured, hero.target.current)} className="h-12 px-7 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium hover:bg-[color:var(--paper)] active:scale-[0.98] transition" data-testid="library-read">{curShelf === "articles" ? "Read article" : curShelf === "presentations" ? "Open" : featured?.special ? "Read edition" : `Read ${monthOf(featured)}`}</button>
-                    {featured?.audio && <button onClick={() => (isLocked(featured) ? setGate({ it: featured, page: 0, then: () => setListen({ it: featured, autoplay: true }) }) : setListen({ it: featured, autoplay: true }))} className="h-12 pl-4 pr-5 rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
+                    {featured?.audio && <button onClick={() => listenTo(featured)} className="h-12 pl-4 pr-5 rounded-full lib-glass flex items-center gap-2 hover:bg-white/15 transition-colors text-[14.5px]" data-testid="hero-listen"><Headphones className="w-[18px] h-[18px]" />Listen<span className="lib-cond text-[12.5px] text-white/55">{Math.max(1, Math.round(featured.audio.duration / 60))} min</span></button>}
                     <button onClick={() => setShareOf({ item: featured, page: 0 })} className="h-12 w-12 rounded-full lib-glass grid place-items-center hover:bg-white/15 transition-colors" aria-label={`Share ${issueName(featured)}`} title="Share" data-testid="hero-share"><Share2 className="w-[18px] h-[18px]" /></button>
                     <span className="lib-cond text-[13px] text-white/50">{featured?.page_count} pages{isLocked(featured) ? ", free with your email" : ""}</span>
                   </div>
@@ -4632,7 +4670,7 @@ export default function Library({ embed = false }) {
               <div className="hidden md:block min-h-0 border-r border-white/[0.06]"><DockRail items={items} current={open.flipbook_id} onOpen={openIssue} switcher={switcher("down", "")} /></div>
               <Reader slug={slug} item={open} items={items} startPage={startPage} embed={embed} onOpen={openIssue} onBack={back} onPage={setReadPage}
                 onShown={land} onSubscribe={() => setSubOpen("subscribe")} subscribed={subscribed} onShare={(it, p, head) => setShareOf({ item: it, page: p, head: head || null })}
-                lib={lib} channel={channel} onListen={(it) => setListen({ it, autoplay: true })} reader={reader} onNeedReader={(then) => setGate({ it: open, page: readPage || 0, then, why: "pdf" })} highlight={hl && hl.fid === open.flipbook_id ? hl : null} sharedHead={sharedH != null && open ? flatHeads(open)[sharedH] || null : null}
+                lib={lib} channel={channel} onListen={(it) => listenTo(it)} reader={reader} onNeedReader={(then) => setGate({ it: open, page: readPage || 0, then, why: "pdf" })} highlight={hl && hl.fid === open.flipbook_id ? hl : null} sharedHead={sharedH != null && open ? flatHeads(open)[sharedH] || null : null}
                 onClearShared={() => { setSharedH(null); setParams((p) => { p.delete("h"); p.delete("via"); return p; }, { replace: true }); }} />
             </main>
           )}
@@ -4659,7 +4697,8 @@ export default function Library({ embed = false }) {
         </div>
       )}
 
-      {listen && <AudioBar key={listen.it.flipbook_id} item={listen.it} autoplay={listen.autoplay} onClose={() => setListen(null)}
+      {listen && <AudioBar key={listen.it.flipbook_id} item={listen.it} autoplay={listen.autoplay} onClose={() => setListen(null)} firm={lib.brand?.name || ""}
+        follow={open?.flipbook_id === listen.it.flipbook_id} page={open?.flipbook_id === listen.it.flipbook_id ? readPage : null}
         onChapter={(p) => { if (open?.flipbook_id === listen.it.flipbook_id) { setStartPage(p); } else openIssue(listen.it, p); }} />}
       {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} topics={topics} name={profile?.name || ""} onClose={() => setGate(null)} onDone={(r, news, joined) => {
         remember(r); if (news) setSubscribed(true); if (joined && !toured(slug)) setTourWant(true);
