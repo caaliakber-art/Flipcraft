@@ -1002,7 +1002,77 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
 }
 
 /* The first thing a known reader sees: this month's updates on their own subjects. */
-function ForYou({ items, profile, onOpen, onTune, compact = false, narrow = false }) {
+/* The firm's logo leads to its website. A tap on it by mistake shouldn't take a reader out of
+   the issue, so it asks first; the website opens in a new tab and the issue stays here. */
+function LeaveSite({ href, name, children }) {
+  const [ask, setAsk] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!ask) return undefined;
+    const off = (e) => { if (!box.current?.contains(e.target)) setAsk(false); };
+    const esc = (e) => { if (e.key === "Escape") setAsk(false); };
+    document.addEventListener("pointerdown", off); document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", off); document.removeEventListener("keydown", esc); };
+  }, [ask]);
+  const site = href.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+  return (
+    <span ref={box} className="relative shrink-0">
+      <button onClick={() => setAsk((v) => !v)} aria-expanded={ask} aria-label={`${name} website`} className="block" data-testid="brand-logo">{children}</button>
+      {ask && (
+        <div className="absolute left-0 top-12 z-50 w-[272px] rounded-2xl lib-solid p-4 lib-spot-in" role="dialog" aria-label="Leave the Communique" data-testid="leave-site">
+          <p className="text-[14.5px] text-white leading-snug">Visit {site}?</p>
+          <p className="text-[13px] text-white/60 mt-1 leading-snug">The firm's website opens in a new tab. This issue stays open here.</p>
+          <div className="flex gap-2 mt-3">
+            <a href={href} target="_blank" rel="noopener noreferrer" onClick={() => setAsk(false)} className="h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium inline-flex items-center" data-testid="leave-site-go">Open website</a>
+            <button onClick={() => setAsk(false)} className="h-9 px-4 rounded-full text-[13.5px] text-white/80 hover:bg-white/10" data-testid="leave-site-stay">Stay here</button>
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
+
+/* One update on a reader's topic as an insight card: a plain headline and two sentences,
+   the same neutral words the share image uses (written once per update, kept for everyone). */
+function TopicCard({ slug, lib, x, i, onOpen }) {
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    publicApi.get(`/public/libraries/${slug}/share`, { params: { flipbook_id: x.it.flipbook_id, page: x.page, title: x.title, section: x.section || "" }, timeout: 60000 })
+      .then((r) => { if (live) setD(r.data); }).catch(() => { if (live) setD({ headline: x.title, summary: "" }); });
+    return () => { live = false; };
+  }, [slug, x.it.flipbook_id, x.page, x.title, x.section]);
+  const share = async (e) => {
+    e.stopPropagation(); setBusy(true);
+    try { const r = await shareInsight({ slug, lib, c: { title: x.title, section: x.section, page: x.page }, it: x.it }); if (r === "downloaded") toast.success("Image saved. Share it from your photos."); }
+    catch { toast.error("Couldn't make the image just now"); }
+    setBusy(false);
+  };
+  return (
+    <div role="button" tabIndex={0} onClick={() => onOpen(x.it, x.page)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(x.it, x.page); }} onMouseEnter={() => prefetch(x.it)}
+      className="shrink-0 w-[284px] sm:w-[320px] snap-start text-left rounded-2xl lib-glass p-5 hover:bg-white/[0.12] transition-colors group lib-swap flex flex-col cursor-pointer" style={{ animationDelay: `${i * 40}ms` }} data-testid={`for-you-${i}`}>
+      <span className="lib-cond self-start inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center">{x.topic}</span>
+      {d ? (
+        <>
+          <span className="block mt-3 text-[17px] leading-snug text-white font-normal line-clamp-3">{d.headline || x.title}</span>
+          {d.summary && <span className="block mt-2 text-[14px] leading-relaxed text-white/70 line-clamp-5">{d.summary}</span>}
+        </>
+      ) : (
+        <span className="block mt-3 space-y-2" aria-label="Preparing"><span className="block h-4 rounded bg-white/10 w-[90%] animate-pulse" /><span className="block h-4 rounded bg-white/10 w-[70%] animate-pulse" /><span className="block h-3 rounded bg-white/[0.06] w-[95%] mt-4 animate-pulse" /><span className="block h-3 rounded bg-white/[0.06] w-[80%] animate-pulse" /></span>
+      )}
+      <span className="mt-auto pt-4 flex items-center justify-between gap-2 lib-cond text-[12.5px] text-white/45">
+        <span className="truncate">{issueName(x.it)}, page {x.page + 1}</span>
+        <span className="flex items-center gap-1 shrink-0">
+          <button onClick={share} disabled={busy} aria-label="Share this insight" className="w-8 h-8 rounded-full grid place-items-center text-white/60 hover:text-white hover:bg-white/10" data-testid={`for-you-share-${i}`}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}</button>
+          <span className="group-hover:text-white/80">Read →</span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function ForYou({ slug, lib, items, profile, onOpen, onTune, compact = false, narrow = false }) {
   const mine = useMine();
   const picks = useMemo(() => picksFor(items, mine), [items, mine]);
   const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
@@ -1033,8 +1103,8 @@ function ForYou({ items, profile, onOpen, onTune, compact = false, narrow = fals
       {picks.length === 0 ? (
         <p className={`${pad} text-[14.5px] text-white/60`}>Nothing on your topics in the latest issues. Every past issue is below, and Ask can search them all.</p>
       ) : (
-        <div className={`lib-shelf flex gap-3 overflow-x-auto ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
-          {picks.map((x, i) => (
+        <div className={`lib-shelf flex gap-3 overflow-x-auto snap-x snap-mandatory ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
+          {picks.map((x, i) => slug ? <TopicCard key={`${x.it.flipbook_id}-${x.idx}`} slug={slug} lib={lib} x={x} i={i} onOpen={onOpen} /> : (
             <button key={`${x.it.flipbook_id}-${x.idx}`} onClick={() => onOpen(x.it, x.page)} onMouseEnter={() => prefetch(x.it)}
               className="shrink-0 w-[248px] sm:w-[280px] text-left rounded-2xl lib-glass p-4 hover:bg-white/[0.12] transition-colors group lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`for-you-${i}`}>
               <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center">{x.topic}</span>
@@ -3183,7 +3253,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
   const hasInd = theirs.length > 0 || !!picked || profile?.describes === "adviser";
   const hasTopics = mine.topics.length > 0;
   const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
-  if (!lensOn) return <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />;
+  if (!lensOn) return <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />;
   const cur = tab || (hasInd || !hasTopics ? "lens" : "you");
   const seg = (key, label) => (
     <button key={key} onClick={() => setTab(key)} aria-pressed={cur === key} data-testid={`deck-${key}`}
@@ -3197,7 +3267,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
         </div>
       )}
       {cur === "you" && hasTopics
-        ? <ForYou items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />
+        ? <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />
         : hasInd
           ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} compact={compact} />
           : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
@@ -4478,7 +4548,7 @@ export default function Library({ embed = false }) {
       {/* header */}
       <header className="relative z-30 shrink-0">
         <div className="h-16 px-4 sm:px-8 flex items-center gap-3 sm:gap-4">
-          {brand.website ? <a href={brand.website} target="_blank" rel="noopener noreferrer" className="shrink-0">{logo}</a> : <span className="shrink-0">{logo}</span>}
+          {brand.website ? <LeaveSite href={brand.website} name={shortName(brand.name) || "the firm"}>{logo}</LeaveSite> : <span className="shrink-0">{logo}</span>}
           <span className="w-px h-6 bg-white/20 shrink-0" aria-hidden="true" />
           <button onClick={back} className="text-[16px] sm:text-[17px] font-normal tracking-[-0.01em] truncate hover:text-white text-white/90 min-w-0" data-testid="library-title">{lib.title}</button>
           {shelfList.length > 1 && curShelf !== shelfList[0].id && <span className="hidden sm:inline text-[15px] text-white/50 truncate shrink-0 -ml-1" data-testid="shelf-name">/ {shelfList.find((x) => x.id === curShelf)?.name}</span>}
