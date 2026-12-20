@@ -57,6 +57,7 @@ def test_reader_bell_and_team_alerts():
     R = {"X-Reader": server.make_reader_token("s1", "L1")}
     n = c.get("/api/public/libraries/c/notices", headers=R).json()
     assert n["unread"] == 1 and n["items"][0]["kind"] == "issue"
+    assert n["items"][0]["text"] == "The December 2026 edition of the Monthly Communique is now available"
     # a reader asks privately on a GST page and an Income tax page
     run(server.db.comments.insert_many([
         {"id": "c1", "library_id": "L1", "flipbook_id": "F12", "page": 1, "body": "Job work?", "audience": "firm", "status": "live", "parent": None,

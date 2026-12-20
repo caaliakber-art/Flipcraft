@@ -1540,13 +1540,20 @@ async def reader_notices(slug: str, x_reader: Optional[str] = Header(None)):
     seen = sub.get("notices_seen") or sub.get("created_at") or ""
     since = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
     out = []
-    full = await db.libraries.find_one({"id": lib["id"]}, {"_id": 0, "items": 1})
+    full = await db.libraries.find_one({"id": lib["id"]}, {"_id": 0, "items": 1, "title": 1})
     top = sort_items((full or {}).get("items", []))[:3]
-    born = {b["id"]: b.get("created_at", "") async for b in db.flipbooks.find({"id": {"$in": [i["flipbook_id"] for i in top]}}, {"_id": 0, "id": 1, "created_at": 1})}
+    books = {b["id"]: b async for b in db.flipbooks.find({"id": {"$in": [i["flipbook_id"] for i in top]}}, {"_id": 0, "id": 1, "created_at": 1, "toc": 1})}
+    title = (full or {}).get("title") or "Communique"
+    the = title if title.lower().startswith("the ") else f"the {title}"
     for it in top:
-        at = it.get("added_at") or born.get(it["flipbook_id"], "")
+        b = books.get(it["flipbook_id"], {})
+        at = it.get("added_at") or b.get("created_at", "")
         if at and at >= since:
-            out.append({"kind": "issue", "at": at, "flipbook_id": it["flipbook_id"], "page": 0, "text": f"{issue_name(it)} is out", "who": ""})
+            areas = [t.get("section", "").strip() for t in (b.get("toc") or []) if t.get("section", "").strip()][:3]
+            detail = ("This edition covers " + (", ".join(areas[:-1]) + " and " + areas[-1] if len(areas) > 1 else areas[0]) + ".") if areas else ""
+            out.append({"kind": "issue", "at": at, "flipbook_id": it["flipbook_id"], "page": 0,
+                        "text": f"{issue_name(it)} is now available in {the}" if it.get("special") else f"The {it.get('label', '')} edition of {the} is now available",
+                        "detail": detail, "who": ""})
     mine = [c["id"] async for c in db.comments.find({"library_id": lib["id"], "sid": sub["id"], "parent": None}, {"_id": 0, "id": 1})]
     if mine:
         async for c in db.comments.find({"parent": {"$in": mine}, "author_kind": "staff", "status": "live", "created_at": {"$gte": since}},
