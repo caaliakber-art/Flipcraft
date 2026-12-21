@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -10,6 +10,8 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../components/ui/s
 import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, setReaderToken, track, visitorId } from "../lib/api";
 import { playFlip } from "../lib/flipSound";
 
+// a tiny tap of the phone's motor for a kept Spot or a changed tab (phones that support it)
+const tick = (ms = 8) => { try { if (!reduceMotion()) navigator.vibrate?.(ms); } catch { /* not supported */ } };
 const reduceMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const monthOf = (it) => (it?.label || "").split(" ")[0];
 const yearOf = (it) => (it?.date || "").slice(0, 4) || (it?.label || "").split(" ").slice(-1)[0];
@@ -327,24 +329,26 @@ const looksLikeQuestion = (q) => q.trim().split(/\s+/).length >= 3 || /\?\s*$/.t
 
 // The conversation follows the reader from the home search into the reader's side panel.
 const askThreads = {};
-function useAsk(slug, current) {
+function useAsk(slug, current, about = null) {
   const [thread, setThreadState] = useState(() => askThreads[slug] || []);
   const setThread = useCallback((fn) => setThreadState((l) => { const next = typeof fn === "function" ? fn(l) : fn; askThreads[slug] = next; return next; }), [slug]);
   const busy = thread.some((t) => t.loading);
   const ask = useCallback(async (question) => {
     const q = question.trim();
     if (q.length < 2 || busy) return;
-    const history = thread.filter((t) => t.answer).slice(-3).map((t) => ({ q: t.q, a: t.answer }));
+    let history = thread.filter((t) => t.answer).slice(-3).map((t) => ({ q: t.q, a: t.answer }));
+    // asked from a Spot: the Spot leads the conversation (and its issue comes first), but any question is fine
+    if (about?.headline) history = [{ q: `About this update: ${about.headline}`.slice(0, 600), a: (about.brief || about.headline).slice(0, 2400) }, ...history].slice(-6);
     const id = Date.now();
     setThread((l) => [...l, { id, q, loading: true }]);
     try {
-      const { data } = await publicApi.post(`/public/libraries/${slug}/ask`, { question: q, history, flipbook_id: current?.flipbook_id || "" });
+      const { data } = await publicApi.post(`/public/libraries/${slug}/ask`, { question: q, history, flipbook_id: about?.it?.flipbook_id || current?.flipbook_id || "" });
       setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, ...data } : t)));
     } catch (e) {
       const join = e?.response?.status === 401 && e.response.data?.detail === "ask_register";
       setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, error: join ? "" : errMsg(e), join } : t)));
     }
-  }, [slug, current, thread, busy, setThread]);
+  }, [slug, current, about, thread, busy, setThread]);
   return { thread, ask, busy, reset: () => setThread([]) };
 }
 
@@ -630,8 +634,9 @@ function SearchPanel({ slug, lib, current, readPage, onOpen, onClose, autoFocus 
    and soft blue, so long answers read calmly. One tick means the question has been sent; it
    never pretends a person has read it. */
 const chatTime = (id) => { try { return new Date(id).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); } catch { return ""; } };
-function AskChat({ slug, lib, onOpen, onClose }) {
-  const { thread, ask, busy, reset } = useAsk(slug, null);
+function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onClose }) {
+  const { thread, ask, busy, reset } = useAsk(slug, null, about);
+  useEffect(() => { if (about?.headline) reset(); }, [about?.headline]); // eslint-disable-line react-hooks/exhaustive-deps
   const [q, setQ] = useState("");
   const [talk, setTalk] = useState(false);
   const firm = shortName(lib.brand?.name) || lib.brand?.name || "the firm";
@@ -660,9 +665,10 @@ function AskChat({ slug, lib, onOpen, onClose }) {
           <p className="text-[14.5px] leading-relaxed">Hello. Ask anything about our communiques and we'll answer from what {firm} has published, with links to the pages.</p>
           <p className="mt-1.5 text-[11.5px] text-[#6b7f93] leading-relaxed">For information, not advice. Please keep client details out of your questions.</p>
         </div>
+        {about && <AboutPin about={about} onClear={onClearAbout} light />}
         {!thread.length && (
           <div className="flex flex-wrap gap-2 pt-1 pl-1">
-            {STARTERS.map((x) => <button key={x} onClick={() => ask(x)} className="px-3.5 py-2 rounded-full bg-white border border-[#c9daea] text-[14px] text-[#1d4f7c] active:bg-[#dbe8f5]" data-testid="ask-chat-starter">{x}</button>)}
+            {(about ? ABOUT_STARTERS : STARTERS).map((x) => <button key={x} onClick={() => ask(x)} className="px-3.5 py-2 rounded-full bg-white border border-[#c9daea] text-[14px] text-[#1d4f7c] active:bg-[#dbe8f5]" data-testid="ask-chat-starter">{x}</button>)}
           </div>
         )}
         {thread.map((t) => (
@@ -729,15 +735,30 @@ function ChatKeep({ t }) {
   );
 }
 
+const ABOUT_STARTERS = ["Explain this in simple words", "What should we check first?", "Which dates matter here?"];
+// the Spot a conversation started from, pinned above it; one tap takes it away and Ask is general again
+function AboutPin({ about, onClear, light = false }) {
+  return (
+    <div className={`flex items-start gap-2.5 rounded-2xl px-3.5 py-2.5 ${light ? "bg-white border border-[#c9daea] text-[#1b2a3a]" : "bg-white/[0.08] border border-white/15 text-white"}`} data-testid="ask-about">
+      <SquarePlay className={`w-4 h-4 mt-0.5 shrink-0 ${light ? "text-[#1d4f7c]" : "text-[color:var(--mist)]"}`} />
+      <div className="min-w-0 flex-1">
+        <p className={`lib-cond text-[11.5px] ${light ? "text-[#5b7086]" : "text-white/55"}`}>Asking about this Spot{about.it ? ` · ${issueName(about.it)}, page ${(about.page ?? 0) + 1}` : ""}</p>
+        <p className="text-[14px] leading-snug line-clamp-2">{about.headline}</p>
+      </div>
+      <button onClick={onClear} className={`w-7 h-7 shrink-0 grid place-items-center rounded-full ${light ? "hover:bg-[#eef3f8]" : "hover:bg-white/10"}`} aria-label="Ask about anything instead" title="Ask about anything" data-testid="ask-about-clear"><X className="w-3.5 h-3.5" /></button>
+    </div>
+  );
+}
 const STARTERS = ["What's new this month?", "Which dates are coming up?", "What should my business act on first?"];
 
 /* Home screen search: one large bar, Google style. It drops in on click or "/",
    and folds away when the pointer leaves it with nothing typed. */
-function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
+function Spotlight({ slug, lib, topics, closing, about = null, onClearAbout = () => {}, onOpen, onTopic, onClose }) {
   const [q, setQ] = useState("");
   const { res, busy } = useSearch(slug, q);
   const askOn = !!lib.ask_ai;
-  const { thread, ask, busy: asking, reset } = useAsk(slug, null);
+  const { thread, ask, busy: asking, reset } = useAsk(slug, null, about);
+  useEffect(() => { if (about?.headline) reset(); }, [about?.headline]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = () => { if (askOn && q.trim().length >= 2 && !asking) { ask(q); setQ(""); } };
   const suggestions = useSuggestions(lib);
   const inputRef = useRef(null);
@@ -771,6 +792,7 @@ function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
                 <Barcode count={3} active={1} height={14} /><span className="truncate">{assistant}: <span className="text-white">{q.trim()}</span></span><kbd className="ml-auto lib-cond text-[11px] text-white/45 border border-white/15 rounded px-1.5 py-0.5 shrink-0">Enter</kbd>
               </button>
             )}
+            {about && <div className="max-w-[680px] pb-3"><AboutPin about={about} onClear={onClearAbout} /></div>}
             {thread.length > 0 && <div className="max-w-[680px] pb-4"><AskThread slug={slug} lib={lib} thread={thread} current={null} onOpen={onOpen} onReset={() => { reset(); setQ(""); inputRef.current?.focus(); }} /></div>}
             {!res && !thread.length && (
               <div className="space-y-5">
@@ -778,7 +800,7 @@ function Spotlight({ slug, lib, topics, closing, onOpen, onTopic, onClose }) {
                   <div>
                     <p className="lib-cond text-[12.5px] text-white/50 mb-2">You could ask</p>
                     <div className="grid gap-2">
-                      {STARTERS.map((s) => <button key={s} onClick={() => { if (!asking) ask(s); }} className="text-left min-h-11 px-4 py-2.5 rounded-2xl bg-white/[0.06] text-[15px] text-white/85 hover:bg-white/[0.12] transition-colors" data-testid="spot-starter">{s}</button>)}
+                      {(about ? ABOUT_STARTERS : STARTERS).map((s) => <button key={s} onClick={() => { if (!asking) ask(s); }} className="text-left min-h-11 px-4 py-2.5 rounded-2xl bg-white/[0.06] text-[15px] text-white/85 hover:bg-white/[0.12] transition-colors" data-testid="spot-starter">{s}</button>)}
                     </div>
                   </div>
                 ) : suggestions.length > 0 && (
@@ -1663,11 +1685,15 @@ const orgName = (org, lib) => {
 };
 const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
 
+const spaceCache = new Map();
 function useSpace(slug, lib, items, keyNote, known, picked) {
   // blocks: one per issue, newest first: { fid, label, status, cards, note, aside, edition, next, locked }
-  const [blocks, setBlocks] = useState([]);
+  const ck = `${slug}|${picked}|${keyNote}|${known}`;
+  const [blocks, setBlocks] = useState(() => spaceCache.get(ck) || []);
   const [busy, setBusy] = useState(false);
   const alive = useRef(0);
+  // remember what's loaded, so moving between This month and Spots doesn't fetch it again
+  useEffect(() => { if (blocks.length && blocks[0]?.status !== "preparing") spaceCache.set(ck, blocks); }, [blocks, ck]);
   const fetchBlock = useCallback(async (fid, run) => {
     for (let i = 0; i < 25 && alive.current === run; i++) {
       try {
@@ -1684,10 +1710,13 @@ function useSpace(slug, lib, items, keyNote, known, picked) {
   }, [slug, picked]);
   useEffect(() => {
     const run = ++alive.current;
+    if (!items.length) return () => { alive.current++; };
+    const hit = spaceCache.get(ck);
+    if (hit) { setBlocks(hit); setBusy(false); return () => { alive.current++; }; }
     setBlocks([]); setBusy(true);
     fetchBlock(undefined, run).then((b) => { if (alive.current === run) { setBlocks([b]); setBusy(false); } });
     return () => { alive.current++; }; // eslint-disable-line react-hooks/exhaustive-deps
-  }, [fetchBlock, keyNote, known]);
+  }, [fetchBlock, keyNote, known, !!items.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const more = useCallback(() => {
     const last = blocks[blocks.length - 1];
     if (busy || !last || !last.next || last.status === "locked") return;
@@ -1713,7 +1742,7 @@ const wrapText = (ctx, text, width) => {
 // the firm's own logo, turned white for the navy card; null when it can't be loaded
 const INSIGHT_LOGO = "/insight-logo.svg";
 const loadImage = (src) => new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
-async function drawInsight({ headline, summary, section, issue, page }) {
+async function drawInsight({ headline, summary, section, issue, page, firm = "" }) {
   const W = 1080, H = 1350, P = 96;
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const x = cv.getContext("2d");
@@ -1724,12 +1753,18 @@ async function drawInsight({ headline, summary, section, issue, page }) {
   x.textBaseline = "top";
   // the firm's own mark (white), the only branding on the card
   const mark = await loadImage(INSIGHT_LOGO);
+  // a faint, oversized mark in the corner: if the card is cropped or forwarded on, it still says whose it is
+  if (mark) {
+    const ww = 760, wh = ww * (mark.naturalHeight || 235) / (mark.naturalWidth || 515);
+    x.save(); x.globalAlpha = 0.05; x.drawImage(mark, W - ww + 170, H - wh - 150, ww, wh); x.restore();
+  }
   let top = P;
   if (mark) {
     const w = 400, h = w * (mark.naturalHeight || 235) / (mark.naturalWidth || 515);
     x.drawImage(mark, P, P, w, h); top = P + h + 56;
   }
-  x.fillStyle = "#9db8d4"; x.font = font(400, 30); x.fillText(section ? `INSIGHT  ·  ${section.toUpperCase()}` : "INSIGHT", P, top);
+  x.fillStyle = "#9db8d4"; x.font = font(400, 30); const label = firm ? `${firm.toUpperCase()} SPOT` : "SPOT";
+  x.fillText(section ? `${label}  ·  ${section.toUpperCase()}` : label, P, top);
   let y = top + 100;
   x.fillStyle = "#ffffff"; x.font = font(500, 66);
   for (const l of wrapText(x, headline, W - 2 * P).slice(0, 5)) { x.fillText(l, P, y); y += 82; }
@@ -1741,14 +1776,14 @@ async function drawInsight({ headline, summary, section, issue, page }) {
   const fy = H - P - 110;
   x.fillStyle = "rgba(157,184,212,0.35)"; x.fillRect(P, fy, W - 2 * P, 2);
   x.fillStyle = "#9db8d4"; x.font = font(400, 30); x.fillText([issue, page ? `page ${page}` : ""].filter(Boolean).join(", "), P, fy + 34);
-  x.fillStyle = "#ffffff"; x.font = font(500, 30); x.fillText("Integrity. Insight. Impact.", P, fy + 80);
+  x.fillStyle = "#ffffff"; x.font = font(500, 30); x.fillText(firm ? `Spotted by ${firm}  ·  Integrity. Insight. Impact.` : "Integrity. Insight. Impact.", P, fy + 80);
   return new Promise((res) => cv.toBlob(res, "image/png"));
 }
 async function shareInsight({ slug, lib, c, it }) {
   const link = `${window.location.origin}/library/${slug}?item=${encodeURIComponent(it?.flipbook_id || "")}&page=${(c.page ?? 0) + 1}`;
   let d = {};
   try { d = (await publicApi.get(`/public/libraries/${slug}/share`, { params: { flipbook_id: it?.flipbook_id, page: c.page ?? 0, title: c.title || c.headline, section: c.section || "" } })).data; } catch { /* draw from the title */ }
-  const blob = await drawInsight({ headline: d.headline || c.title || c.headline, summary: d.summary || "", section: sectionTopic(c.section) || c.section, issue: d.issue || issueName(it), page: (c.page ?? 0) + 1 });
+  const blob = await drawInsight({ headline: d.headline || c.title || c.headline, summary: d.summary || "", section: sectionTopic(c.section) || c.section, issue: d.issue || issueName(it), page: (c.page ?? 0) + 1, firm: shortName(lib.brand?.name) || "" });
   if (!blob) throw new Error("Could not make the image");
   const file = new File([blob], "insight.png", { type: "image/png" });
   const text = `${d.headline || c.title || c.headline}\n${link}`;
@@ -1779,76 +1814,121 @@ function useSpotText(slug, x) {
   return d;
 }
 
-function SpotCard({ slug, x, adviser, firm, onOpen, onJoin, big }) {
+// the firm's own mark on a Spot, small and quiet, so a screenshot still says whose it is
+function SpotMark({ lib, light = false, className = "" }) {
+  const firm = shortName(lib.brand?.name) || "SDU";
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${light ? "text-white/70" : "text-[#5b6b7d]"} ${className}`} data-testid="spot-mark">
+      {lib.brand?.logo ? <img src={fileUrl(lib.brand.logo)} alt={firm} className={`h-[15px] w-auto max-w-[70px] object-contain ${light ? "brightness-0 invert opacity-80" : "brightness-0 opacity-60"}`} />
+        : <span className="text-[12px] font-semibold tracking-wide">{firm}</span>}
+      <span className="lib-cond text-[12px] tracking-wide">Spots</span>
+    </span>
+  );
+}
+
+function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
   const t = useSpotText(slug, x);
+  const shell = "h-full rounded-[24px] overflow-hidden shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]";
   if (x.kind === "station") {
     return (
-      <div className="h-full rounded-[26px] bg-[color:var(--navy)] text-white p-7 flex flex-col justify-center gap-4 shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]">
-        {x.it?.thumb && <img src={fileUrl(x.it.thumb)} alt="" className="w-[110px] rounded-[3px] shadow-[0_16px_30px_-12px_rgba(0,0,0,0.9)]" />}
-        <p className="text-[26px] font-light leading-snug">From {x.label}, still worth your time</p>
-        <p className="text-[15px] text-white/70 leading-relaxed">{x.count} {x.count === 1 ? "Spot" : "Spots"} from that issue that matter most to you.</p>
-        <p className="lib-cond text-[13px] text-[color:var(--mist)]">Keep swiping</p>
+      <div className={`${shell} bg-[color:var(--navy)] text-white p-7 sm:p-10 flex ${wide ? "flex-row items-center gap-10" : "flex-col justify-center gap-4"}`}>
+        {x.it?.thumb && <img src={fileUrl(x.it.thumb)} alt="" className={`${wide ? "w-[180px]" : "w-[120px]"} rounded-[3px] shadow-[0_16px_30px_-12px_rgba(0,0,0,0.9)]`} />}
+        <div className="space-y-4">
+          <p className={`${wide ? "text-[34px]" : "text-[27px]"} font-light leading-snug`}>{x.title || `From ${x.label}, still worth your time`}</p>
+          <p className="text-[16px] text-white/70 leading-relaxed">{x.sub || `${x.count} ${x.count === 1 ? "Spot" : "Spots"} from that issue that matter most to you.`}</p>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)]">Keep going</p>
+        </div>
       </div>
     );
   }
   if (x.kind === "join") {
     return (
-      <div className="h-full rounded-[26px] bg-[color:var(--navy)] text-white p-7 flex flex-col justify-center gap-4">
+      <div className={`${shell} bg-[color:var(--navy)] text-white p-7 sm:p-10 flex flex-col justify-center gap-4`}>
         <Sparkles className="w-6 h-6 text-[color:var(--mist)]" />
-        <p className="text-[26px] font-light leading-snug">Your Spots carry on into every past issue</p>
-        <p className="text-[15px] text-white/70 leading-relaxed">Register free and they keep going back, month by month.</p>
+        <p className={`${wide ? "text-[34px]" : "text-[27px]"} font-light leading-snug max-w-[22ch]`}>Your Spots carry on into every past issue</p>
+        <p className="text-[16px] text-white/70 leading-relaxed">Register free and they keep going back, month by month.</p>
         <button onClick={onJoin} className="self-start h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium" data-testid="spot-join">Register free</button>
       </div>
     );
   }
   if (x.kind === "aside") {
     return (
-      <div className="h-full rounded-[26px] bg-[#dfe6ee] text-[color:var(--ink)] p-7 flex flex-col justify-center">
+      <div className={`${shell} bg-[#dfe6ee] text-[color:var(--ink)] p-7 sm:p-10 flex flex-col justify-center`}>
         <span className="lib-cond self-start text-[13px] px-3 py-1 rounded-full bg-[rgba(10,22,38,0.1)]">Set aside for you</span>
-        <h3 className="mt-4 text-[22px] leading-snug font-medium">{x.titles.length === 1 ? "One update" : `${x.titles.length} updates`} this month {x.titles.length === 1 ? "doesn't" : "don't"} touch {adviser ? "your clients" : "you"}</h3>
-        <ul className="mt-3 space-y-2 text-[15px] leading-snug text-[#44546a]">{x.titles.slice(0, 6).map((tt) => <li key={tt} className="line-clamp-2">{tt}</li>)}</ul>
-        <p className="mt-5 text-[14px] text-[#44546a]">They're in the issue if you're curious. Nothing to do.</p>
+        <h3 className={`mt-4 ${wide ? "text-[28px]" : "text-[23px]"} leading-snug font-medium`}>{x.titles.length === 1 ? "One update" : `${x.titles.length} updates`} this month {x.titles.length === 1 ? "doesn't" : "don't"} touch {adviser ? "your clients" : "you"}</h3>
+        <ul className={`mt-4 ${wide ? "grid grid-cols-2 gap-x-8 gap-y-2.5" : "space-y-2"} text-[15px] leading-snug text-[#44546a]`}>{x.titles.slice(0, wide ? 8 : 6).map((tt) => <li key={tt} className="line-clamp-2">{tt}</li>)}</ul>
+        <p className="mt-6 text-[14px] text-[#44546a]">They're in the issue if you're curious. Nothing to do.</p>
       </div>
     );
   }
   const { c, it } = x;
   const head = (t?.headline) || c.headline;
   const brief = x.fetch ? t?.summary : c.brief;
+  const tags = (x.tags || [c.part ? `For your ${c.part.toLowerCase()} side` : sectionTopic(c.section) || c.section]).filter(Boolean);
+  const chips = (
+    <div className="lib-cond flex flex-wrap items-center gap-2 text-[13px]">
+      {tags.map((tg, j) => <span key={tg} className={`px-3 py-1 rounded-full ${j === 0 ? "bg-[color:var(--navy)] text-white" : "border border-[color:var(--navy)] text-[color:var(--navy)]"}`}>{tg}</span>)}
+    </div>
+  );
+  const body = c.locked ? (
+    <>
+      <div className="mt-5 space-y-3" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-3 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
+      <button onClick={onJoin} className="mt-6 self-start h-11 px-5 rounded-full bg-[color:var(--navy)] text-white text-[15px] font-medium flex items-center gap-2" data-testid="spot-unlock"><Sparkles className="w-4 h-4" />Read it free</button>
+    </>
+  ) : (
+    <>
+      {brief ? <p className={`mt-4 ${wide ? "text-[19px] leading-[1.6]" : "text-[17px] leading-[1.55]"} text-[#24384d]`}>{brief}</p>
+        : x.fetch && <span className="mt-5 block space-y-3" aria-label="Preparing">{[95, 88, 70].map((w, i) => <span key={i} className="block h-3 rounded-full bg-black/10 animate-pulse" style={{ width: `${w}%` }} />)}</span>}
+      {c.act && <p className={`mt-5 rounded-[16px] bg-[rgba(32,66,98,0.08)] px-5 py-4 ${wide ? "text-[16.5px]" : "text-[15.5px]"} leading-[1.5]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "Worth checking: "}</b>{c.act}</p>}
+    </>
+  );
+  const read = !c.locked && <button onClick={() => onOpen(it, c.page ?? 0)} className="self-start text-[15.5px] font-medium text-[color:var(--navy)] flex items-center gap-1.5 hover:gap-2.5 transition-all" data-testid="spot-read">Read the page <ChevronRight className="w-4 h-4" /></button>;
+  if (wide) {
+    // laptop: the issue on a band at the left, the Spot itself given room to breathe
+    return (
+      <div className={`${shell} bg-[color:var(--paper)] text-[color:var(--ink)] flex`} data-testid="spot-card">
+        <div className="w-[230px] shrink-0 bg-[#e7edf3] px-7 py-8 flex flex-col">
+          {it?.thumb && <img src={fileUrl(it.thumb)} alt="" className="w-[120px] rounded-[3px] shadow-[0_14px_26px_-12px_rgba(10,22,38,0.6)]" />}
+          <p className="mt-5 text-[19px] font-medium leading-tight">{issueName(it)}</p>
+          <p className="lib-cond mt-1 text-[14px] text-[#5b6b7d]">Page {(c.page ?? 0) + 1}</p>
+          <div className="mt-auto"><SpotMark lib={lib} /></div>
+        </div>
+        <div className="flex-1 min-w-0 px-10 py-9 flex flex-col">
+          <div className="my-auto">
+            {chips}
+            <h3 className="mt-4 text-[clamp(26px,2.3vw,34px)] leading-[1.2] font-medium tracking-[-0.01em]">{head}</h3>
+            {body}
+          </div>
+          <div className="pt-6">{read}</div>
+        </div>
+      </div>
+    );
+  }
   return (
-    <div className="h-full rounded-[26px] bg-[color:var(--paper)] text-[color:var(--ink)] p-6 sm:p-8 flex flex-col shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)] overflow-hidden" data-testid="spot-card">
-      <div className="my-auto">
-      <div className="lib-cond flex flex-wrap items-center gap-2 text-[13px]">
-        {(x.tags || [c.part ? `For your ${c.part.toLowerCase()} side` : sectionTopic(c.section) || c.section]).filter(Boolean).map((tg, j) => (
-          <span key={tg} className={`px-3 py-1 rounded-full ${j === 0 ? "bg-[color:var(--navy)] text-white" : "border border-[color:var(--navy)] text-[color:var(--navy)]"}`}>{tg}</span>
-        ))}
+    <div className={`${shell} bg-[color:var(--paper)] text-[color:var(--ink)] px-6 pt-5 pb-6 flex flex-col`} data-testid="spot-card">
+      <div className="flex items-center justify-between gap-3">
+        <p className="lib-cond text-[13px] text-[#5b6b7d] truncate">{issueName(it)} · page {(c.page ?? 0) + 1}</p>
+        <SpotMark lib={lib} className="shrink-0" />
       </div>
-      <p className="lib-cond mt-3 text-[13px] text-[#5b6b7d]">{issueName(it)} · page {(c.page ?? 0) + 1}</p>
-      <h3 className={`mt-2 ${big ? "text-[27px]" : "text-[24px]"} leading-[1.22] font-medium`}>{head}</h3>
-      {c.locked ? (
-        <>
-          <div className="mt-4 space-y-2.5" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-3 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
-          <button onClick={onJoin} className="mt-6 self-start h-11 px-5 rounded-full bg-[color:var(--navy)] text-white text-[15px] font-medium flex items-center gap-2" data-testid="spot-unlock"><Sparkles className="w-4 h-4" />Read it free</button>
-        </>
-      ) : (
-        <>
-          {brief ? <p className={`mt-3 ${big ? "text-[17.5px]" : "text-[16.5px]"} leading-[1.55] text-[#24384d]`}>{brief}</p>
-            : x.fetch && <span className="mt-4 block space-y-2.5" aria-label="Preparing">{[95, 88, 70].map((w, i) => <span key={i} className="block h-3 rounded-full bg-black/10 animate-pulse" style={{ width: `${w}%` }} />)}</span>}
-          {c.act && <p className="mt-4 rounded-[14px] bg-[rgba(32,66,98,0.08)] px-4 py-3 text-[15px] leading-[1.5]"><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "Worth checking: "}</b>{c.act}</p>}
-          </>
-      )}
+      <div className="my-auto py-4">
+        {chips}
+        <h3 className="mt-3 text-[25px] leading-[1.22] font-medium">{head}</h3>
+        {body}
       </div>
-      {!c.locked && (
-          <>
-          <button onClick={() => onOpen(it, c.page ?? 0)} className="pt-5 self-start text-[15px] font-medium text-[color:var(--navy)] flex items-center gap-1.5" data-testid="spot-read">Read the page <ChevronRight className="w-4 h-4" /></button>
-        </>
-      )}
+      {read}
     </div>
   );
 }
 
-function Spots({ slug, lib, spots, start = 0, adviser = false, onOpen, onAsk, onJoin, onClose }) {
+const CAREERS = "https://sdu.keka.com/careers";
+const careersOf = (lib) => lib.brand?.careers || (/sdu|singhvi/i.test(lib.brand?.name || "") ? CAREERS : "");
+
+/* Spots: as a full-screen layer (from the watchlist) or as its own tab ("inline"), where the
+   bottom bar and the header stay, a sideways flick moves to the next tab, and nothing closes. */
+function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, onOpen, onAsk, onJoin, onClose, onSide = null, onIndex = null }) {
   const desk = useDesk();
   const firm = shortName(lib.brand?.name) || "SDU";
+  const careers = careersOf(lib);
   const n = spots.length + 1; // and the "up to date" end
   const [i, setI] = useState(Math.min(start, spots.length));
   const [dy, setDy] = useState(0);
@@ -1858,29 +1938,36 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, onOpen, onAsk, on
   const stage = useRef(null);
   const drag = useRef(null);
   const wheelAt = useRef(0);
-  const wide = typeof window !== "undefined" && window.innerWidth >= 768;
+  const lastTap = useRef(null);
+  const [pop, setPop] = useState(null);
+  useEffect(() => { if (!pop) return undefined; const t = setTimeout(() => setPop(null), 900); return () => clearTimeout(t); }, [pop]);
+  const [wide, setWide] = useState(() => typeof window !== "undefined" && window.innerWidth >= 900);
+  useEffect(() => { const r = () => setWide(window.innerWidth >= 900); window.addEventListener("resize", r); return () => window.removeEventListener("resize", r); }, []);
+  useEffect(() => { setI(Math.min(start, spots.length)); }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
   const go = useCallback((d) => { setAnim(true); setDy(0); setI((v) => Math.max(0, Math.min(n - 1, v + d))); }, [n]);
+  const firstI = useRef(true);
+  useEffect(() => { onIndex?.(i); if (firstI.current) firstI.current = false; else tick(6); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
   const x = spots[i];
   const card = x?.kind === "card" && !x.c?.locked ? x : null;
   const comments = useComments(slug, card ? card.it : null, desk.ok);
   const said = card ? (comments.comments || []).filter((m) => !m.parent && m.page === (card.c.page ?? 0)).length : 0;
   useEffect(() => {
     const k = (e) => {
-      if (talk) return;
-      if (e.key === "Escape") onClose();
+      if (talk || e.target?.matches?.("input, textarea, select, [contenteditable=true]")) return;
+      if (e.key === "Escape" && !inline) onClose();
       else if (["ArrowDown", "PageDown", "j"].includes(e.key)) { e.preventDefault(); go(1); }
       else if (["ArrowUp", "PageUp", "k"].includes(e.key)) { e.preventDefault(); go(-1); }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [go, onClose, talk]);
-  useEffect(() => { const o = document.body.style.overflow; document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = o; }; }, []);
+  }, [go, onClose, talk, inline]);
+  useEffect(() => { if (inline) return undefined; const o = document.body.style.overflow; document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = o; }; }, [inline]);
   useEffect(() => { if (!anim) return undefined; const t = setTimeout(() => setAnim(false), 620); return () => clearTimeout(t); }, [anim, i]);
   const onWheel = (e) => {
     if (talk || Math.abs(e.deltaY) < 10 || Date.now() - wheelAt.current < 700) return;
     wheelAt.current = Date.now(); go(e.deltaY > 0 ? 1 : -1);
   };
-  const down = (e) => { if (talk || e.button > 0) return; drag.current = { y: e.clientY, x: e.clientX, at: Date.now(), moved: false }; setAnim(false); };
+  const down = (e) => { if (talk || e.button > 0 || e.target.closest("button,a")) return; drag.current = { y: e.clientY, x: e.clientX, at: Date.now(), moved: false }; setAnim(false); };
   const move = (e) => {
     const d = drag.current; if (!d) return;
     const my = e.clientY - d.y;
@@ -1891,9 +1978,18 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, onOpen, onAsk, on
     const d = drag.current; drag.current = null;
     if (!d) return;
     if (!d.moved) {
-      // a clean sideways flick leaves Spots (sharing is on the rail)
       const dx = e.clientX - d.x;
-      if (Math.abs(dx) > 90 && Date.now() - d.at < 600 && Math.abs(e.clientY - d.y) < Math.abs(dx) * 0.4) onClose();
+      // a double tap keeps the Spot (never un-keeps it), with a bookmark that pops where the finger was
+      if (Math.abs(dx) < 10 && Math.abs(e.clientY - d.y) < 10 && Date.now() - d.at < 300) {
+        const now = Date.now(); const last = lastTap.current; lastTap.current = { at: now, x: e.clientX, y: e.clientY };
+        if (last && now - last.at < 320 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
+          lastTap.current = null;
+          if (card) { const r = stage.current?.getBoundingClientRect(); setPop({ x: e.clientX - (r?.left || 0), y: e.clientY - (r?.top || 0), k: now }); if (!kept) keep(); }
+        }
+        return;
+      }
+      // a clean sideways flick: the next tab when Spots is a tab, otherwise it leaves Spots
+      if (Math.abs(dx) > 70 && Date.now() - d.at < 650 && Math.abs(e.clientY - d.y) < Math.abs(dx) * 0.45) { if (onSide) onSide(dx < 0 ? "left" : "right"); else onClose(); }
       return;
     }
     const h = stage.current?.clientHeight || 700; const my = e.clientY - d.y; const v = my / Math.max(1, Date.now() - d.at);
@@ -1905,242 +2001,135 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, onOpen, onAsk, on
     if (!desk.ok) { desk.need("lens"); return; }
     if (kept) { desk.remove(kept.id); return; }
     const t = spotText.get(`${card.it.flipbook_id}:${card.c.page}`);
+    tick(14);
     await desk.add({ kind: "card", flipbook_id: card.it.flipbook_id, page: card.c.page ?? 0, title: t?.headline || card.c.headline, a: card.fetch ? t?.summary || "" : card.c.brief, act: card.c.act || "" }, "Kept on your desk");
   };
   const share = async () => {
     if (!card || sharing) return;
     setSharing(true);
-    try { const r = await shareInsight({ slug, lib, c: { ...card.c, title: card.c.headline }, it: card.it }); if (r === "downloaded") toast.success("Insight card saved as an image"); }
-    catch { toast.error("Couldn't make the card just now"); }
+    try { const r = await shareInsight({ slug, lib, c: { ...card.c, title: card.c.headline }, it: card.it }); if (r === "downloaded") toast.success("Spot saved as an image"); }
+    catch { toast.error("Couldn't make the image just now"); }
     setSharing(false);
   };
   // where we are: this issue's Spots as segments, like stories
   const run = x ? spots.map((s, j) => ({ s, j })).filter(({ s }) => s.kind === "card" && s.it?.flipbook_id === x.it?.flipbook_id) : [];
   const railBtn = (key, label, icon, on, onClick, extra = null) => (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="flex flex-col items-center gap-1.5 text-white" data-testid={`spot-${key}`}>
-      <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>
+      <span className={`${wide ? "w-12 h-12" : "w-11 h-11"} rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>
       <span className="lib-cond text-[11.5px] text-white/80 leading-none">{extra ?? label}</span>
     </button>
   );
-  return createPortal(
-    <div className="lib fixed inset-0 z-[75] text-white select-none" role="dialog" aria-modal="true" aria-label="SDU Spots" data-testid="spots"
-      style={{ background: "radial-gradient(120% 80% at 50% 0%, #1b3756 0%, #0b1828 55%, #071120 100%)" }}>
-      <div className="absolute inset-x-0 top-0 z-20 px-3 sm:px-6 pt-[max(10px,env(safe-area-inset-top))] pb-2 flex items-center gap-2">
-        <button onClick={onClose} className="w-10 h-10 rounded-full grid place-items-center hover:bg-white/10" aria-label="Close Spots" data-testid="spots-close"><ArrowLeft className="w-5 h-5" /></button>
-        <p className="text-[16px] font-medium tracking-wide">{firm} <span className="font-light text-[color:var(--mist)]">Spots</span></p>
-        {x && x.it && <p className="ml-auto lib-cond text-[13px] text-white/60 tabular-nums" aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>}
+  const rail = (
+    <>
+      {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck className="w-5 h-5" /> : <Bookmark className="w-5 h-5" />, kept, keep)}
+      {railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
+      {railBtn("share", "Share", sharing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Share2 className="w-5 h-5" />, null, share)}
+      {onAsk && railBtn("ask", `Ask ${firm}`, <span className="text-[12px] font-semibold tracking-wide">{firm.slice(0, 3).toUpperCase()}</span>, null, () => { if (!inline) onClose(); const t = card && spotText.get(`${card.it.flipbook_id}:${card.c.page}`); onAsk(card ? { headline: t?.headline || card.c.headline, brief: card.fetch ? t?.summary || "" : card.c.brief || "", it: card.it, page: card.c.page ?? 0 } : undefined); }, "Ask")}
+    </>
+  );
+  const top = inline ? "14px" : "calc(max(10px,env(safe-area-inset-top)) + 62px)";
+  const endCard = (
+    <div className={`h-full rounded-[24px] border border-white/15 bg-white/[0.04] p-7 ${wide ? "sm:p-12" : ""} flex flex-col justify-center items-start gap-4`} data-testid="spots-end">
+      <Check className="w-7 h-7 text-[color:var(--mist)]" />
+      <p className={`${wide ? "text-[36px]" : "text-[28px]"} font-light leading-tight`}>You're up to date</p>
+      <p className="text-[15.5px] text-white/70 leading-relaxed max-w-[46ch]">That's every Spot {firm} has for you right now. The next issue brings new ones.</p>
+      <div className="flex gap-2 mt-2">
+        <button onClick={() => { setAnim(true); setDy(0); setI(0); }} className="h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium" data-testid="spots-again">Back to the first</button>
+        {!inline && <button onClick={onClose} className="h-11 px-5 rounded-full border border-white/25 text-[15px]">Close</button>}
       </div>
+      {careers && (
+        <a href={careers} target="_blank" rel="noopener noreferrer" className="mt-6 pt-5 border-t border-white/10 w-full max-w-[46ch] text-[14px] text-white/60 hover:text-white flex items-center gap-2" data-testid="spots-careers">
+          Enjoy how {firm} thinks? Come work with us. <span className="text-[color:var(--mist)] whitespace-nowrap">Careers at {firm} →</span>
+        </a>
+      )}
+    </div>
+  );
+  const layer = (
+    <div className={`lib ${inline ? "absolute inset-0" : "fixed inset-0 z-[75]"} text-white select-none`} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Spots" data-testid="spots"
+      style={inline ? undefined : { background: "radial-gradient(120% 80% at 50% 0%, #1b3756 0%, #0b1828 55%, #071120 100%)" }}>
+      {!inline && (
+        <div className="absolute inset-x-0 top-0 z-20 px-3 sm:px-6 pt-[max(10px,env(safe-area-inset-top))] pb-2 flex items-center gap-2">
+          <button onClick={onClose} className="w-10 h-10 rounded-full grid place-items-center hover:bg-white/10" aria-label="Close Spots" data-testid="spots-close"><ArrowLeft className="w-5 h-5" /></button>
+          <p className="text-[16px] font-medium tracking-wide">Spots</p>
+          {x && x.it && <p className="ml-auto lib-cond text-[13px] text-white/60 tabular-nums" aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>}
+        </div>
+      )}
+      {inline && x && x.it && (
+        <p className={`absolute z-20 ${wide ? "top-[22px] right-8" : "top-0 right-4"} lib-cond text-[12.5px] text-white/55 tabular-nums`} aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>
+      )}
       {run.length > 1 && (
-        <div className="absolute z-20 top-[calc(max(10px,env(safe-area-inset-top))+46px)] left-1/2 -translate-x-1/2 w-[min(460px,calc(100%-32px))] flex gap-1" aria-hidden="true">
+        <div className={`absolute z-20 left-1/2 -translate-x-1/2 ${wide ? "w-[min(820px,calc(100%-160px))]" : "w-[calc(100%-32px)]"} flex gap-1`} style={{ top: inline ? (wide ? "14px" : "22px") : "calc(max(10px,env(safe-area-inset-top)) + 46px)" }} aria-hidden="true">
           {run.map(({ j }) => <span key={j} className={`h-[3px] flex-1 rounded-full transition-colors duration-300 ${j <= i ? "bg-white/85" : "bg-white/20"}`} />)}
         </div>
       )}
       <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel}
+        onDoubleClick={() => { if (card && !kept) keep(); }}
         className="absolute inset-0 overflow-hidden" style={{ touchAction: "none" }} data-testid="spots-stage">
+        {pop && <span key={pop.k} aria-hidden="true" className="spot-pop absolute z-30 pointer-events-none text-white" style={{ left: pop.x - 44, top: pop.y - 44 }}><BookmarkCheck className="w-[88px] h-[88px] drop-shadow-[0_8px_24px_rgba(0,0,0,0.6)]" fill="currentColor" strokeWidth={1.2} /></span>}
         {[...spots, { kind: "end", key: "end" }].map((s, k) => {
           if (Math.abs(k - i) > 1) return null;
+          const tools = s.kind === "card" && !s.c?.locked && k === i;
           return (
-            <section key={s.key} aria-hidden={k !== i} className="absolute inset-0 pt-[calc(max(10px,env(safe-area-inset-top))+62px)] pb-[max(18px,env(safe-area-inset-bottom))] px-3 sm:px-6"
-              style={{ transform: `translateY(calc(${(k - i) * 100}% + ${dy}px))`, transition: anim ? "transform 600ms cubic-bezier(0.16, 1.18, 0.3, 1)" : "none" }}>
-              <div className={`h-full mx-auto flex items-stretch gap-3 ${wide ? "max-w-[500px]" : ""}`}>
-                <div className={`flex-1 min-w-0 ${wide ? "max-h-[min(680px,100%)] self-center h-full" : ""}`}>
-                  {s.kind === "end" ? (
-                    <div className="h-full rounded-[26px] border border-white/15 bg-white/[0.04] p-7 flex flex-col justify-center items-start gap-4" data-testid="spots-end">
-                      <Check className="w-7 h-7 text-[color:var(--mist)]" />
-                      <p className="text-[28px] font-light leading-tight">You're up to date</p>
-                      <p className="text-[15px] text-white/70 leading-relaxed">That's every Spot {firm} has for you right now. The next issue brings new ones.</p>
-                      <div className="flex gap-2 mt-2">
-                        <button onClick={() => { setAnim(true); setDy(0); setI(0); }} className="h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium" data-testid="spots-again">Back to the first</button>
-                        <button onClick={onClose} className="h-11 px-5 rounded-full border border-white/25 text-[15px]">Close</button>
-                      </div>
-                    </div>
-                  ) : <SpotCard slug={slug} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} big={wide} />}
-                </div>
-                {s.kind === "card" && !s.c?.locked && (
-                  <div className={`w-[60px] shrink-0 flex flex-col justify-end items-center gap-5 pb-6 ${wide ? "self-center h-full max-h-[min(680px,100%)]" : ""}`}>
-                    {k === i && <>
-                      {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck className="w-5 h-5" /> : <Bookmark className="w-5 h-5" />, kept, keep)}
-                      {railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
-                      {railBtn("share", "Share", sharing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Share2 className="w-5 h-5" />, null, share)}
-                      {onAsk && railBtn("ask", `Ask ${firm}`, <span className="text-[12px] font-semibold tracking-wide">{firm.slice(0, 3).toUpperCase()}</span>, null, () => { onClose(); onAsk(); }, "Ask")}
-                    </>}
+            <section key={s.key} aria-hidden={k !== i} className="absolute inset-0"
+              style={{ paddingTop: inline ? (wide ? "44px" : "36px") : top, paddingBottom: inline ? "12px" : "max(18px, env(safe-area-inset-bottom))",
+                transform: `translateY(calc(${(k - i) * 100}% + ${dy}px))`, transition: anim ? "transform 600ms cubic-bezier(0.16, 1.18, 0.3, 1)" : "none" }}>
+              {wide ? (
+                <div className="h-full mx-auto px-8 flex items-center justify-center gap-6 max-w-[1040px]">
+                  <div className="flex-1 min-w-0 h-full max-h-[600px]">
+                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide />}
                   </div>
-                )}
-              </div>
+                  <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}</div>
+                </div>
+              ) : (
+                <div className="h-full px-3 flex flex-col">
+                  <div className="flex-1 min-h-0">
+                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} />}
+                  </div>
+                  <div className={`shrink-0 h-[74px] pt-3 flex items-start justify-around ${tools ? "" : "invisible"}`}>{tools && rail}</div>
+                </div>
+              )}
             </section>
           );
         })}
       </div>
-      {wide && <p className="absolute left-6 bottom-5 z-20 lib-cond text-[12.5px] text-white/40">Scroll or use ↑ ↓ to move · Esc to close</p>}
+      {wide && <p className="absolute left-8 bottom-3 z-20 lib-cond text-[12.5px] text-white/35">Scroll or use ↑ ↓ to move{inline ? "" : " · Esc to close"}</p>}
       {talk && card && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={card.it} pages={[card.c.page ?? 0]} comments={comments} draft={null} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
-    </div>,
-    document.body,
+    </div>
   );
+  return inline ? layer : createPortal(layer, document.body);
 }
 
-function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, compact = false, switcher = null }) {
-  const desk = useDesk();
+// the belt of Spots: this month's cards, what was set aside, then each older issue behind a station card
+function beltOf(blocks, meta, known) {
+  const out = [];
+  const first = blocks[0];
+  blocks.forEach((b, bi) => {
+    const it = meta(b.fid);
+    if (bi > 0) {
+      if (b.status === "locked") { out.push({ kind: "join", key: `join-${b.fid}`, bi }); return; }
+      if (!b.cards?.length) return;
+      out.push({ kind: "station", key: `st-${b.fid}`, bi, it, label: b.label, count: b.cards.length });
+    }
+    (b.cards || []).forEach((c) => out.push({ kind: "card", key: `${b.fid}-${c.idx}`, bi, it, c }));
+    if (bi === 0 && b.aside?.length) out.push({ kind: "aside", key: `aside-${b.fid}`, bi, it, titles: b.aside });
+  });
+  const last = blocks[blocks.length - 1];
+  if (blocks.length && !known && last?.status !== "locked" && first?.cards?.length) out.push({ kind: "join", key: "join", bi: blocks.length - 1 });
+  return out;
+}
+
+/* This month: a quiet preview of the reader's Spots (the first one on top, two more behind),
+   and the way into the Spots tab. */
+function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, onSpots = () => {}, compact = false, switcher = null }) {
   const [noteMore, setNoteMore] = useState(false);
   const known = !!who;
   const keyNote = [profile?.describes, ...(profile?.industries || []), profile?.edition, profile?.organisation, profile?.name].join("|");
-  const { blocks, busy, more } = useSpace(slug, lib, items, keyNote, known, picked);
+  const { blocks } = useSpace(slug, lib, items, keyNote, known, picked);
   const first = blocks[0];
   const meta = (fid) => items.find((i) => i.flipbook_id === fid);
   const firm = shortName(lib.brand?.name) || "us";
   const name = (profile?.name || "").split(" ")[0];
-  // the belt: this month's cards, what was set aside, then each older issue behind a station card
-  const belt = useMemo(() => {
-    const out = [];
-    blocks.forEach((b, bi) => {
-      const it = meta(b.fid);
-      if (bi > 0) {
-        if (b.status === "locked") { out.push({ kind: "join", key: `join-${b.fid}`, bi }); return; }
-        if (!b.cards?.length) return;
-        out.push({ kind: "station", key: `st-${b.fid}`, bi, it, label: b.label, count: b.cards.length });
-      }
-      (b.cards || []).forEach((c) => out.push({ kind: "card", key: `${b.fid}-${c.idx}`, bi, it, c }));
-      if (bi === 0 && b.aside?.length) out.push({ kind: "aside", key: `aside-${b.fid}`, bi, it, titles: b.aside });
-    });
-    const last = blocks[blocks.length - 1];
-    if (blocks.length && !known && last?.status !== "locked" && first?.cards?.length) out.push({ kind: "join", key: "join", bi: blocks.length - 1 });
-    return out;
-  }, [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
-  const n = belt.length;
-  const [spotsAt, setSpotsAt] = useState(null);
-  const [pos, setPos] = useState(0);
-  const [target, setTarget] = useState(0);
-  const [playing, setPlaying] = useState(true);
-  const [hover, setHover] = useState(false);
-  const drag = useRef(null);
-  const stage = useRef(null);
-  const posRef = useRef(0);
-  posRef.current = pos;
-  // On a phone the page never rests with the cards half in view: when scrolling stops, it
-  // glides on to show the whole stack, or back to where the reader came from.
-  const snapRef = useRef(null);
-  useEffect(() => {
-    if (!compact || reduceMotion()) return undefined;
-    const sc = scrollerOf(snapRef.current);
-    if (!sc) return undefined;
-    let t = 0; let last = sc.scrollTop; let gliding = false;
-    const onScroll = () => {
-      const down = sc.scrollTop > last; last = sc.scrollTop;
-      clearTimeout(t);
-      if (gliding) return;
-      t = setTimeout(() => {
-        // aim for the card stack itself, with the month chips just above it, so a whole card shows
-        const el = snapRef.current?.querySelector('[data-testid="space-reel"]') || snapRef.current; if (!el) return;
-        const box = sc.getBoundingClientRect(); const r = el.getBoundingClientRect();
-        const off = r.top - box.top - (el === snapRef.current ? 4 : 44) - (PHONE_STACK ? BAR_H : 0); const vh = box.height; // clear of the issue bar
-        if (Math.abs(off) < 8 || off < 0 || off > vh * 0.8) return; // aligned, already past it (never pull a reader back), or mostly out of view
-        gliding = true;
-        // moving down into the cards: bring the whole stack up; moving back up: return to the issue above
-        sc.scrollTo({ top: off > 0 && down ? sc.scrollTop + off : off > 0 ? Math.max(0, sc.scrollTop - (vh - off)) : sc.scrollTop + off, behavior: "smooth" });
-        setTimeout(() => { gliding = false; last = sc.scrollTop; }, 650);
-      }, 120);
-    };
-    sc.addEventListener("scroll", onScroll, { passive: true });
-    return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(t); };
-  }, [compact, first?.status, !!first]); // eslint-disable-line react-hooks/exhaustive-deps
-  // a sideways swipe slides the front card left and shows Share beside it
-  const [peek, setPeek] = useState(false);
-  const [slide, setSlide] = useState(0);
-  const slideRef = useRef(0);
-  slideRef.current = slide;
-  useEffect(() => { setPeek(false); setSlide(0); }, [target]);
-  useEffect(() => { if (!peek) return undefined; const t = setTimeout(() => { setPeek(false); setSlide(0); }, 6000); return () => clearTimeout(t); }, [peek]);
-  useEffect(() => { setPos(0); setTarget(0); }, [first?.fid, keyNote]);
-  // ease toward the target card
-  useEffect(() => {
-    if (Math.abs(pos - target) < 0.002 || drag.current?.moved) { if (pos !== target && !drag.current?.moved) setPos(target); return undefined; }
-    if (reduceMotion()) { setPos(target); return undefined; }
-    const f = requestAnimationFrame(() => setPos((p) => { const step = (target - p) * 0.2; return Math.abs(step) < 0.004 ? target : p + step; }));
-    return () => cancelAnimationFrame(f);
-  }, [pos, target]);
-  // drift along by itself on a laptop, unless paused, hovered or the reader prefers no motion
-  useEffect(() => {
-    if (compact || !playing || hover || n < 2 || reduceMotion()) return undefined;
-    const t = setInterval(() => { if (!drag.current) setTarget((x) => Math.round(x) + 1); }, 6000);
-    return () => clearInterval(t);
-  }, [compact, playing, hover, n]);
-  const cur = n ? ((Math.round(target) % n) + n) % n : 0;
-  // keep the belt fed: near the end of what's loaded, fetch the issue before
-  useEffect(() => { if (n && cur >= n - 3) more(); }, [cur, n, more]);
-  const go = (d) => setTarget((x) => Math.round(x) + d);
-  const circ = (x) => { let d = ((x % n) + n) % n; if (compact ? d > n - 1.5 : d > n / 2) d -= n; return d; };
-  const onKey = (e) => {
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); go(1); }
-    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); go(-1); }
-  };
-  const down = (e) => { if (e.button !== 0 || e.target.closest("button,a")) return; drag.current = { x: e.clientX, y: e.clientY, p: posRef.current, moved: false, side: false, peek }; };
-  const move = (e) => {
-    const g = drag.current; if (!g) return;
-    const dx = e.clientX - g.x;
-    // the first few pixels decide the gesture. Share wins the doubt: anything that leans sideways,
-    // even a rough diagonal, slides the card for Share; only a clearly upright swipe changes the card.
-    if (compact && !g.moved && !g.side) {
-      const ax = Math.abs(dx), ay = Math.abs(e.clientY - g.y);
-      if (Math.max(ax, ay) < 8) return;
-      if (ay < ax * 1.7) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
-    }
-    const dt = Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16));
-    g.vy = (e.clientY - (g.ly ?? g.y)) / dt; g.vx = (e.clientX - (g.lx ?? g.x)) / dt; g.ly = e.clientY; g.lx = e.clientX; g.lt = e.timeStamp;
-    if (g.side) { setSlide(Math.max(0, Math.min(SHARE_W, (g.peek ? SHARE_W : 0) + dx))); return; }
-    const d = compact ? e.clientY - g.y : e.clientX - g.x;
-    if (!g.moved && Math.abs(d) > 6) { g.moved = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
-    if (g.moved) { const p = g.p - d / (compact ? 380 : 250); setPos(p); setTarget(p); }
-  };
-  const up = () => {
-    const g = drag.current; drag.current = null;
-    if (g?.side) {
-      // a short or quick push is enough: right opens Share, left puts it away
-      const flick = Math.abs(g.vx || 0) > 0.25 ? Math.sign(g.vx) : 0;
-      const open = flick ? flick > 0 : g.peek ? slideRef.current > SHARE_W * 0.7 : slideRef.current > SHARE_W * 0.3;
-      setPeek(open); setSlide(open ? SHARE_W : 0); return;
-    }
-    if (g && !g.moved && g.peek) { setPeek(false); setSlide(0); return; } // a tap on the card puts Share away
-    if (!g || !g.moved) return;
-    setPeek(false); setSlide(0);
-    const dp = posRef.current - g.p;
-    if (compact) {
-      // a quick flick moves on even if short; a slow drag past a fifth of a card does too.
-      // Pulling the first card down hands the gesture back to the page, which glides to the top.
-      const flick = Math.abs(g.vy || 0) > 0.35 ? -Math.sign(g.vy) : 0;
-      const dir = flick || (Math.abs(dp) > 0.12 ? Math.sign(dp) : 0);
-      if (dir < 0 && Math.round(g.p) <= 0) { setTarget(0); scrollerOf(snapRef.current)?.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" }); return; }
-      setTarget(Math.round(g.p) + dir);
-      return;
-    }
-    setTarget(Math.round(posRef.current));
-  };
-  const wheelAt = useRef(0);
-  const onWheel = (e) => {
-    if (compact) return;
-    const v = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0; // sideways only, so the page still scrolls
-    if (Math.abs(v) < 4 || Date.now() - wheelAt.current < 380) return;
-    wheelAt.current = Date.now(); go(v > 0 ? 1 : -1);
-  };
-  const kept = (c, it) => desk.items.find((d) => d.kind === "card" && d.flipbook_id === it?.flipbook_id && d.title === c.headline);
-  const [sharing, setSharing] = useState(false);
-  const share = async (c, it) => {
-    if (sharing) return;
-    setSharing(true);
-    try { const r = await shareInsight({ slug, lib, c, it }); if (r === "downloaded") toast.success("Insight card saved as an image"); }
-    catch { toast.error("Couldn't make the card just now"); }
-    finally { setSharing(false); setPeek(false); setSlide(0); }
-  };
-  const keep = async (c, it) => {
-    const k = kept(c, it);
-    if (k) { desk.remove(k.id); return; }
-    await desk.add({ kind: "card", flipbook_id: it.flipbook_id, page: c.page ?? 0, title: c.headline, a: c.brief, act: c.act || "" }, "Kept in your space");
-  };
-
-  const keptCards = desk.items.filter((d) => d.kind === "card");
-  const shelf = useMemo(() => {
-    const m = new Map();
-    keptCards.forEach((d) => { const it = meta(d.flipbook_id); if (it) m.set(it.flipbook_id, { it, n: (m.get(it.flipbook_id)?.n || 0) + 1 }); });
-    return [...m.values()].sort((a, b) => (b.it.date || "").localeCompare(a.it.date || "")).slice(0, 6).reverse();
-  }, [keptCards.length, items]); // eslint-disable-line react-hooks/exhaustive-deps
+  const belt = useMemo(() => beltOf(blocks, meta, known), [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
   // nothing picked yet: the industry invite (LensStrip) handles that
   if (first && first.status === "pick") return null;
   if (first && first.status === "off" && !first.cards?.length) return null;
@@ -2153,9 +2142,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const waiting = !first || first.status === "preparing";
   const personal = first?.edition === "personal";
 
-  const rail = blocks.filter((b, i) => i === 0 || b.cards?.length || b.status === "locked");
   const noteOpen = noteMore, setNoteOpen = setNoteMore;
-  const curBlock = belt[cur]?.bi ?? 0;
   const head = (
     <div className={compact ? "px-4 pt-5" : ""}>
       <div className="flex items-center justify-between gap-3">
@@ -2187,13 +2174,205 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
     </div>
   );
 
+  const loadingCard = (
+    <div className={`${compact ? "mx-4" : "mx-auto max-w-[420px]"} rounded-2xl border border-white/10 bg-white/[0.04] p-5`} data-testid="space-waiting" aria-live="polite">
+      <p className="text-[15px] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin text-[color:var(--mist)]" />{firm} is writing your {month} cards</p>
+      <p className="mt-1 text-[13px] text-white/55">The first time takes about a minute. You can start reading meanwhile.</p>
+      <div className="mt-4 space-y-2" aria-hidden="true">{[88, 72, 80].map((w, i) => <span key={i} className="block h-2 rounded-full bg-white/10 animate-pulse" style={{ width: `${w}%`, animationDelay: `${i * 150}ms` }} />)}</div>
+    </div>
+  );
+
+  const cards = belt.map((x, j) => ({ x, j })).filter(({ x }) => x.kind === "card" && x.bi === 0);
+  const front = cards[0];
+  const preview = waiting ? loadingCard : !front ? null : (
+    <div className={compact ? "px-4 pt-4" : "pt-4"} data-testid="space-preview">
+      <div className="relative" style={{ paddingBottom: 20 }}>
+        {cards.slice(1, 3).reverse().map(({ x }, k, arr) => {
+          const depth = arr.length - k;
+          return <div key={x.key} aria-hidden="true" className="absolute inset-x-0 top-0 bottom-[20px] rounded-[22px] bg-[color:var(--paper)]" style={{ transform: `translateY(${depth * 10}px) scale(${1 - depth * 0.045})`, transformOrigin: "50% 100%", filter: `brightness(${1 - depth * 0.22})` }} />;
+        })}
+        <button onClick={() => onSpots(front.j)} className="relative w-full text-left rounded-[22px] bg-[color:var(--paper)] text-[color:var(--ink)] p-5 sm:p-6 shadow-[0_24px_40px_-20px_rgba(0,0,0,0.9)] hover:-translate-y-0.5 transition-transform" data-testid="space-front">
+          <div className="flex items-center justify-between gap-3">
+            <span className="lib-cond px-3 py-1 rounded-full bg-[color:var(--navy)] text-white text-[12.5px] truncate">{front.x.c.part ? `For your ${front.x.c.part.toLowerCase()} side` : sectionTopic(front.x.c.section) || front.x.c.section || month}</span>
+            <SpotMark lib={lib} className="shrink-0" />
+          </div>
+          <h3 className={`mt-3 ${compact ? "text-[20px]" : "text-[21px]"} leading-[1.25] font-medium line-clamp-3`}>{front.x.c.headline}</h3>
+          {!front.x.c.locked && front.x.c.brief && <p className="mt-2 text-[14.5px] leading-[1.5] text-[#24384d] line-clamp-3">{front.x.c.brief}</p>}
+        </button>
+      </div>
+      <div className="mt-3 flex items-center gap-3">
+        <button onClick={() => onSpots(front.j)} className="h-11 px-5 shrink-0 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium flex items-center gap-2" data-testid="space-spots"><Play className="w-4 h-4 fill-current" />Watch {cards.length} {cards.length === 1 ? "Spot" : "Spots"}</button>
+        <p className="text-[13px] text-white/55 leading-snug min-w-0">{month} first, then earlier issues.</p>
+      </div>
+      {!compact && cards.length > 1 && (
+        <ul className="mt-4 hidden [@media(min-height:860px)]:block border-t border-white/10" data-testid="space-next-list">
+          {cards.slice(1, 4).map(({ x, j }) => (
+            <li key={x.key}><button onClick={() => onSpots(j)} className="w-full py-2.5 border-b border-white/[0.07] text-left text-[14px] text-white/75 hover:text-white flex items-center gap-3"><span className="line-clamp-1 flex-1">{x.c.headline}</span><ChevronRight className="w-4 h-4 shrink-0 text-white/40" /></button></li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+  if (compact) return <section aria-label="Your space" className="pb-2" data-testid="space">{head}{preview}</section>;
+  return (
+    <section aria-label="Your space" className="rounded-3xl bg-[#11253c] border border-[rgba(157,184,212,0.2)] px-6 pt-5 pb-5" data-testid="space">
+      {head}{preview}
+    </section>
+  );
+}
+
+/* The Spots tab: the reader's Spots, one a screen, from this month back through the issues. */
+function SpotsTab({ slug, lib, items, profile, who, start = 0, inline = true, onOpen, onAsk, onJoin, onTune, onSide, onAt = null }) {
+  const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
+  const picked = useMemo(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } }, [slug]);
+  const hasInd = theirs.length > 0 || !!picked || profile?.describes === "adviser";
+  const known = !!who;
+  const keyNote = [profile?.describes, ...(profile?.industries || []), profile?.edition, profile?.organisation, profile?.name].join("|");
+  const { blocks, busy, more } = useSpace(slug, lib, hasInd ? items : [], keyNote, known, theirs.length ? "" : picked);
+  const meta = (fid) => items.find((i) => i.flipbook_id === fid);
+  const belt = useMemo(() => beltOf(blocks, meta, known), [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
+  const first = blocks[0];
+  const firm = shortName(lib.brand?.name) || "SDU";
+  // keep fetching older issues as the reader nears the end of what's loaded
+  const [at, setAt] = useState(start);
+  useEffect(() => { if (belt.length && at >= belt.length - 3) more(); }, [at, belt.length, more]);
+  useEffect(() => { onAt?.(at); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
+  const empty = (title, text, btn, onClick) => (
+    <div className="h-full grid place-items-center px-6 text-center" data-testid="spots-empty">
+      <div className="max-w-sm">
+        <Play className="w-7 h-7 mx-auto text-[color:var(--mist)]" />
+        <p className="mt-4 text-[24px] font-light leading-snug">{title}</p>
+        <p className="mt-2 text-[15px] text-white/65 leading-relaxed">{text}</p>
+        {btn && <button onClick={onClick} className="mt-5 h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">{btn}</button>}
+      </div>
+    </div>
+  );
+  if (!lib.ask_ai) return empty("Spots are on their way", `Short cards from every issue, written by ${firm} for your line of work.`, null);
+  if (!hasInd || first?.status === "pick") return empty("Spots for your line of work", `Tell us what you do and ${firm} writes each update as a short Spot for you: what changed, and what's worth checking.`, "Choose your industry", onTune);
+  if (!first || first.status === "preparing") return <div className="h-full grid place-items-center px-6 text-center" data-testid="spots-waiting"><div><Loader2 className="w-6 h-6 mx-auto animate-spin text-[color:var(--mist)]" /><p className="mt-4 text-[17px] font-light">{firm} is writing your Spots</p><p className="mt-1 text-[14px] text-white/55">The first time takes about a minute.</p></div></div>;
+  if (!belt.length) return empty("Nothing new right now", "The next issue brings new Spots.", null);
+  return <SpotsAt slug={slug} lib={lib} belt={belt} start={start} adviser={first?.describes === "adviser"} busy={busy} inline={inline} onAt={setAt} onOpen={onOpen} onAsk={onAsk} onJoin={onJoin} onSide={onSide} />;
+}
+function SpotsAt({ belt, onAt, busy, ...rest }) {
+  return <Spots spots={belt} {...rest} onClose={() => {}} onIndex={onAt} />;
+}
+
+/* A carousel of cards: a stack that swipes up on a phone, a curved belt that drifts along on a
+   laptop. Used on My desk for the cards a reader kept. */
+function CardBelt({ slug, lib, items, belt, groups, compact = false, adviser = false, autoplay = true, sideways = true, onOpen, onAsk = null, onJoin = () => {}, more = null, busy = false }) {
+  const desk = useDesk();
+  const meta = (fid) => items.find((i) => i.flipbook_id === fid);
+  const firm = shortName(lib.brand?.name) || "us";
+  const n = belt.length;
+  const [spotsAt, setSpotsAt] = useState(null);
+  const [pos, setPos] = useState(0);
+  const [target, setTarget] = useState(0);
+  const [playing, setPlaying] = useState(autoplay);
+  const [hover, setHover] = useState(false);
+  const drag = useRef(null);
+  const stage = useRef(null);
+  const posRef = useRef(0);
+  posRef.current = pos;
+  // a sideways swipe slides the front card left and shows Share beside it
+  const [peek, setPeek] = useState(false);
+  const [slide, setSlide] = useState(0);
+  const slideRef = useRef(0);
+  slideRef.current = slide;
+  useEffect(() => { setPeek(false); setSlide(0); }, [target]);
+  useEffect(() => { if (!peek) return undefined; const t = setTimeout(() => { setPeek(false); setSlide(0); }, 6000); return () => clearTimeout(t); }, [peek]);
+  
+  // ease toward the target card
+  useEffect(() => {
+    if (Math.abs(pos - target) < 0.002 || drag.current?.moved) { if (pos !== target && !drag.current?.moved) setPos(target); return undefined; }
+    if (reduceMotion()) { setPos(target); return undefined; }
+    const f = requestAnimationFrame(() => setPos((p) => { const step = (target - p) * 0.2; return Math.abs(step) < 0.004 ? target : p + step; }));
+    return () => cancelAnimationFrame(f);
+  }, [pos, target]);
+  // drift along by itself on a laptop, unless paused, hovered or the reader prefers no motion
+  useEffect(() => {
+    if (compact || !playing || hover || n < 2 || reduceMotion()) return undefined;
+    const t = setInterval(() => { if (!drag.current) setTarget((x) => Math.round(x) + 1); }, 6000);
+    return () => clearInterval(t);
+  }, [compact, playing, hover, n]);
+  const cur = n ? ((Math.round(target) % n) + n) % n : 0;
+  // keep the belt fed: near the end of what's loaded, fetch the issue before
+  useEffect(() => { if (more && n && cur >= n - 3) more(); }, [cur, n, more]);
+  const go = (d) => setTarget((x) => Math.round(x) + d);
+  const circ = (x) => { let d = ((x % n) + n) % n; if (compact ? d > n - 1.5 : d > n / 2) d -= n; return d; };
+  const onKey = (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); go(1); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); go(-1); }
+  };
+  const down = (e) => { if (e.button !== 0 || e.target.closest("button,a")) return; drag.current = { x: e.clientX, y: e.clientY, p: posRef.current, moved: false, side: false, peek }; };
+  const move = (e) => {
+    const g = drag.current; if (!g) return;
+    const dx = e.clientX - g.x;
+    // the first few pixels decide the gesture. Share wins the doubt: anything that leans sideways,
+    // even a rough diagonal, slides the card for Share; only a clearly upright swipe changes the card.
+    if (compact && sideways && !g.moved && !g.side) {
+      const ax = Math.abs(dx), ay = Math.abs(e.clientY - g.y);
+      if (Math.max(ax, ay) < 8) return;
+      if (ay < ax * 1.7) { g.side = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+    }
+    const dt = Math.max(1, e.timeStamp - (g.lt ?? e.timeStamp - 16));
+    g.vy = (e.clientY - (g.ly ?? g.y)) / dt; g.vx = (e.clientX - (g.lx ?? g.x)) / dt; g.ly = e.clientY; g.lx = e.clientX; g.lt = e.timeStamp;
+    if (g.side) { setSlide(Math.max(0, Math.min(SHARE_W, (g.peek ? SHARE_W : 0) + dx))); return; }
+    const d = compact ? e.clientY - g.y : e.clientX - g.x;
+    if (!g.moved && Math.abs(d) > 6) { g.moved = true; e.currentTarget.setPointerCapture?.(e.pointerId); }
+    if (g.moved) { const p = g.p - d / (compact ? 380 : 250); setPos(p); setTarget(p); }
+  };
+  const up = () => {
+    const g = drag.current; drag.current = null;
+    if (g?.side) {
+      // a short or quick push is enough: right opens Share, left puts it away
+      const flick = Math.abs(g.vx || 0) > 0.25 ? Math.sign(g.vx) : 0;
+      const open = flick ? flick > 0 : g.peek ? slideRef.current > SHARE_W * 0.7 : slideRef.current > SHARE_W * 0.3;
+      setPeek(open); setSlide(open ? SHARE_W : 0); return;
+    }
+    if (g && !g.moved && g.peek) { setPeek(false); setSlide(0); return; } // a tap on the card puts Share away
+    if (!g || !g.moved) return;
+    setPeek(false); setSlide(0);
+    const dp = posRef.current - g.p;
+    if (compact) {
+      // a quick flick moves on even if short; a slow drag past a fifth of a card does too.
+      // Pulling the first card down hands the gesture back to the page, which glides to the top.
+      const flick = Math.abs(g.vy || 0) > 0.35 ? -Math.sign(g.vy) : 0;
+      const dir = flick || (Math.abs(dp) > 0.12 ? Math.sign(dp) : 0);
+      if (dir < 0 && Math.round(g.p) <= 0) { setTarget(0); return; }
+      setTarget(Math.round(g.p) + dir);
+      return;
+    }
+    setTarget(Math.round(posRef.current));
+  };
+  const wheelAt = useRef(0);
+  const onWheel = (e) => {
+    if (compact) return;
+    const v = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0; // sideways only, so the page still scrolls
+    if (Math.abs(v) < 4 || Date.now() - wheelAt.current < 380) return;
+    wheelAt.current = Date.now(); go(v > 0 ? 1 : -1);
+  };
+  const kept = (c, it) => desk.items.find((d) => d.kind === "card" && d.flipbook_id === it?.flipbook_id && d.title === c.headline);
+  const [sharing, setSharing] = useState(false);
+  const share = async (c, it) => {
+    if (sharing) return;
+    setSharing(true);
+    try { const r = await shareInsight({ slug, lib, c, it }); if (r === "downloaded") toast.success("Insight card saved as an image"); }
+    catch { toast.error("Couldn't make the card just now"); }
+    finally { setSharing(false); setPeek(false); setSlide(0); }
+  };
+  const keep = async (c, it) => {
+    const k = kept(c, it);
+    if (k) { desk.remove(k.id); return; }
+    await desk.add({ kind: "card", flipbook_id: it.flipbook_id, page: c.page ?? 0, title: c.headline, a: c.brief, act: c.act || "" }, "Kept on your desk");
+  };
+
   const cardBody = (x, front) => {
     if (x.kind === "station") {
       return (
         <div className="h-full flex flex-col gap-3 text-white">
           {x.it?.thumb && <img src={fileUrl(x.it.thumb)} alt="" className="w-[96px] rounded-[3px] shadow-[0_16px_30px_-12px_rgba(0,0,0,0.9)]" />}
-          <p className="text-[21px] font-light leading-snug">From {x.label}, still worth your time</p>
-          <p className="text-[14px] text-white/70 leading-relaxed">{x.count} {x.count === 1 ? "update" : "updates"} from that issue that matter most to you.</p>
+          <p className="text-[21px] font-light leading-snug">{x.title || `From ${x.label}, still worth your time`}</p>
+          <p className="text-[14px] text-white/70 leading-relaxed">{x.sub || `${x.count} ${x.count === 1 ? "update" : "updates"} from that issue that matter most to you.`}</p>
           <p className="mt-auto text-[12.5px] text-[color:var(--mist)]">They keep coming as you move along</p>
         </div>
       );
@@ -2240,7 +2419,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
               <button onClick={() => keep(c, it)} tabIndex={front ? 0 : -1} aria-pressed={!!k} className={`h-9 px-3.5 rounded-full border text-[13px] flex items-center gap-1.5 ${k ? "bg-[color:var(--navy)] text-white border-transparent" : "border-[rgba(32,66,98,0.3)] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]"}`} data-testid="space-keep">
                 {k ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}{k ? "Kept" : "Keep"}
               </button>
-              {onAsk && <button onClick={onAsk} tabIndex={front ? 0 : -1} className="h-9 px-3 rounded-full text-[13px] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]">Ask {firm}</button>}
+              {onAsk && <button onClick={() => onAsk({ headline: c.headline, brief: c.brief || "", it, page: c.page ?? 0 })} tabIndex={front ? 0 : -1} className="h-9 px-3 rounded-full text-[13px] text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]">Ask {firm}</button>}
               {!compact && <button onClick={() => share(c, it)} disabled={sharing} tabIndex={front ? 0 : -1} className="h-9 w-9 rounded-full grid place-items-center text-[color:var(--navy)] hover:bg-[rgba(32,66,98,0.06)]" aria-label="Share as an insight card" title="Share as an insight card" data-testid="space-share-btn">{sharing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}</button>}
               <button onClick={() => onOpen(it, c.page)} onMouseEnter={() => prefetch(it)} tabIndex={front ? 0 : -1} className="ml-auto h-9 px-2 text-[13px] font-medium text-[color:var(--navy)] hover:underline underline-offset-4" data-testid="space-read">Read it →</button>
             </div>
@@ -2251,45 +2430,19 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   };
   const skin = (x) => (x.kind === "station" || x.kind === "join" ? "bg-[color:var(--navy)] text-white" : x.kind === "aside" ? "bg-[#dfe6ee] text-[color:var(--ink)]" : "bg-[color:var(--paper)] text-[color:var(--ink)]");
 
-  const shelfRow = (
-    <div className={`${compact ? "mx-4" : ""} mt-4 pt-3 border-t border-white/10 flex items-end gap-5 lg:hidden`} data-testid="space-shelf">
-      <div className="shrink-0">
-        <p className="text-[14.5px]">Your space so far</p>
-        <p className="text-[12.5px] text-white/60 mt-0.5">{desk.ok ? `${keptCards.length} kept · ${desk.items.filter((d) => d.kind === "note").length} notes · ${desk.items.filter((d) => d.kind === "answer").length} answers` : "Keep a card and it stays here, month by month"}</p>
-      </div>
-      <div className="flex-1 flex justify-end items-end gap-3.5 min-w-0 overflow-hidden">
-        {shelf.map(({ it, n: k }) => (
-          <button key={it.flipbook_id} onClick={desk.open} className="flex flex-col items-center gap-1 group" title={`${k} kept from ${issueName(it)}`}>
-            <span className="flex flex-col-reverse gap-[2px]">{Array.from({ length: Math.min(k, 8) }).map((_, i) => <span key={i} className="block w-8 h-[5px] rounded-[2px] bg-[color:var(--mist)] group-hover:bg-white" />)}</span>
-            <span className="lib-cond text-[11.5px] text-white/55">{monthOf(it).slice(0, 3)}</span>
-          </button>
-        ))}
-        {!desk.ok && <button onClick={onJoin} className="text-[13px] text-[color:var(--mist)] hover:text-white">Register free →</button>}
-      </div>
-    </div>
-  );
-
-  const loadingCard = (
-    <div className={`${compact ? "mx-4" : "mx-auto max-w-[420px]"} rounded-2xl border border-white/10 bg-white/[0.04] p-5`} data-testid="space-waiting" aria-live="polite">
-      <p className="text-[15px] flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin text-[color:var(--mist)]" />{firm} is writing your {month} cards</p>
-      <p className="mt-1 text-[13px] text-white/55">The first time takes about a minute. You can start reading meanwhile.</p>
-      <div className="mt-4 space-y-2" aria-hidden="true">{[88, 72, 80].map((w, i) => <span key={i} className="block h-2 rounded-full bg-white/10 animate-pulse" style={{ width: `${w}%`, animationDelay: `${i * 150}ms` }} />)}</div>
-    </div>
-  );
-
+  const rail = groups;
+  const curBlock = belt[cur]?.bi ?? 0;
+  const spotsLayer = spotsAt !== null && <Spots slug={slug} lib={lib} spots={belt} start={spotsAt} adviser={adviser} onOpen={(it, pg) => { setSpotsAt(null); onOpen(it, pg); }} onAsk={onAsk} onJoin={() => { setSpotsAt(null); onJoin(); }} onClose={() => setSpotsAt(null)} />;
   if (compact) {
-    // phone: a stack of cards; swipe up for the next one
     return (
-      <section ref={snapRef} aria-label="Your space" className="pb-2" data-testid="space">
-        {head}
-        {spotsAt !== null && <Spots slug={slug} lib={lib} spots={belt} start={spotsAt} adviser={adviser} onOpen={(it, pg) => { setSpotsAt(null); onOpen(it, pg); }} onAsk={onAsk} onJoin={() => { setSpotsAt(null); onJoin(); }} onClose={() => setSpotsAt(null)} />}
-        <div className="px-4 pt-3 flex items-center gap-1.5 lib-cond text-[13px] overflow-x-auto lib-noscroll">
-          {rail.map((b, i) => <button key={b.fid} onClick={() => { const j = belt.findIndex((x) => x.bi === i); if (j >= 0) setTarget(j); }} className={`shrink-0 h-7 px-3 rounded-full ${i === curBlock ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.08] text-white/70"}`}>{i === 0 ? monthOf(meta(b.fid)) : monthOf(meta(b.fid)).slice(0, 3)}</button>)}
-          {n > 0 && <span className="ml-auto shrink-0 text-white/55 tabular-nums" aria-live="polite">{cur + 1} of {n}{busy ? "+" : ""}</span>}
+      <section aria-label="Kept cards" data-testid="card-belt">
+        {spotsLayer}
+        <div className="pt-1 flex items-center gap-1.5 lib-cond text-[13px] overflow-x-auto lib-noscroll">
+          {rail.map((b, i) => <button key={b.fid} onClick={() => { const j = belt.findIndex((x) => x.bi === i); if (j >= 0) setTarget(j); }} className={`shrink-0 h-7 px-3 rounded-full ${i === curBlock ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.08] text-white/70"}`}>{monthOf(meta(b.fid)).slice(0, 3)} {yearOf(meta(b.fid)).slice(2)}</button>)}
+          {n > 0 && <span className="ml-auto shrink-0 text-white/55 tabular-nums" aria-live="polite">{cur + 1} of {n}</span>}
         </div>
-        {waiting ? <div className="pt-6">{loadingCard}</div> : (
           <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={onKey} tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Swipe up for the next one."
-            className="relative h-[474px] mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: "none" }} data-testid="space-reel">
+            className="relative h-[474px] -mx-4 mt-1 overflow-hidden select-none focus:outline-none" style={{ perspective: "900px", touchAction: sideways ? "none" : "pan-x" }} data-testid="space-reel">
             {belt.map((x, i) => {
               const d = circ(i - pos); const a = Math.abs(d); const gone = d < 0;
               if (a > 3.2) return null;
@@ -2315,26 +2468,21 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
               );
             })()}
           </div>
-        )}
-        {!waiting && n > 1 && (
-          <div className="px-4 pt-1 flex justify-center">
-            <button onClick={() => setSpotsAt(cur)} className="h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium flex items-center gap-2 shadow-[0_12px_30px_-12px_rgba(0,0,0,0.8)]" data-testid="space-spots"><Play className="w-4 h-4 fill-current" />Open as {firm} Spots</button>
+        {n > 1 && (
+          <div className="pt-1 flex justify-center">
+            <button onClick={() => setSpotsAt(cur)} className="h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium flex items-center gap-2" data-testid="belt-spots"><Play className="w-4 h-4 fill-current" />Open as Spots</button>
           </div>
         )}
       </section>
     );
   }
-
-  // laptop and tablet: a curved belt that drifts along
   return (
-    <section aria-label="Your space" className="rounded-3xl bg-[#11253c] border border-[rgba(157,184,212,0.2)] px-6 pt-5 pb-4 overflow-hidden" data-testid="space">
-      {head}
-      {spotsAt !== null && <Spots slug={slug} lib={lib} spots={belt} start={spotsAt} adviser={adviser} onOpen={(it, pg) => { setSpotsAt(null); onOpen(it, pg); }} onAsk={onAsk} onJoin={() => { setSpotsAt(null); onJoin(); }} onClose={() => setSpotsAt(null)} />}
-      {waiting ? <div className="py-8">{loadingCard}</div> : (
+    <section aria-label="Kept cards" data-testid="card-belt">
+      {spotsLayer}
         <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel} onKeyDown={onKey}
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}
           tabIndex={0} role="region" aria-roledescription="carousel" aria-label="Your cards. Use the arrow keys to move along."
-          className="relative -mx-6 mt-3 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(320px, calc(100vh - 420px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
+          className="relative -mx-6 mt-1 overflow-hidden select-none cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--mist)]" style={{ height: "clamp(320px, calc(100vh - 420px), 450px)", perspective: "1300px", touchAction: "pan-y" }} data-testid="space-belt">
           <div aria-hidden="true" className="absolute -left-[20%] -right-[20%] -bottom-10 h-[150px] origin-bottom"
             style={{ transform: "rotateX(74deg)", backgroundColor: "rgba(157,184,212,0.05)", backgroundImage: "repeating-linear-gradient(90deg, rgba(157,184,212,0.22) 0 2px, transparent 2px 54px)", backgroundPositionX: `${(-pos * 250).toFixed(1)}px` }} />
           {belt.map((x, i) => {
@@ -2350,10 +2498,9 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
             );
           })}
         </div>
-      )}
-      {!waiting && n > 0 && (
+      {n > 0 && (
         <div className="flex items-center gap-3 mt-1">
-          <button onClick={() => setSpotsAt(cur)} className="h-10 px-4 shrink-0 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-1.5" title={`Open as ${firm} Spots`} data-testid="space-spots"><Play className="w-3.5 h-3.5 fill-current" />Spots</button>
+          <button onClick={() => setSpotsAt(cur)} className="h-10 px-4 shrink-0 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-1.5" title="Open as Spots" data-testid="belt-spots"><Play className="w-3.5 h-3.5 fill-current" />Spots</button>
           <button onClick={() => go(-1)} aria-label="Previous card" className="w-10 h-10 shrink-0 grid place-items-center rounded-full bg-white/10 hover:bg-white/20" data-testid="space-prev"><ChevronLeft className="w-[18px] h-[18px]" /></button>
           <div className="flex-1 min-w-0 flex justify-center gap-4 lib-cond text-[12.5px] overflow-hidden">
             {rail.map((b, i) => {
@@ -2371,7 +2518,6 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
           <button onClick={() => go(1)} aria-label="Next card" className="w-10 h-10 shrink-0 grid place-items-center rounded-full bg-white text-[color:var(--ink)]" data-testid="space-next"><ChevronRight className="w-[18px] h-[18px]" /></button>
         </div>
       )}
-      {shelfRow}
     </section>
   );
 }
@@ -2564,16 +2710,18 @@ function tourStops(lib, phone, describes) {
   const firm = shortName(lib.brand?.name) || "the firm";
   const act = describes === "adviser" ? "what to tell your clients" : "what is worth checking";
   if (phone) return [
-    ["space-reel", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Open them as ${firm} Spots and swipe up, one at a time.`],
+    ["space-front", "Your space", `Written for you by ${firm}. Each Spot says what an update means for you and ${act}.`],
+    ["nav-spots", "Spots", "All your Spots, one a screen. Swipe up for the next; swipe sideways to change tabs."],
     ["ask-bubble", `Ask ${firm}`, "This bubble is always here. Ask anything across every issue; answers point to the page."],
-    ["nav-desk", "My desk", "Everything you keep: cards, pages, notes and answers."],
+    ["nav-desk", "My desk", "Everything you keep: Spots, pages, notes and answers."],
     ["profile-open", "Your profile", "Change what your space follows. Replay this tour from here."],
   ];
   return [
     ["tab-home", "This month", "The latest issue always opens here first, the day it is out."],
-    ["space-belt", "Your space", `Written for you by ${firm}. Each card says what an update means for you and ${act}. Earlier issues keep coming along the belt, and every card you keep builds your space.`],
+    ["space-front", "Your space", `Written for you by ${firm}. Each Spot says what an update means for you and ${act}.`],
+    ["tab-spots", "Spots", "All your Spots, one a screen, from this month back through earlier issues. Scroll or use the arrow keys."],
     ["tab-ask|ask-pill", `Ask ${firm}`, "Ask anything across every issue. Each answer points to the page it comes from."],
-    ["tab-desk", "My desk", "Everything you keep lives here: cards, saved pages, private notes and answers, on any device you sign in on."],
+    ["tab-desk", "My desk", "Everything you keep lives here: Spots, saved pages, private notes and answers, on any device you sign in on."],
     ["profile-open", "Your profile", "Change your industries, topics and who you read for. You can take this tour again from here."],
   ];
 }
@@ -2756,10 +2904,43 @@ function DeviceLink({ slug }) {
   );
 }
 
-function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
+const DESK_TABS = ["cards", "saved", "answers"];
+function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword, onEdge = null }) {
   const desk = useDesk();
   const [tab, setTab] = useState(() => (desk.items.some((d) => d.kind === "card") ? "cards" : "saved"));
   const [editing, setEditing] = useState(null); // { id, text }
+  // a sideways swipe moves between Spots, Pages and Answers; the list follows the finger and slides.
+  // Past the first tab it hands over to the tabs behind My desk.
+  const list = useRef(null);
+  const sw = useRef(null);
+  const slideTab = (to, dir) => {
+    const el = list.current; const w = el?.clientWidth || 400;
+    if (!el || reduceMotion()) { setTab(to); return; }
+    el.style.transition = "transform 160ms cubic-bezier(0.4, 0, 1, 1), opacity 160ms"; el.style.transform = `translate3d(${dir === "left" ? -w * 0.6 : w * 0.6}px,0,0)`; el.style.opacity = "0";
+    setTimeout(() => {
+      tick(6); setTab(to); el.scrollTop = 0;
+      el.style.transition = "none"; el.style.transform = `translate3d(${dir === "left" ? w * 0.6 : -w * 0.6}px,0,0)`;
+      requestAnimationFrame(() => requestAnimationFrame(() => { el.style.transition = "transform 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms"; el.style.transform = ""; el.style.opacity = ""; setTimeout(() => { el.style.transition = ""; }, 340); }));
+    }, 160);
+  };
+  const tStart = (e) => { if (e.touches.length !== 1 || editing || ownsSideways(e.target, list.current)) { sw.current = null; return; } const t = e.touches[0]; sw.current = { x: t.clientX, y: t.clientY, at: Date.now(), side: false, gone: false, dx: 0 }; };
+  const tMove = (e) => {
+    const g = sw.current; if (!g || g.gone) return;
+    const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g.side) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { g.gone = true; return; } if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.5) g.side = true; else return; }
+    const i = DESK_TABS.indexOf(tab) + (dx < 0 ? 1 : -1);
+    g.dx = (i >= 0 && i < DESK_TABS.length) || (i < 0 && onEdge) ? dx : dx * 0.25;
+    if (list.current) { list.current.style.transition = "none"; list.current.style.transform = `translate3d(${g.dx}px,0,0)`; }
+  };
+  const tEnd = (e) => {
+    const g = sw.current; sw.current = null; if (!g || g.gone || !g.side) return;
+    const t = e.changedTouches[0], dx = t.clientX - g.x, ms = Date.now() - g.at, el = list.current;
+    const far = Math.abs(dx) > (el?.clientWidth || 400) * 0.28 || (Math.abs(dx) > 60 && ms < 450);
+    const i = DESK_TABS.indexOf(tab) + (dx < 0 ? 1 : -1);
+    if (far && i >= 0 && i < DESK_TABS.length) { slideTab(DESK_TABS[i], dx < 0 ? "left" : "right"); return; }
+    if (far && i < 0 && onEdge) { if (el) { el.style.transition = ""; el.style.transform = ""; } onEdge("right"); return; }
+    if (el) { el.style.transition = "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)"; el.style.transform = ""; setTimeout(() => { el.style.transition = ""; }, 280); }
+  };
   useEffect(() => { const k = (e) => e.key === "Escape" && !editing && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose, editing]);
   const meta = (fid) => lib.items.find((i) => i.flipbook_id === fid);
   // a saved page and its note sit together
@@ -2779,10 +2960,24 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
   const answers = desk.items.filter((d) => d.kind === "answer");
   const cards = desk.items.filter((d) => d.kind === "card" && meta(d.flipbook_id));
   const first = (profile?.name || "").split(" ")[0];
+  const narrowDesk = typeof window !== "undefined" && window.innerWidth < 768;
+  // the kept Spots as a carousel: newest issue first, each earlier issue behind a station card
+  const keptBelt = useMemo(() => {
+    const by = new Map();
+    cards.forEach((d) => { const l = by.get(d.flipbook_id) || []; l.push(d); by.set(d.flipbook_id, l); });
+    const groups = [...by.keys()].map((fid) => ({ fid, it: meta(fid) })).sort((a, b) => (b.it?.date || "").localeCompare(a.it?.date || ""));
+    const belt = [];
+    groups.forEach((g, bi) => {
+      const list = by.get(g.fid);
+      if (bi > 0) belt.push({ kind: "station", key: `st-${g.fid}`, bi, it: g.it, label: issueName(g.it), title: `Kept from ${issueName(g.it)}`, sub: `${list.length} ${list.length === 1 ? "Spot" : "Spots"} you kept from that issue.` });
+      list.forEach((d) => belt.push({ kind: "card", key: d.id, bi, it: g.it, c: { headline: d.title, brief: d.a, act: d.act, page: d.page ?? 0, section: "" } }));
+    });
+    return { belt, groups };
+  }, [desk.items, lib]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="My desk" data-testid="desk-panel">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/70 backdrop-blur-[2px] cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <aside className="lib-solid lib-desk-aside relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
+      <aside className={`lib-solid lib-desk-aside relative h-full ${tab === "cards" && cards.length && !narrowDesk ? "w-[min(760px,100%)]" : "w-[min(440px,100%)]"} transition-[width] duration-300 flex flex-col rounded-l-3xl`}>
         <div className="p-6 pb-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -2792,12 +2987,12 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
             <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
           </div>
           <div className="mt-4 flex gap-1 p-1 rounded-full bg-black/25" role="tablist">
-            {[["cards", `Cards ${cards.length || ""}`], ["saved", `Pages ${pages.length || ""}`], ["answers", `Answers ${answers.length || ""}`]].map(([k, l]) => (
-              <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex-1 h-8 rounded-full text-[13px] ${tab === k ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`}>{l}</button>
+            {[["cards", `Spots ${cards.length || ""}`], ["saved", `Pages ${pages.length || ""}`], ["answers", `Answers ${answers.length || ""}`]].map(([k, l]) => (
+              <button key={k} role="tab" aria-selected={tab === k} onClick={() => { if (k !== tab) slideTab(k, DESK_TABS.indexOf(k) > DESK_TABS.indexOf(tab) ? "left" : "right"); }} className={`flex-1 h-8 rounded-full text-[13px] ${tab === k ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`}>{l}</button>
             ))}
           </div>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto lib-scroll px-6 pb-4 space-y-2.5">
+        <div ref={list} onTouchStart={tStart} onTouchMove={tMove} onTouchEnd={tEnd} onTouchCancel={tEnd} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden lib-scroll px-6 pb-4 space-y-2.5" data-testid="desk-list">
           {tab === "saved" && (pages.length === 0
             ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Pages you save, notes you write and passages you highlight appear here. While reading, use <Bookmark className="inline w-3.5 h-3.5 -mt-0.5" /> to save a page, <StickyNote className="inline w-3.5 h-3.5 -mt-0.5" /> to add a note, or select text in Read as text to highlight it.</p>
             : pages.map((x) => {
@@ -2849,24 +3044,9 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword }) {
               );
             }))}
           {tab === "cards" && (cards.length === 0
-            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Cards you keep from your space appear here. Tap Keep on any card.</p>
-            : cards.map((d) => {
-              const it = meta(d.flipbook_id);
-              return (
-                <div key={d.id} className="rounded-2xl bg-white/[0.05] border border-white/[0.08] p-3.5" data-testid="desk-card">
-                  <button onClick={() => { onOpen(it, d.page ?? 0); onClose(); }} className="w-full text-left">
-                    <span className="lib-cond block text-[12px] text-white/50">{issueName(it)}, page {(d.page ?? 0) + 1}</span>
-                    <span className="block text-[15px] text-white/90 leading-snug hover:text-white">{d.title}</span>
-                  </button>
-                  {d.a && <p className="mt-1.5 text-[13.5px] text-white/70 leading-relaxed">{d.a}</p>}
-                  {d.act && <p className="mt-2 text-[13px] text-white/75 pl-3 border-l-2 border-[rgba(157,184,212,0.6)]">{d.act}</p>}
-                  <div className="mt-2 flex items-center gap-3 text-[12px] text-white/45">
-                    <span className="flex-1">Kept {fmtDate((d.created_at || "").slice(0, 10))}</span>
-                    <button onClick={() => desk.remove(d.id)} className="flex items-center gap-1 hover:text-white"><Trash2 className="w-3.5 h-3.5" />Remove</button>
-                  </div>
-                </div>
-              );
-            }))}
+            ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Spots you keep appear here, issue by issue. Tap Keep on any Spot.</p>
+            : <CardBelt slug={slug} lib={lib} items={lib.items} belt={keptBelt.belt} groups={keptBelt.groups} compact={narrowDesk} autoplay={false} sideways={false}
+                onOpen={(it, p) => { onOpen(it, p ?? 0); onClose(); }} />)}
           {tab === "answers" && (answers.length === 0
             ? <p className="text-[14px] text-white/55 leading-relaxed pt-4">Answers you keep from Ask appear here, with their sources. After Ask answers you, tap "Keep on my desk" under the answer.</p>
             : answers.map((d) => (
@@ -3492,41 +3672,96 @@ function ReaderBell({ slug, items, onOpen }) {
 /* Phone: a clean sideways swipe moves between the four places, the way photo apps move between tabs.
    A swipe that starts on something that moves sideways by itself (cards, shelves, the belt, a
    field, a sheet) stays with that thing. */
-const TAB_ORDER = ["home", "issues", "desk"];
-function ownsSideways(el) {
-  for (let n = el; n && n !== document.body; n = n.parentElement) {
+const TAB_ORDER = ["home", "spots", "issues", "desk"];
+function ownsSideways(el, root = document.body) {
+  for (let n = el; n && n !== root; n = n.parentElement) {
     if (n.matches?.("input, textarea, select, [contenteditable=true]")) return true;
-    if (n.getAttribute?.("role") === "dialog" && !n.matches("[data-testid=ask-chat], [data-testid=desk-panel]")) return true;
+    if (n.getAttribute?.("role") === "dialog" && !n.matches("[data-testid=ask-chat]")) return true; // My desk handles its own swipes
     const cs = getComputedStyle(n);
     if (cs.touchAction === "none" || cs.touchAction === "pan-y") return true;
     if ((cs.overflowX === "auto" || cs.overflowX === "scroll") && n.scrollWidth > n.clientWidth + 2) return true;
   }
   return false;
 }
-function useTabSwipe(on, current, go) {
+/* Phone: a clean sideways swipe changes tab, and the page moves with the finger: it follows the
+   swipe, slides off, and the next tab slides in from the other side. */
+function useTabSwipe(on, current, go, paneRef) {
   const cur = useRef(current); cur.current = current;
   const goRef = useRef(go); goRef.current = go;
+  const busy = useRef(false);
+  const ease = (el, t) => { el.style.transition = t; };
+  const slideTo = useCallback((to, dir, from = 0) => {
+    const el = paneRef.current;
+    if (!el || reduceMotion() || busy.current) { goRef.current(to, dir); return; }
+    busy.current = true;
+    const w = el.clientWidth || window.innerWidth;
+    const outTo = dir === "left" ? -w : w;
+    const leaving = cur.current !== "desk";
+    const enter = () => {
+      tick(6);
+      goRef.current(to, dir);
+      if (to === "desk") { ease(el, "none"); el.style.transform = ""; busy.current = false; return; }
+      ease(el, "none"); el.style.transform = `translate3d(${dir === "left" ? w : -w}px,0,0)`;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        ease(el, "transform 340ms cubic-bezier(0.16, 1, 0.3, 1)"); el.style.transform = "translate3d(0,0,0)";
+        setTimeout(() => { ease(el, ""); el.style.transform = ""; busy.current = false; }, 360);
+      }));
+    };
+    if (!leaving) { enter(); return; }
+    ease(el, "none"); el.style.transform = `translate3d(${from}px,0,0)`;
+    requestAnimationFrame(() => {
+      ease(el, `transform ${Math.round(120 + 120 * (1 - Math.abs(from) / w))}ms cubic-bezier(0.4, 0, 1, 1)`);
+      el.style.transform = `translate3d(${outTo}px,0,0)`;
+      setTimeout(enter, Math.round(130 + 120 * (1 - Math.abs(from) / w)));
+    });
+  }, [paneRef]);
   useEffect(() => {
     if (!on) return undefined;
     let st = null;
+    const next = (dx) => { const i = TAB_ORDER.indexOf(cur.current) + (dx < 0 ? 1 : -1); return i >= 0 && i < TAB_ORDER.length ? TAB_ORDER[i] : null; };
     const down = (e) => {
-      if (e.touches.length !== 1) { st = null; return; }
+      if (e.touches.length !== 1 || busy.current) { st = null; return; }
       const t = e.touches[0];
-      st = ownsSideways(e.target) ? null : { x: t.clientX, y: t.clientY, at: Date.now() };
+      st = ownsSideways(e.target) ? null : { x: t.clientX, y: t.clientY, at: Date.now(), side: false, gone: false };
+    };
+    const move = (e) => {
+      if (!st || st.gone) return;
+      const t = e.touches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
+      if (!st.side) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { st.gone = true; return; } // a scroll: leave it alone
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.5) st.side = true; else return;
+      }
+      const el = paneRef.current;
+      if (!el || cur.current === "desk") return;
+      const lim = next(dx) ? dx : dx * 0.25; // a little give at the ends
+      st.dx = lim;
+      ease(el, "none"); el.style.transform = `translate3d(${lim}px,0,0)`;
     };
     const up = (e) => {
-      if (!st) return;
-      const t = e.changedTouches[0], dx = t.clientX - st.x, dy = t.clientY - st.y, ms = Date.now() - st.at;
-      st = null;
-      if (ms > 700 || Math.abs(dx) < 80 || Math.abs(dy) > Math.abs(dx) * 0.4) return;
-      if (window.getSelection?.()?.toString()) return;
-      const i = TAB_ORDER.indexOf(cur.current) + (dx < 0 ? 1 : -1);
-      if (i >= 0 && i < TAB_ORDER.length) goRef.current(TAB_ORDER[i], dx < 0 ? "left" : "right");
+      const g = st; st = null;
+      if (!g || g.gone) return;
+      const t = e.changedTouches[0], dx = t.clientX - g.x, dy = t.clientY - g.y, ms = Date.now() - g.at;
+      const el = paneRef.current;
+      const back = () => { if (!el || !g.side) return; ease(el, "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)"); el.style.transform = "translate3d(0,0,0)"; setTimeout(() => { ease(el, ""); el.style.transform = ""; }, 280); };
+      const to = next(dx);
+      const w = el?.clientWidth || window.innerWidth;
+      const far = Math.abs(dx) > w * 0.28 || (Math.abs(dx) > 60 && ms < 450);
+      if (!to || !far || Math.abs(dy) > Math.abs(dx) * 0.5 || window.getSelection?.()?.toString()) { back(); return; }
+      slideTo(to, dx < 0 ? "left" : "right", g.dx || 0);
     };
     window.addEventListener("touchstart", down, { passive: true });
+    window.addEventListener("touchmove", move, { passive: true });
     window.addEventListener("touchend", up, { passive: true });
-    return () => { window.removeEventListener("touchstart", down); window.removeEventListener("touchend", up); };
-  }, [on]);
+    window.addEventListener("touchcancel", up, { passive: true });
+    return () => { window.removeEventListener("touchstart", down); window.removeEventListener("touchmove", move); window.removeEventListener("touchend", up); window.removeEventListener("touchcancel", up); };
+  }, [on, slideTo, paneRef]);
+  // a tab tapped in the bar slides the same way, so the order of the tabs is always felt
+  const tapTo = useCallback((to) => {
+    const a = TAB_ORDER.indexOf(cur.current), b = TAB_ORDER.indexOf(to);
+    if (a < 0 || b < 0 || a === b) { goRef.current(to); return; }
+    slideTo(to, b > a ? "left" : "right");
+  }, [slideTo]);
+  return { slideTo, tapTo };
 }
 
 /* Phone: Ask SDU sits outside the tabs as a floating bubble, the way assistants sit over an app.
@@ -3562,6 +3797,7 @@ function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, o
     <nav className="md:hidden fixed inset-x-0 z-[60] lib-bottombar border-t border-white/10 bg-[#0b1828]/95 backdrop-blur-md flex px-1"
       style={{ bottom: lift ? 68 : 0, paddingBottom: lift ? 0 : "env(safe-area-inset-bottom)" }} aria-label="Library sections" data-testid="bottom-bar">
       {tab("home", "This month", Newspaper, view === "home" && !askOn && !deskOn, () => onView("home"))}
+      {tab("spots", "Spots", SquarePlay, view === "spots" && !askOn && !deskOn, () => onView("spots"))}
       {tab("issues", "Issues", LibraryIcon, view === "issues" && !askOn && !deskOn, () => onView("issues"))}
       {tab("desk", "My desk", NotebookPen, deskOn, onDesk, deskCount)}
     </nav>
@@ -3581,6 +3817,7 @@ function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, childr
       <div className="relative px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
         {view === "home" && <div id="deck-tabs" className="absolute top-0 bottom-0 left-[calc(50%+20px)] flex items-center gap-7" />}
         {tab("home", "This month", view === "home", () => onView("home"))}
+        {tab("spots", "Spots", view === "spots", () => onView("spots"))}
         {tab("issues", "Past issues", view === "issues", () => onView("issues"))}
         {tab("ask", askLabel, false, onAsk)}
         {tab("desk", "My desk", false, onDesk, deskCount > 0 ? <span className="lib-cond text-[11.5px] min-w-[18px] h-[18px] px-1 rounded-full bg-[rgba(157,184,212,0.25)] text-white grid place-items-center">{deskCount}</span> : null)}
@@ -3661,7 +3898,7 @@ function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) 
 }
 
 /* For you and the industry briefs share one place, with a two-way switch once a reader has both. */
-function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onAsk = null, compact = false, narrow = false }) {
+function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onAsk = null, onSpots = () => {}, compact = false, narrow = false }) {
   const mine = useMine();
   const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
   const [picked, setPicked] = useState(() => { try { return localStorage.getItem(LENS_KEY(slug)) || ""; } catch { return ""; } });
@@ -3696,7 +3933,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
       {cur === "you" && hasTopics
         ? <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} onAsk={onAsk} onJoin={onJoin} compact={compact} narrow={narrow} switcher={inside ? sw : null} boxed={!!onLine} />
         : hasInd
-          ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} compact={compact} switcher={inside ? sw : null} />
+          ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} onSpots={onSpots} compact={compact} switcher={inside ? sw : null} />
           : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
       {!hasTopics && hasInd && !onLine && (
         <div className={`${pad} pt-3`}>
@@ -4658,7 +4895,10 @@ export default function Library({ embed = false }) {
   const [readPage, setReadPage] = useState(null);
   const [topic, setTopic] = useState("all");
   const [shelf, setShelf] = useState(() => params.get("shelf") || "");
-  const [view, setViewState] = useState(() => (params.get("view") === "issues" || (params.get("shelf") && !params.get("issue")) ? "issues" : "home")); // home | issues; a shelf link lands on Past issues
+  const [view, setViewState] = useState(() => (params.get("view") === "spots" ? "spots" : params.get("view") === "issues" || (params.get("shelf") && !params.get("issue")) ? "issues" : "home")); // home | spots | issues; a shelf link lands on Past issues
+  const [spotsFrom, setSpotsFrom] = useState(0);
+  const [spotsRun, setSpotsRun] = useState(0); // a new run of the Spots tab (tapping Spots again starts from the first)
+  const spotsLast = useRef(0); // where the reader left Spots, so coming back resumes there
   const [readOnce, setReadOnce] = useState(false); // finished an issue this visit
   const [leaving, setLeaving] = useState(false);
   const [subOpen, setSubOpen] = useState(false); // false | "subscribe" | "credentials"
@@ -4779,14 +5019,14 @@ export default function Library({ embed = false }) {
   const setView = (v) => {
     setViewState(v);
     if (v === "home") setFocus(null);
-    setParams((p) => { if (v === "issues") p.set("view", "issues"); else p.delete("view"); return p; }, { replace: true });
+    setParams((p) => { if (v === "issues" || v === "spots") p.set("view", v); else p.delete("view"); return p; }, { replace: true });
     browseRef.current?.scrollTo({ top: 0, behavior: "auto" });
   };
   // This month is always the monthly issue: other shelves (special editions, articles) live
   // under Past issues, so coming home from one of them goes back to the monthly shelf.
   const homeShelf = shelfList[0]?.id;
   useEffect(() => {
-    if (view === "home" && !open && homeShelf && curShelf !== homeShelf) pickShelf(homeShelf);
+    if ((view === "home" || view === "spots") && !open && homeShelf && curShelf !== homeShelf) pickShelf(homeShelf);
   }, [view, open, homeShelf, curShelf]); // eslint-disable-line react-hooks/exhaustive-deps
   const switcher = (dir, cls) => (shelfList.length > 1 ? <ShelfSwitcher key={curShelf} shelves={shelfList} current={curShelf} items={all} onPick={(id) => { pickShelf(id); if (open) { const first = all.find((i) => i.shelf === id); if (first) openIssue(first, 0); } }} dir={dir} className={cls} /> : null);
   const topics = useMemo(() => {
@@ -4801,7 +5041,8 @@ export default function Library({ embed = false }) {
   }, [items]);
   const shown = useMemo(() => (topic === "all" ? items : items.filter((it) => topicsOf(it).includes(topic))), [items, topic]);
 
-  const openSpot = useCallback(() => setSpot("open"), []);
+  const [askAbout, setAskAbout] = useState(null); // the Spot an Ask conversation started from
+  const openSpot = useCallback((a) => { setAskAbout(a && a.headline ? a : null); setSpot("open"); }, []);
   const closeSpot = useCallback(() => { setSpot((s) => (s ? "closing" : s)); setTimeout(() => setSpot((s) => (s === "closing" ? null : s)), 260); }, []);
   const toggleAsk = useCallback(() => {
     if (!open) return spot === "open" ? closeSpot() : openSpot();
@@ -4941,7 +5182,7 @@ export default function Library({ embed = false }) {
     // never opens over a half-made page; if the reader has no space at all, start anyway
     const t = setInterval(() => {
       n++;
-      const ready = findStop("space-reel") || findStop("space-belt");
+      const ready = findStop("space-front");
       const none = !findStop("space") && n > 10;
       if (ready || none || n > 225) { clearInterval(t); setTourWant(false); setTour(true); }
     }, 400);
@@ -4949,12 +5190,23 @@ export default function Library({ embed = false }) {
   }, [tourWant, tour, busyUi, view]);
   const endTour = useCallback(() => { setTour(false); try { localStorage.setItem(TOUR_KEY(slug), new Date().toISOString()); } catch { /* private mode */ } }, [slug]);
   const tabNow = spot ? "ask" : (deskOpen || deskJoin === "desk") ? "desk" : view;
-  useTabSwipe(mobile && !open && !spot && !!lib && !tour && !shareOf && !tune && !profileOpen, tabNow, (to) => {
-    if (to === "ask") { setDeskOpen(false); openSpot(); return; }
+  const swipe = useTabSwipe(mobile && !open && !spot && !!lib && !tour && !shareOf && !tune && !profileOpen, tabNow, (to) => {
     if (spot) closeSpot();
     if (to === "desk") { desk.open(); return; }
     setDeskOpen(false); if (deskJoin === "desk") setDeskJoin(false); setView(to);
-  });
+  }, browseRef);
+  const toSpots = (j = 0) => { setSpotsFrom(j); setSpotsRun((n) => n + 1); if (mobile) swipe.tapTo("spots"); else setView("spots"); };
+  // a tab: tapping the one you're on takes you to its top (or back to the first Spot); Spots resumes where you left it
+  const pickTab = (v) => {
+    if (spot) closeSpot();
+    if (v === view && !deskOpen && !spot) {
+      if (v === "spots") { setSpotsFrom(0); setSpotsRun((n) => n + 1); spotsLast.current = 0; }
+      else browseRef.current?.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" });
+      tick(6); return;
+    }
+    if (v === "spots") setSpotsFrom(spotsLast.current);
+    if (mobile) swipe.tapTo(v); else setView(v);
+  };
   if (error) return <div className="lib min-h-screen grid place-items-center px-6 text-center text-white/70">{error}</div>;
   if (!lib) return (
     <div className="lib min-h-screen grid place-items-center px-6 text-center" data-testid="library-loading">
@@ -5046,8 +5298,15 @@ export default function Library({ embed = false }) {
               </div>
             </main>
           ) : !open && mobile ? (
-            <main ref={browseRef} className={`min-h-0 overflow-y-auto lib-noscroll pb-24 transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`} data-testid="library-mobile">
-              {view === "home" ? (
+            <main ref={browseRef} className={`min-h-0 ${view === "spots" ? "overflow-hidden" : "overflow-y-auto pb-24"} lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`} data-testid="library-mobile">
+              {view === "spots" ? (
+                <div key="spots" className="h-full" style={{ paddingBottom: `calc(${listen ? 68 : 0}px + 56px + env(safe-area-inset-bottom))` }}>
+                  <div className="relative h-full">
+                    <SpotsTab key={spotsRun} slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} start={spotsFrom} onAt={(j) => { spotsLast.current = j; }} onOpen={(x, p) => openIssue(x, p)} onAsk={openSpot} onJoin={() => desk.need("lens")} onTune={tuneIt}
+                      onSide={(dir) => { const i = TAB_ORDER.indexOf("spots") + (dir === "left" ? 1 : -1); if (TAB_ORDER[i]) swipe.slideTo(TAB_ORDER[i], dir); }} />
+                  </div>
+                </div>
+              ) : view === "home" ? (
                 <div key="home" className={`lib-swap ${stack ? "relative" : ""}`}>
                   {stack && <IssueBar item={latest} p={barP} shelf={curShelf} onRead={(el) => fly(latest, el)} onListen={() => listenTo(latest)} />}
                   <div ref={latestRef} style={stack ? { transform: `scale(${(1 - 0.08 * barP).toFixed(3)})`, opacity: (1 - barP).toFixed(2), transformOrigin: "50% 0" } : undefined}>
@@ -5055,8 +5314,9 @@ export default function Library({ embed = false }) {
                     onRead={(el) => fly(latest, el)} onShare={() => setShareOf({ item: latest, page: 0 })}
                     onListen={() => listenTo(latest)} />
                   </div>
-                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} compact />}
+                  {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} onSpots={toSpots} compact />}
                   {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
+                  {careersOf(lib) && <div className="px-4 pt-8"><a href={careersOf(lib)} target="_blank" rel="noopener noreferrer" className="block rounded-2xl border border-white/10 px-4 py-3.5 text-[14px] text-white/65 hover:text-white" data-testid="careers-link">Enjoy how {shortName(brand.name) || "we"} {shortName(brand.name) ? "thinks" : "think"}? <span className="text-[color:var(--mist)]">Careers at {shortName(brand.name) || "the firm"} →</span></a></div>}
                   {lib.show_badge && <div className="flex justify-center pt-8"><PoweredBy slug={slug} className="flex" /></div>}
                 </div>
               ) : (
@@ -5069,7 +5329,7 @@ export default function Library({ embed = false }) {
             </main>
           ) : !open ? (
             <main ref={browseRef} className={`min-h-0 overflow-y-auto lib-scroll transition-[opacity,filter] duration-300 ${leaving ? "opacity-0 blur-[2px]" : ""}`} data-testid="library-browse">
-              <ViewTabs view={view} askLabel={ask} deskCount={deskOk ? deskItems.length : 0} onView={setView} onAsk={openSpot} onDesk={desk.open}>
+              <ViewTabs view={view} askLabel={ask} deskCount={deskOk ? deskItems.length : 0} onView={pickTab} onAsk={openSpot} onDesk={desk.open}>
                 {view === "issues" && (
                   <div className="pt-3 pb-3 space-y-3">
                     <ShelfTabs shelves={shelfList} current={curShelf} onPick={pickShelf} className="px-4 sm:px-8 lg:px-12" />
@@ -5124,30 +5384,31 @@ export default function Library({ embed = false }) {
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
                 {lib.offer_credentials && <button onClick={() => setSubOpen("credentials")} className="hover:text-white underline-offset-4 hover:underline" data-testid="request-credentials">Request {shortName(brand.name) || "our"} credentials</button>}
                 <button onClick={() => setShareOf({ item: null, page: 0 })} className="hover:text-white underline-offset-4 hover:underline">Share this library</button>
+                {careersOf(lib) && <a href={careersOf(lib)} target="_blank" rel="noopener noreferrer" className="hover:text-white underline-offset-4 hover:underline" data-testid="careers-link">Careers at {shortName(brand.name) || "the firm"}</a>}
               </footer>
               )}
               </div>
               {curShelf === "monthly" && (
                 <aside className="min-w-0 px-4 sm:px-8 md:px-0 pb-8 md:pt-8 md:sticky md:top-14 md:self-start lg:pt-4 lg:top-12" data-testid="deck-side">
-                  <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} narrow />
-                  {deskOk && deskItems.length > 0 && (
-                    <button onClick={desk.open} className="mt-5 w-full rounded-2xl lib-glass px-4 py-3 flex items-center gap-3 text-left hover:bg-white/[0.12]" data-testid="side-desk">
-                      <NotebookPen className="w-4 h-4 shrink-0 text-[color:var(--mist)]" /><span className="flex-1 text-[14px]">My desk: {deskItems.length} saved</span><span className="text-[13px] text-[color:var(--mist)]">Open →</span>
-                    </button>
-                  )}
+                  <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} onSpots={toSpots} narrow />
                 </aside>
               )}
               </div>
+              ) : view === "spots" ? (
+                <div className="relative h-[calc(100dvh-122px)] min-h-[520px]" data-testid="spots-view">
+                  <SpotsTab key={spotsRun} slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} start={spotsFrom} onAt={(j) => { spotsLast.current = j; }} onOpen={(x, p) => openIssue(x, p)} onAsk={openSpot} onJoin={() => desk.need("lens")} onTune={tuneIt} />
+                </div>
               ) : (
                 <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
               )}
 
-              <footer className={`px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45 ${view === "home" && curShelf === "monthly" ? "md:hidden" : ""}`}>
+              <footer className={`px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45 ${view === "home" && curShelf === "monthly" ? "md:hidden" : ""} ${view === "spots" ? "hidden" : ""}`}>
                 {brand.footer && <span>{brand.footer}</span>}
                 {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
                 {lib.offer_credentials && <button onClick={() => setSubOpen("credentials")} className="hover:text-white underline-offset-4 hover:underline" data-testid="request-credentials">Request {shortName(brand.name) || "our"} credentials</button>}
                 <button onClick={() => setShareOf({ item: null, page: 0 })} className="hover:text-white underline-offset-4 hover:underline">Share this library</button>
+                {careersOf(lib) && <a href={careersOf(lib)} target="_blank" rel="noopener noreferrer" className="hover:text-white underline-offset-4 hover:underline" data-testid="careers-link">Careers at {shortName(brand.name) || "the firm"}</a>}
               </footer>
             </main>
           ) : (
@@ -5173,8 +5434,8 @@ export default function Library({ embed = false }) {
       {open && lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
 
       {spot && !open && (phone && lib.ask_ai
-        ? <AskChat slug={slug} lib={lib} onOpen={(it, p, t) => openIssue(it, p, t)} onClose={() => setSpot(null)} />
-        : <Spotlight slug={slug} lib={lib} topics={topics} closing={spot === "closing"} onOpen={(it, p, t) => openIssue(it, p, t)} onTopic={pickTopic} onClose={closeSpot} />)}
+        ? <AskChat slug={slug} lib={lib} about={askAbout} onClearAbout={() => setAskAbout(null)} onOpen={(it, p, t) => openIssue(it, p, t)} onClose={() => setSpot(null)} />
+        : <Spotlight slug={slug} lib={lib} topics={topics} closing={spot === "closing"} about={askAbout} onClearAbout={() => setAskAbout(null)} onOpen={(it, p, t) => openIssue(it, p, t)} onTopic={pickTopic} onClose={closeSpot} />)}
 
       {searchSheet && (
         <div className="xl:hidden fixed inset-0 z-50 bg-[#0a1626]/80 backdrop-blur-sm p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true">
@@ -5194,9 +5455,9 @@ export default function Library({ embed = false }) {
       <InstallPrompt slug={slug} lib={lib} embed={embed} ready={readOnce} lift={mobile && !open} />
       {mobile && !open && items.length > 0 && (
         <BottomBar view={view} askOn={!!spot} deskOn={deskOpen || deskJoin === "desk"} deskCount={deskOk ? deskItems.length : 0} lift={!!listen}
-          onView={(v) => { if (spot) closeSpot(); setDeskOpen(false); setView(v); }} onAsk={() => (spot ? closeSpot() : openSpot())} onDesk={() => { if (spot) closeSpot(); desk.open(); }} />
+          onView={pickTab} onAsk={() => (spot ? closeSpot() : openSpot())} onDesk={() => { if (spot) closeSpot(); swipe.tapTo("desk"); }} />
       )}
-      {mobile && !open && !spot && !deskOpen && items.length > 0 && <AskBubble firm={shortName(lib.brand?.name) || "SDU"} lift={!!listen} onAsk={openSpot} />}
+      {mobile && !open && !spot && !deskOpen && view !== "spots" && items.length > 0 && <AskBubble firm={shortName(lib.brand?.name) || "SDU"} lift={!!listen} onAsk={openSpot} />}
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
@@ -5204,7 +5465,7 @@ export default function Library({ embed = false }) {
       {profileOpen && profile && <ProfilePanel slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
         onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }}
         onTour={() => { setProfileOpen(false); setView("home"); setTourWant(true); }} />}
-      {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}
+      {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onEdge={mobile ? (dir) => swipe.slideTo("issues", dir) : null} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}
       {profile?.own && (resetAsk || profile.must_change) && !pwLater && (
         <NewPassword slug={slug} onClose={() => { setPwLater(true); setResetAsk(false); }} onDone={() => { setResetAsk(false); setProfile((p) => ({ ...p, has_password: true, must_change: false })); }} />
       )}
