@@ -648,8 +648,25 @@ function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onC
   useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const send = () => { if (q.trim().length >= 2 && !busy) { ask(q); setQ(""); setTalk(false); } };
   const bubbleIn = "max-w-[86%] rounded-2xl rounded-tl-md bg-white border border-[#dfe8f1] shadow-[0_1px_1px_rgba(16,42,67,0.06)] px-3.5 py-2.5";
+  // a swipe right takes the reader back to where they came from (a Spot, or the tab they were on)
+  const pane = useRef(null);
+  const sw = useRef(null);
+  const tStart = (e) => { if (e.touches.length !== 1 || ownsSideways(e.target, pane.current)) { sw.current = null; return; } const t = e.touches[0]; sw.current = { x: t.clientX, y: t.clientY, at: Date.now(), side: false, gone: false }; };
+  const tMove = (e) => {
+    const g = sw.current; if (!g || g.gone) return;
+    const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g.side) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { g.gone = true; return; } if (dx > 12 && dx > Math.abs(dy) * 1.5) g.side = true; else return; }
+    if (pane.current) { pane.current.style.transition = "none"; pane.current.style.transform = `translate3d(${Math.max(0, dx)}px,0,0)`; }
+  };
+  const tEnd = (e) => {
+    const g = sw.current; sw.current = null; const el = pane.current; if (!g || g.gone || !g.side || !el) return;
+    const dx = e.changedTouches[0].clientX - g.x;
+    if (dx > el.clientWidth * 0.3 || (dx > 60 && Date.now() - g.at < 450)) {
+      tick(6); el.style.transition = "transform 200ms cubic-bezier(0.4, 0, 1, 1)"; el.style.transform = `translate3d(${el.clientWidth}px,0,0)`; setTimeout(onClose, 190);
+    } else { el.style.transition = "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)"; el.style.transform = ""; }
+  };
   return createPortal(
-    <div className="fixed inset-x-0 top-0 z-[45] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ bottom: "calc(56px + env(safe-area-inset-bottom))", "--ink": "#0a1626", "--mist": "#9db8d4", "--navy": "#204262" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
+    <div ref={pane} onTouchStart={tStart} onTouchMove={tMove} onTouchEnd={tEnd} onTouchCancel={tEnd} className="fixed inset-x-0 top-0 z-[45] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ bottom: "calc(56px + env(safe-area-inset-bottom))", "--ink": "#0a1626", "--mist": "#9db8d4", "--navy": "#204262" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
       <header className="shrink-0 flex items-center gap-3 px-2 h-14 bg-white border-b border-[#dfe8f1]" style={{ paddingTop: "env(safe-area-inset-top)" }}>
         <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full hover:bg-[#eef3f8]" aria-label="Back" data-testid="ask-chat-close"><ArrowLeft className="w-5 h-5" /></button>
         <div className="w-9 h-9 rounded-full bg-[#1d4f7c] text-white grid place-items-center text-[12px] font-semibold tracking-wide shrink-0">{firm.slice(0, 3).toUpperCase()}</div>
@@ -2015,21 +2032,22 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const run = x ? spots.map((s, j) => ({ s, j })).filter(({ s }) => s.kind === "card" && s.it?.flipbook_id === x.it?.flipbook_id) : [];
   const railBtn = (key, label, icon, on, onClick, extra = null) => (wide ? (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="flex flex-col items-center gap-1.5 text-white" data-testid={`spot-${key}`}>
-      <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>
+      {icon === "orb" ? <SduOrb firm={firm} size={48} /> : <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>}
       <span className="lib-cond text-[11.5px] text-white/80 leading-none">{extra ?? label}</span>
     </button>
   ) : (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="relative" data-testid={`spot-${key}`}>
-      <span className={`w-[44px] h-[44px] rounded-full grid place-items-center shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)] ring-2 ring-[color:var(--paper)] transition-colors ${on ? "bg-white text-[color:var(--navy)]" : "bg-[color:var(--navy)] text-white"}`}>{icon}</span>
+      {icon === "orb" ? <SduOrb firm={firm} size={44} className="ring-2 ring-[color:var(--paper)] shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)]" />
+        : <span className={`w-[44px] h-[44px] rounded-full grid place-items-center shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)] ring-2 ring-[color:var(--paper)] transition-colors ${on ? "bg-white text-[color:var(--navy)]" : "bg-[color:var(--navy)] text-white"}`}>{icon}</span>}
       {extra && extra !== label && /^\d+$/.test(extra) && <span className="lib-cond absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[color:var(--ink)] text-[10.5px] grid place-items-center shadow">{extra}</span>}
     </button>
   ));
   const rail = (
     <>
-      {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck className="w-5 h-5" /> : <Bookmark className="w-5 h-5" />, kept, keep)}
+      {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck key="k" className="w-5 h-5 lib-pop" /> : <Bookmark key="n" className="w-5 h-5" />, kept, keep)}
       {railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
       {railBtn("share", "Share", sharing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Share2 className="w-5 h-5" />, null, share)}
-      {onAsk && railBtn("ask", `Ask ${firm}`, <span className="text-[12px] font-semibold tracking-wide">{firm.slice(0, 3).toUpperCase()}</span>, null, () => { if (!inline) onClose(); const t = card && spotText.get(`${card.it.flipbook_id}:${card.c.page}`); onAsk(card ? { headline: t?.headline || card.c.headline, brief: card.fetch ? t?.summary || "" : card.c.brief || "", it: card.it, page: card.c.page ?? 0 } : undefined); }, "Ask")}
+      {onAsk && railBtn("ask", `Ask ${firm}`, "orb", null, () => { if (!inline) onClose(); const t = card && spotText.get(`${card.it.flipbook_id}:${card.c.page}`); onAsk(card ? { headline: t?.headline || card.c.headline, brief: card.fetch ? t?.summary || "" : card.c.brief || "", it: card.it, page: card.c.page ?? 0 } : undefined); }, "Ask")}
     </>
   );
   const top = inline ? "14px" : "calc(max(10px,env(safe-area-inset-top)) + 62px)";
@@ -3792,6 +3810,17 @@ function useTabSwipe(on, current, go, paneRef) {
 
 /* Phone: Ask SDU sits outside the tabs as a floating bubble, the way assistants sit over an app.
    On a first visit it opens out to say what it is, then settles into a circle. */
+/* The firm's Ask mark: a deep blue orb with a light that slowly circles its edge now and then,
+   and a small sparkle. Alive, never blinking. */
+function SduOrb({ firm, size = 44, className = "" }) {
+  return (
+    <span className={`sdu-orb relative shrink-0 rounded-full grid place-items-center text-white font-semibold tracking-wide ${className}`} style={{ width: size, height: size, fontSize: Math.round(size * 0.28) }} aria-hidden="true">
+      <span className="relative z-[1]">{firm.slice(0, 3).toUpperCase()}</span>
+      <Sparkles className="sdu-orb-spark absolute z-[1]" style={{ width: Math.round(size * 0.3), height: Math.round(size * 0.3), top: -Math.round(size * 0.04), right: -Math.round(size * 0.04) }} />
+    </span>
+  );
+}
+
 function AskBubble({ firm, lift = false, onAsk }) {
   const [wide, setWide] = useState(() => { try { return !localStorage.getItem("fc_ask_bubble"); } catch { return false; } });
   useEffect(() => {
@@ -3801,10 +3830,10 @@ function AskBubble({ firm, lift = false, onAsk }) {
   }, [wide]);
   return (
     <button onClick={onAsk} aria-label={`Ask ${firm}`} data-testid="ask-bubble"
-      className="md:hidden fixed right-4 z-[61] h-14 rounded-full flex items-center gap-2 pl-[7px] text-white shadow-[0_14px_34px_-10px_rgba(0,0,0,0.85)] transition-[width,padding] duration-500"
-      style={{ bottom: `calc(${lift ? 68 : 0}px + 56px + 14px + env(safe-area-inset-bottom))`, width: wide ? 148 : 56, paddingRight: wide ? 16 : 7,
-        background: "linear-gradient(135deg, #2b5a88 0%, #204262 55%, #142c45 100%)", border: "1px solid rgba(157,184,212,0.45)" }}>
-      <span className="w-[42px] h-[42px] shrink-0 rounded-full bg-white text-[color:var(--navy)] grid place-items-center text-[12.5px] font-semibold tracking-wide">{firm.slice(0, 3).toUpperCase()}</span>
+      className="md:hidden fixed right-4 z-[61] h-14 rounded-full flex items-center gap-2 pl-[5px] text-white shadow-[0_14px_34px_-10px_rgba(0,0,0,0.85)] transition-[width,padding] duration-500"
+      style={{ bottom: `calc(${lift ? 68 : 0}px + 56px + 14px + env(safe-area-inset-bottom))`, width: wide ? 152 : 56, paddingRight: wide ? 16 : 5,
+        background: wide ? "rgba(11,24,40,0.92)" : "transparent", border: wide ? "1px solid rgba(157,184,212,0.35)" : "1px solid transparent", backdropFilter: wide ? "blur(8px)" : undefined }}>
+      <SduOrb firm={firm} size={46} />
       <span className={`whitespace-nowrap text-[14.5px] font-medium transition-opacity duration-300 ${wide ? "opacity-100" : "opacity-0"}`}>Ask {firm}</span>
     </button>
   );
@@ -3813,8 +3842,8 @@ function AskBubble({ firm, lift = false, onAsk }) {
 function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, onAsk, onDesk }) {
   const tab = (key, label, Icon, on, onClick, badge = 0) => (
     <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`nav-${key}`}
-      className={`relative flex-1 min-w-0 h-14 flex flex-col items-center justify-center gap-1 text-[11.5px] transition-colors ${on ? "text-white" : "text-white/55"}`}>
-      <span className="relative"><Icon className="w-[21px] h-[21px]" strokeWidth={on ? 2.1 : 1.7} />
+      className={`relative z-[1] flex-1 min-w-0 h-14 flex flex-col items-center justify-center gap-1 text-[11.5px] transition-colors ${on ? "text-white" : "text-white/55"}`}>
+      <span key={on ? "on" : "off"} className={`relative ${on ? "tab-pop" : ""}`}><Icon className="w-[21px] h-[21px]" strokeWidth={on ? 2.1 : 1.7} />
         {badge > 0 && <span className="lib-cond absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[color:var(--ink)] text-[10px] grid place-items-center">{badge}</span>}</span>
       <span className={on ? "font-medium" : ""}>{label}</span>
     </button>
@@ -3822,6 +3851,10 @@ function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, o
   return (
     <nav className="md:hidden fixed inset-x-0 z-[60] lib-bottombar border-t border-white/10 bg-[#0b1828]/95 backdrop-blur-md flex px-1"
       style={{ bottom: lift ? 68 : 0, paddingBottom: lift ? 0 : "env(safe-area-inset-bottom)" }} aria-label="Library sections" data-testid="bottom-bar">
+      {/* a soft pill that slides to the tab you're on */}
+      {(() => { const i = deskOn ? 3 : askOn ? -1 : ["home", "spots", "issues"].indexOf(view); return i < 0 ? null : (
+        <span aria-hidden="true" className="absolute top-[5px] h-[28px] rounded-full bg-white/[0.11]"
+          style={{ width: "calc((100% - 8px) / 4 - 28px)", left: `calc(4px + ${i} * (100% - 8px) / 4 + 14px)`, transition: "left 420ms cubic-bezier(0.2, 1.3, 0.4, 1)" }} />); })()}
       {tab("home", "This month", Newspaper, view === "home" && !askOn && !deskOn, () => onView("home"))}
       {tab("spots", "Spots", SquarePlay, view === "spots" && !askOn && !deskOn, () => onView("spots"))}
       {tab("issues", "Issues", LibraryIcon, view === "issues" && !askOn && !deskOn, () => onView("issues"))}
@@ -3831,16 +3864,23 @@ function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, o
 }
 
 function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, children }) {
+  // one underline that glides to the tab you pick, instead of jumping
+  const row = useRef(null);
+  const [line, setLine] = useState(null);
+  useLayoutEffect(() => {
+    const set = () => { const b = row.current?.querySelector(`[data-testid="tab-${view}"]`); if (b) setLine({ left: b.offsetLeft, width: b.offsetWidth }); };
+    set(); window.addEventListener("resize", set); return () => window.removeEventListener("resize", set);
+  }, [view, askLabel, deskCount]);
   const tab = (key, label, on, onClick, extra = null) => (
     <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`tab-${key}`}
       className={`relative h-12 flex items-center gap-2 text-[14.5px] transition-colors ${on ? "text-white" : "text-white/60 hover:text-white"}`}>
       {label}{extra}
-      <span className={`absolute left-0 right-0 bottom-0 h-[2px] rounded-full transition-opacity ${on ? "bg-white opacity-100" : "opacity-0"}`} />
     </button>
   );
   return (
     <div className="hidden md:block lib-topicbar sticky top-0 z-20" data-testid="view-tabs">
-      <div className="relative px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+      <div ref={row} className="relative px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+        {line && <span aria-hidden="true" className="absolute bottom-0 h-[2px] rounded-full bg-white" style={{ left: line.left, width: line.width, transition: "left 420ms cubic-bezier(0.2, 1.2, 0.4, 1), width 420ms cubic-bezier(0.2, 1.2, 0.4, 1)" }} data-testid="tab-line" />}
         {view === "home" && <div id="deck-tabs" className="absolute top-0 bottom-0 left-[calc(50%+20px)] flex items-center gap-7" />}
         {tab("home", "This month", view === "home", () => onView("home"))}
         {tab("spots", "Spots", view === "spots", () => onView("spots"))}
