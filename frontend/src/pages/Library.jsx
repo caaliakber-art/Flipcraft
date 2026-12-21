@@ -3261,6 +3261,46 @@ function ReaderBell({ slug, items, onOpen }) {
   );
 }
 
+/* Phone: a clean sideways swipe moves between the four places, the way photo apps move between tabs.
+   A swipe that starts on something that moves sideways by itself (cards, shelves, the belt, a
+   field, a sheet) stays with that thing. */
+const TAB_ORDER = ["home", "issues", "ask", "desk"];
+function ownsSideways(el) {
+  for (let n = el; n && n !== document.body; n = n.parentElement) {
+    if (n.matches?.("input, textarea, select, [contenteditable=true]")) return true;
+    if (n.getAttribute?.("role") === "dialog" && !n.matches("[data-testid=ask-chat], [data-testid=desk-panel]")) return true;
+    const cs = getComputedStyle(n);
+    if (cs.touchAction === "none" || cs.touchAction === "pan-y") return true;
+    if ((cs.overflowX === "auto" || cs.overflowX === "scroll") && n.scrollWidth > n.clientWidth + 2) return true;
+  }
+  return false;
+}
+function useTabSwipe(on, current, go) {
+  const cur = useRef(current); cur.current = current;
+  const goRef = useRef(go); goRef.current = go;
+  useEffect(() => {
+    if (!on) return undefined;
+    let st = null;
+    const down = (e) => {
+      if (e.touches.length !== 1) { st = null; return; }
+      const t = e.touches[0];
+      st = ownsSideways(e.target) ? null : { x: t.clientX, y: t.clientY, at: Date.now() };
+    };
+    const up = (e) => {
+      if (!st) return;
+      const t = e.changedTouches[0], dx = t.clientX - st.x, dy = t.clientY - st.y, ms = Date.now() - st.at;
+      st = null;
+      if (ms > 700 || Math.abs(dx) < 80 || Math.abs(dy) > Math.abs(dx) * 0.4) return;
+      if (window.getSelection?.()?.toString()) return;
+      const i = TAB_ORDER.indexOf(cur.current) + (dx < 0 ? 1 : -1);
+      if (i >= 0 && i < TAB_ORDER.length) goRef.current(TAB_ORDER[i], dx < 0 ? "left" : "right");
+    };
+    window.addEventListener("touchstart", down, { passive: true });
+    window.addEventListener("touchend", up, { passive: true });
+    return () => { window.removeEventListener("touchstart", down); window.removeEventListener("touchend", up); };
+  }, [on]);
+}
+
 function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, onAsk, onDesk }) {
   const tab = (key, label, Icon, on, onClick, badge = 0) => (
     <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`nav-${key}`}
@@ -4661,6 +4701,13 @@ export default function Library({ embed = false }) {
     return () => clearInterval(t);
   }, [tourWant, tour, busyUi, view]);
   const endTour = useCallback(() => { setTour(false); try { localStorage.setItem(TOUR_KEY(slug), new Date().toISOString()); } catch { /* private mode */ } }, [slug]);
+  const tabNow = spot ? "ask" : (deskOpen || deskJoin === "desk") ? "desk" : view;
+  useTabSwipe(mobile && !open && !!lib && !tour && !shareOf && !tune && !profileOpen, tabNow, (to) => {
+    if (to === "ask") { setDeskOpen(false); openSpot(); return; }
+    if (spot) closeSpot();
+    if (to === "desk") { desk.open(); return; }
+    setDeskOpen(false); if (deskJoin === "desk") setDeskJoin(false); setView(to);
+  });
   if (error) return <div className="lib min-h-screen grid place-items-center px-6 text-center text-white/70">{error}</div>;
   if (!lib) return (
     <div className="lib min-h-screen grid place-items-center px-6 text-center" data-testid="library-loading">
