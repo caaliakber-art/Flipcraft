@@ -440,3 +440,28 @@
   .sdu-orb::before { opacity: 0; } .sdu-orb-spark { opacity: 0.8; }
   :where(.lib) button:not(:disabled):active { scale: none; }
 }
+
+/* Small outer screens (a Flip's cover screen, ~360x380): a "pocket" layout. Same pages,
+   tighter header and bar, the Spot's buttons in a row along the bottom, text that fits. */
+@media (max-width: 767px) and (max-height: 540px) {
+  .lib-headrow { height: 48px; }
+  .lib-headrow [data-testid="library-title"] { font-size: 14px; }
+  .lib-bottombar button { height: 44px; }
+  .lib-bottombar button > span:last-child { display: none; }
+  .lib-bottombar > span[aria-hidden="true"] { top: 8px; }
+  .lib-askbubble { bottom: calc(44px + 10px + env(safe-area-inset-bottom)) !important; transform: scale(0.82); transform-origin: bottom right; }
+  [data-testid="spot-rail"] { flex-direction: row; bottom: 10px; right: 24px; gap: 8px; }
+  [data-testid="spot-rail"] button > span:first-child { width: 36px !important; height: 36px !important; font-size: 10px !important; }
+  [data-testid="spot-card"] { padding: 12px 16px 54px 16px; }
+  [data-testid="spot-card"] .spot-body { padding-top: 6px; padding-bottom: 0; }
+  [data-testid="spot-card"] h3 { margin-top: 8px; font-size: 18px; }
+  [data-testid="spot-card"] .spot-brief { margin-top: 8px; font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  [data-testid="spot-card"] .spot-act { display: none; }
+  [data-testid="spot-card"] [data-testid="spot-read"] { font-size: 14px; }
+}
+
+/* Fold held like a book: a soft crease along the hinge, where the two pages meet. */
+.fc-spine {
+  background: linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.28) 42%, rgba(0,0,0,0.42) 50%, rgba(0,0,0,0.28) 58%, rgba(0,0,0,0) 100%);
+  mix-blend-mode: multiply;
+}
