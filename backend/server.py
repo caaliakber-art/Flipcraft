@@ -2439,6 +2439,94 @@ async def search_library(slug: str, q: str = "", x_reader: Optional[str] = Heade
     return {"query": q, "terms": words, "results": lock_results(data, results, x_reader, authorization)}
 
 
+# Watchlist words: a reader's own terms ("TDS on rent", "SEZ", "194Q"), found in the page text of
+# the latest issues. Plain matching, no AI: a word either appears on a page or it doesn't.
+WATCH_MAX = 5
+
+
+def clean_words(words: List[str]) -> List[str]:
+    out = []
+    for w in words or []:
+        w = re.sub(r"\s+", " ", re.sub(r"[^\w\s&/\-\.()]", " ", w or "")).strip()[:40]
+        if len(w) >= 2 and w.lower() not in [x.lower() for x in out]:
+            out.append(w)
+    return out[:WATCH_MAX]
+
+
+def word_re(w: str):
+    # whole words, any spacing or case: "194q" finds "194Q", "tds on rent" finds "TDS  on rent"
+    parts = [re.escape(x) for x in w.split()]
+    return re.compile(r"(?<![a-z0-9])" + r"\s+".join(parts) + r"(?![a-z0-9])", re.I)
+
+
+def recent_issue_ids(data: dict, n: int = 4) -> List[str]:
+    monthly = [m for m in sort_items(list(data["meta"].values())) if shelf_of(m) == "monthly" and m["flipbook_id"] in data["ready"]]
+    return [m["flipbook_id"] for m in monthly[:n]]
+
+
+@api.get("/public/libraries/{slug}/watch")
+async def watch_words(slug: str, words: str = "", x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    data = await library_pages(slug)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Library not found")
+    ws = clean_words(words.split("|"))
+    ids = recent_issue_ids(data)
+    rank = {fid: i for i, fid in enumerate(ids)}
+    pages = sorted((p for p in data["pages"] if p["flipbook_id"] in rank and p["page"] > 0), key=lambda p: (rank[p["flipbook_id"]], p["page"]))
+    out = []
+    for w in ws:
+        rx, hits = word_re(w), []
+        for p in pages:
+            m = rx.search(p["text"])
+            if not m:
+                continue
+            m_ = data["meta"].get(p["flipbook_id"], {})
+            hits.append({"flipbook_id": p["flipbook_id"], "page": p["page"], "label": m_.get("label", ""),
+                         "snippet": make_snippet(p["text"], [m.group(0).lower()], 160)})
+            if len(hits) >= 3:
+                break
+        out.append({"word": w, "results": lock_results(data, hits, x_reader, authorization),
+                    "latest": bool(ids) and any(h["flipbook_id"] == ids[0] for h in hits)})
+    return {"latest": ids[0] if ids else "", "words": out}
+
+
+SUGGEST_STOP = STOP | {"page", "communique", "monthly", "shall", "also", "such", "which", "under", "have", "been", "will", "this", "that",
+                       "into", "their", "there", "where", "other", "provided", "issued", "regard", "case", "dated", "vide", "said"}
+
+
+def build_vocab(data: dict) -> Dict[str, tuple]:
+    """Terms readers might watch: acronyms (TDS, SEZ), section and form numbers (Section 194Q, GSTR-3B), and common words."""
+    counts: Dict[str, int] = {}
+    shown: Dict[str, str] = {}
+    pat = re.compile(r"(?:Section|Rule|Form|Regulation)\s+\d+[A-Z]{0,3}(?:\(\d+\))?|GSTR-\d+[A-Z]?|\b[A-Z]{2,6}\b|\b[a-z][a-z\-]{3,}\b")
+    for p in data["pages"]:
+        if p["page"] == 0:
+            continue
+        for t in pat.findall(p["text"]):
+            k = t.lower()
+            if k in SUGGEST_STOP or k in MONTHS:
+                continue
+            counts[k] = counts.get(k, 0) + 1
+            if k not in shown or (t.isupper() and not shown[k].isupper()) or t[:1].isupper() and shown[k][:1].islower():
+                shown[k] = t
+    return {k: (shown[k], c) for k, c in counts.items() if c >= 2}
+
+
+@api.get("/public/libraries/{slug}/watch/suggest")
+async def watch_suggest(slug: str, q: str = ""):
+    q = re.sub(r"\s+", " ", q).strip().lower()[:40]
+    if len(q) < 2:
+        return {"suggestions": []}
+    data = await library_pages(slug)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if "vocab" not in data:
+        data["vocab"] = await asyncio.to_thread(build_vocab, data)
+    hits = [(v, c) for k, (v, c) in data["vocab"].items() if k.startswith(q) or (" " in k and any(x.startswith(q) for x in k.split()))]
+    hits.sort(key=lambda x: (-x[1], len(x[0])))
+    return {"suggestions": [v for v, _ in hits[:8]]}
+
+
 # Related pages: other issues that share this page's most distinctive terms (TF-IDF, no AI).
 RELATED_STOP = STOP | {m for m in MONTHS} | {"page", "communique", "monthly", "dated", "vide", "shall", "also", "such", "which", "under",
                                              "have", "been", "will", "this", "that", "into", "their", "there", "where", "other", "notified",
@@ -2686,6 +2774,7 @@ def profile_view(sub: dict, score: Dict[str, float]) -> dict:
     chosen = sub.get("interests", []) or []
     inds = personal.industries_of(sub)
     return {"name": sub.get("name", ""), "industry": inds[0] if inds else "", "industries": inds, "interests": chosen,
+            "words": sub.get("watch_words", []) or [],
             "also": personal.top_learned(score, chosen) if sub.get("_own", True) else [],
             "own": sub.get("_own", True), "describes": describes_of(sub),
             "edition": "personal" if sub.get("personal") else "basic",
@@ -3201,6 +3290,7 @@ class ReaderPrefs(BaseModel):
     name: Optional[str] = Field(None, max_length=120)
     newsletter: Optional[bool] = None
     describes: Optional[Literal["one", "group", "adviser"]] = None
+    words: Optional[List[str]] = Field(None, max_length=12)
 
 
 @api.put("/public/libraries/{slug}/me")
@@ -3216,6 +3306,8 @@ async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = H
         doc["interests"] = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
     if body.describes is not None:
         doc["describes"] = body.describes
+    if body.words is not None:
+        doc["watch_words"] = clean_words(body.words)
     ident = {k: v for k, v in (("designation", body.designation), ("organisation", body.organisation), ("show_company", body.show_company),
                                 ("name", body.name), ("newsletter", body.newsletter)) if v is not None}
     if body.name is not None and not body.name.strip():

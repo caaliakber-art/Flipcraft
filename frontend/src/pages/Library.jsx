@@ -20,6 +20,22 @@ const issueName = (it) => (it?.special && !undated(it) ? `${it.kind}, ${it.label
 const shortLabel = (it) => (it?.special ? (it.kind || "Special").replace(/\s*edition$/i, "") : `${monthOf(it).slice(0, 3)} ${yearOf(it).slice(2)}`);
 const WIDE = 1280;
 // contents-page headlines in reading order; the index is the "h" in single-update share links
+/* While Ask SDU prepares an answer, a word from the firm's own working day shows, one at a time.
+   Picked at random and not repeated until the whole set has been seen in this visit. */
+const WAIT_WORDS = ["Spotting", "Diagnosing", "Unlocking", "Vouching", "Ticking and bolting", "Reconciling", "Footing the totals",
+  "Reading the proviso", "Checking the circular", "Turning to the notification", "Weighing the exceptions", "Tracing to source",
+  "Cross-referencing", "Checking the effective date", "Casting the columns", "Confirming the thresholds", "Following the amendment",
+  "Reading the explanation", "Matching the schedule", "Noting the conditions"];
+let waitLeft = [];
+const nextWaitWord = () => {
+  if (!waitLeft.length) waitLeft = [...WAIT_WORDS].sort(() => Math.random() - 0.5);
+  return waitLeft.pop();
+};
+function WaitWord({ className = "" }) {
+  const [w, setW] = useState(nextWaitWord);
+  useEffect(() => { const t = setInterval(() => setW(nextWaitWord()), 1800); return () => clearInterval(t); }, []);
+  return <span key={w} className={`lib-spot-in ${className}`} aria-live="polite" data-testid="wait-word">{w}…</span>;
+}
 const flatHeads = (it) => (it?.toc || []).flatMap((s) => s.items.map((h) => ({ title: h.title, section: s.section, page: h.page }))).map((h, idx) => ({ ...h, idx }));
 const fmtDate = (iso) => { try { return new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); } catch { return iso; } };
 const upcoming = (it) => (it?.deadlines || []).filter((d) => d.date >= new Date().toISOString().slice(0, 10)).sort((a, b) => a.date.localeCompare(b.date));
@@ -145,7 +161,7 @@ function topicsOf(it) {
 /* ------------------------------------------------------------------ for you
    What a reader follows: the topics they picked, then the ones they keep coming back to.
    Everything below reads it from here, so a page with no profile behaves as before. */
-const Mine = createContext({ topics: [], industry: "" });
+const Mine = createContext({ topics: [], words: [], industry: "" });
 const useMine = () => useContext(Mine);
 const isMine = (mine, t) => !!t && mine.topics.some((m) => m.toLowerCase() === t.toLowerCase());
 // The topic of a page: the contents section that starts on it or most recently before it.
@@ -170,9 +186,16 @@ function picksFor(items, mine, max = 8) {
     byTopic.get(t).push({ it, ...h, topic: t });
   }));
   const order = mine.topics.map((m) => [...byTopic.keys()].find((k) => k.toLowerCase() === m.toLowerCase())).filter(Boolean);
-  const out = [];
+  const out = [], seen = new Map();
   for (let round = 0; out.length < max && order.some((t) => byTopic.get(t).length > round); round++)
-    order.forEach((t) => { const x = byTopic.get(t)[round]; if (x && out.length < max) out.push(x); });
+    order.forEach((t) => {
+      const x = byTopic.get(t)[round];
+      if (!x) return;
+      const key = `${x.it.flipbook_id}:${x.page}`;
+      if (seen.has(key)) { const y = seen.get(key); if (!y.tags.includes(t)) y.tags.push(t); return; }
+      if (out.length >= max) return;
+      const y = { ...x, tags: [t] }; seen.set(key, y); out.push(y);
+    });
   return out;
 }
 
@@ -447,7 +470,7 @@ function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
       {thread.map((t) => (
         <div key={t.id} className="space-y-2.5">
           <p className="text-[14px] text-white/60 leading-snug pl-3 border-l-2 border-[rgba(157,184,212,0.6)]">{t.q}</p>
-          {t.loading && <p className="flex items-center gap-2 text-[13.5px] text-white/55"><Loader2 className="w-4 h-4 animate-spin" />Reading the issues...</p>}
+          {t.loading && <p className="flex items-center gap-2 text-[13.5px] text-white/55"><Loader2 className="w-4 h-4 animate-spin" /><WaitWord /></p>}
           {t.error && <p className="text-[13.5px] text-amber-200/90" data-testid="ask-error">{t.error}</p>}
           {t.join && <AskJoin />}
           {t.answer && (
@@ -653,7 +676,7 @@ function AskChat({ slug, lib, onOpen, onClose }) {
             {t.loading && (
               <div className={`${bubbleIn} w-fit flex items-center gap-2`} data-testid="ask-chat-typing">
                 <span className="flex gap-1" aria-hidden="true">{[0, 1, 2].map((i) => <span key={i} className="w-1.5 h-1.5 rounded-full bg-[#7c98b4] animate-bounce" style={{ animationDelay: `${i * 140}ms` }} />)}</span>
-                <span className="text-[13px] text-[#5b7086]">{firm} is checking the issues</span>
+                <WaitWord className="text-[13px] text-[#5b7086]" />
               </div>
             )}
             {t.error && <div className={bubbleIn}><p className="text-[14px] text-[#8a4b00]" data-testid="ask-error">{t.error}</p></div>}
@@ -862,7 +885,7 @@ function AudioBar({ item, autoplay, onChapter, onClose, follow = false, page = n
         <div className="lib-solid rounded-2xl p-2 mb-2 max-h-[45vh] overflow-y-auto lib-scroll">
           {keep && (
             <div className="flex gap-1 p-1 mb-1 rounded-full bg-black/25" role="group" aria-label="Briefing length">
-              <button onClick={() => setJust(true)} aria-pressed={short} className={`flex-1 h-8 rounded-full text-[13px] ${short ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`} data-testid="audio-mine">Your topics, {clock(yourLen)}</button>
+              <button onClick={() => setJust(true)} aria-pressed={short} className={`flex-1 h-8 rounded-full text-[13px] ${short ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`} data-testid="audio-mine">Your watchlist, {clock(yourLen)}</button>
               <button onClick={() => setJust(false)} aria-pressed={!short} className={`flex-1 h-8 rounded-full text-[13px] ${!short ? "bg-white text-[color:var(--ink)]" : "text-white/70 hover:text-white"}`} data-testid="audio-full">Full briefing, {clock(a.duration || 0)}</button>
             </div>
           )}
@@ -878,7 +901,7 @@ function AudioBar({ item, autoplay, onChapter, onClose, follow = false, page = n
           {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
         </button>
         <button onClick={() => setList((v) => !v)} className="min-w-0 flex-1 text-left" aria-expanded={list} title="Chapters">
-          <span className="block text-[13.5px] truncate">{short && <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Your topics</span>}{reading && chapters[cur] ? <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Page {chapters[cur].page + 1}</span> : null}{chapters[cur]?.title || "Audio briefing"}</span>
+          <span className="block text-[13.5px] truncate">{short && <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Your watchlist</span>}{reading && chapters[cur] ? <span className="lib-cond text-[12px] text-[color:var(--mist)] mr-2">Page {chapters[cur].page + 1}</span> : null}{chapters[cur]?.title || "Audio briefing"}</span>
           <span className="block h-1 mt-1.5 rounded bg-white/10 overflow-hidden"><span className="block h-full bg-[color:var(--mist)]" style={{ width: `${(t / Math.max(a.duration || 1, 1)) * 100}%` }} /></span>
         </button>
         <span className="lib-cond text-[12px] text-white/50 shrink-0 tabular-nums">{clock(t)} / {clock(a.duration || 0)}</span>
@@ -958,10 +981,60 @@ function DescribesPicker({ value, onChange }) {
   );
 }
 
+/* A reader's own watchlist words: typed freely, with suggestions taken from the issues so
+   spellings match what the issues actually say. */
+const WATCH_MAX = 5;
+function WordInput({ slug, value, onChange }) {
+  const [q, setQ] = useState("");
+  const [sugg, setSugg] = useState([]);
+  useEffect(() => {
+    const t = q.trim();
+    if (t.length < 2) { setSugg([]); return undefined; }
+    let live = true;
+    const h = setTimeout(() => publicApi.get(`/public/libraries/${slug}/watch/suggest`, { params: { q: t } })
+      .then((r) => { if (live) setSugg((r.data.suggestions || []).filter((x) => !value.some((v) => v.toLowerCase() === x.toLowerCase()))); }).catch(() => {}), 200);
+    return () => { live = false; clearTimeout(h); };
+  }, [slug, q, value]);
+  const full = value.length >= WATCH_MAX;
+  const add = (w) => {
+    const t = (w || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (t.length < 2 || full || value.some((v) => v.toLowerCase() === t.toLowerCase())) { setQ(""); return; }
+    onChange([...value, t]); setQ(""); setSugg([]);
+  };
+  return (
+    <div data-testid="word-input">
+      {value.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {value.map((w) => (
+            <span key={w} className="h-8 pl-3 pr-1 rounded-full bg-white text-[color:var(--ink)] text-[13px] inline-flex items-center gap-1">{w}
+              <button type="button" onClick={() => onChange(value.filter((x) => x !== w))} aria-label={`Remove ${w}`} className="w-6 h-6 grid place-items-center rounded-full hover:bg-black/10"><X className="w-3.5 h-3.5" /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      {!full && (
+        <div className="relative">
+          <input value={q} onChange={(e) => setQ(e.target.value)} maxLength={40}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(sugg.find((x) => x.toLowerCase() === q.trim().toLowerCase()) || q); } }}
+            placeholder={value.length ? "Add another" : "For example TDS on rent, SEZ, Section 194Q"}
+            className="w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] focus:outline-none focus:border-[color:var(--mist)] transition-colors" data-testid="word-input-field" />
+          {sugg.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5" data-testid="word-suggest">
+              {sugg.map((x) => <button type="button" key={x} onClick={() => add(x)} className="h-7 px-2.5 rounded-full border border-white/15 text-[12.5px] text-white/80 hover:bg-white/10">+ {x}</button>)}
+            </div>
+          )}
+        </div>
+      )}
+      <p className="text-[12.5px] text-white/45 mt-2">{full ? "That's five. Remove one to add another." : "Press Enter to add. We look for it in every new issue."}</p>
+    </div>
+  );
+}
+
 function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
   const [industries, setIndustries] = useState(() => profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []);
   const [interests, setInterests] = useState(() => [...(profile?.interests || []), ...(profile?.also || []).filter((t) => !(profile?.interests || []).includes(t))]);
   const [describes, setDescribes] = useState(profile?.describes || "one");
+  const [words, setWords] = useState(() => profile?.words || []);
   const [busy, setBusy] = useState(false);
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const first = (profile?.name || "").split(" ")[0];
@@ -970,20 +1043,24 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
   const all = [...topics, ...interests.filter((t) => !topics.some(([x]) => x.toLowerCase() === t.toLowerCase())).map((t) => [t, 0])];
   const save = async (e) => {
     e.preventDefault(); setBusy(true);
-    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industries, interests, describes }); onSaved(data); onClose(); toast.success("Saved. Your topics now come first."); }
+    try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, { industries, interests, describes, words }); onSaved(data); onClose(); toast.success("Saved. Your watchlist now comes first."); }
     catch (err) { toast.error(errMsg(err)); setBusy(false); }
   };
   return (
-    <div className="absolute inset-0 z-50 grid place-items-center p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true" aria-label="Your topics" data-testid="prefs-dialog">
+    <div className="absolute inset-0 z-50 grid place-items-center p-3 sm:p-6 lib-spot-in" role="dialog" aria-modal="true" aria-label="Your watchlist" data-testid="prefs-dialog">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
       <form onSubmit={save} className="lib-solid lib-spot relative w-[min(520px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8 space-y-5">
         <button type="button" onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
         <div>
           <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />Your edition</p>
           <h2 className="mt-1 text-[26px] font-light leading-tight">{first ? `${first}, what should come first?` : "What should come first?"}</h2>
-          <p className="mt-2 text-[14px] text-white/60 leading-relaxed">Pick the subjects you follow. They lead every visit, in the dates to act on, and in your short audio briefing.</p>
+          <p className="mt-2 text-[14px] text-white/60 leading-relaxed">Pick the subjects you watch, and add words of your own. They lead every visit, the dates to act on, and your short audio briefing.</p>
         </div>
         <TopicPicker topics={all} value={interests} onChange={setInterests} />
+        <div>
+          <p className="text-[13px] text-white/55 mb-2">Your own words, up to {WATCH_MAX}</p>
+          <WordInput slug={slug} value={words} onChange={setWords} />
+        </div>
         <div>
           <p className="text-[13px] text-white/55 mb-2">Who are you reading for?</p>
           <DescribesPicker value={describes} onChange={setDescribes} />
@@ -995,7 +1072,7 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
             <p className="text-[12.5px] text-white/45 mt-2">You'll get each update in a few lines, read from your industry's side, and Ask will point out what matters for a business like yours.</p>
           </div>
         )}
-        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="prefs-save">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Save my topics</button>
+        <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="prefs-save">{busy && <Loader2 className="w-4 h-4 animate-spin" />}Save my watchlist</button>
       </form>
     </div>
   );
@@ -1032,7 +1109,7 @@ function LeaveSite({ href, name, children }) {
   );
 }
 
-/* One update on a reader's topic as an insight card: a plain headline and two sentences,
+/* One update on the reader's watchlist as a paper card: a plain headline and two sentences,
    the same neutral words the share image uses (written once per update, kept for everyone). */
 function TopicCard({ slug, lib, x, i, onOpen }) {
   const [d, setD] = useState(null);
@@ -1051,70 +1128,105 @@ function TopicCard({ slug, lib, x, i, onOpen }) {
   };
   return (
     <div role="button" tabIndex={0} onClick={() => onOpen(x.it, x.page)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(x.it, x.page); }} onMouseEnter={() => prefetch(x.it)}
-      className="shrink-0 w-[284px] sm:w-[320px] snap-start text-left rounded-2xl lib-glass p-5 hover:bg-white/[0.12] transition-colors group lib-swap flex flex-col cursor-pointer" style={{ animationDelay: `${i * 40}ms` }} data-testid={`for-you-${i}`}>
-      <span className="lib-cond self-start inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center">{x.topic}</span>
+      className="shrink-0 w-[272px] sm:w-[300px] snap-start text-left rounded-[22px] bg-[color:var(--paper)] text-[color:var(--ink)] p-5 shadow-[0_18px_40px_-24px_rgba(0,0,0,0.7)] hover:-translate-y-0.5 transition-transform group lib-swap flex flex-col cursor-pointer" style={{ animationDelay: `${i * 50}ms` }} data-testid={`for-you-${i}`}>
+      <span className="flex flex-wrap gap-1.5">
+        {x.tags.map((t) => <span key={t} className={`lib-cond inline-flex h-6 px-2.5 rounded-full text-[12px] items-center ${x.words?.includes(t) ? "border border-[color:var(--navy)] text-[color:var(--navy)]" : "bg-[color:var(--navy)] text-white"}`}>{t}</span>)}
+      </span>
       {d ? (
         <>
-          <span className="block mt-3 text-[17px] leading-snug text-white font-normal line-clamp-3">{d.headline || x.title}</span>
-          {d.summary && <span className="block mt-2 text-[14px] leading-relaxed text-white/70 line-clamp-5">{d.summary}</span>}
+          <span className="block mt-3 text-[17px] leading-snug font-medium line-clamp-3">{d.headline || x.title}</span>
+          {d.summary && <span className="block mt-2 text-[14px] leading-relaxed text-[#3c4f63] line-clamp-4">{d.summary}</span>}
         </>
       ) : (
-        <span className="block mt-3 space-y-2" aria-label="Preparing"><span className="block h-4 rounded bg-white/10 w-[90%] animate-pulse" /><span className="block h-4 rounded bg-white/10 w-[70%] animate-pulse" /><span className="block h-3 rounded bg-white/[0.06] w-[95%] mt-4 animate-pulse" /><span className="block h-3 rounded bg-white/[0.06] w-[80%] animate-pulse" /></span>
+        <span className="block mt-3 space-y-2" aria-label="Preparing"><span className="block h-4 rounded bg-black/10 w-[90%] animate-pulse" /><span className="block h-4 rounded bg-black/10 w-[70%] animate-pulse" /><span className="block h-3 rounded bg-black/[0.06] w-[95%] mt-4 animate-pulse" /><span className="block h-3 rounded bg-black/[0.06] w-[80%] animate-pulse" /></span>
       )}
-      <span className="mt-auto pt-4 flex items-center justify-between gap-2 lib-cond text-[12.5px] text-white/45">
-        <span className="truncate">{issueName(x.it)}, page {x.page + 1}</span>
+      <span className="mt-auto pt-4 flex items-center justify-between gap-2 text-[12.5px] text-[#5b6b7d]">
+        <span className="lib-cond truncate">{issueName(x.it)}, page {x.page + 1}</span>
         <span className="flex items-center gap-1 shrink-0">
-          <button onClick={share} disabled={busy} aria-label="Share this insight" className="w-8 h-8 rounded-full grid place-items-center text-white/60 hover:text-white hover:bg-white/10" data-testid={`for-you-share-${i}`}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}</button>
-          <span className="group-hover:text-white/80">Read →</span>
+          <button onClick={share} disabled={busy} aria-label="Share this insight" className="w-8 h-8 rounded-full grid place-items-center hover:bg-black/[0.06]" data-testid={`for-you-share-${i}`}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}</button>
+          <span className="font-medium text-[color:var(--navy)]">Read it →</span>
         </span>
       </span>
     </div>
   );
 }
 
+// The heading a page falls under, for a match found in the page text.
+function headOf(it, page) {
+  const hs = flatHeads(it).filter((h) => h.page != null && h.page <= page);
+  return hs.length ? hs.reduce((a, b) => (b.page >= a.page ? b : a)) : { title: issueName(it), section: "", idx: page };
+}
+
+/* The reader's watchlist: subjects from our list and up to five words of their own, with the
+   latest updates on them as paper cards, each update once with every item it touches. */
 function ForYou({ slug, lib, items, profile, onOpen, onTune, compact = false, narrow = false, switcher = null, boxed = false }) {
   const mine = useMine();
-  const picks = useMemo(() => picksFor(items, mine), [items, mine]);
+  const [found, setFound] = useState(null);
+  const wordsKey = mine.words.join("|");
+  useEffect(() => {
+    if (!slug || !wordsKey) { setFound(null); return undefined; }
+    let live = true;
+    publicApi.get(`/public/libraries/${slug}/watch`, { params: { words: wordsKey } }).then((r) => { if (live) setFound(r.data); }).catch(() => { if (live) setFound({ words: [] }); });
+    return () => { live = false; };
+  }, [slug, wordsKey]);
+  const picks = useMemo(() => {
+    const out = picksFor(items, mine).map((x) => ({ ...x, words: [] }));
+    const at = new Map(out.map((x) => [`${x.it.flipbook_id}:${x.page}`, x]));
+    (found?.words || []).forEach(({ word, results }) => results.forEach((r) => {
+      const it = items.find((i) => i.flipbook_id === r.flipbook_id);
+      if (!it) return;
+      const key = `${r.flipbook_id}:${r.page}`;
+      if (at.has(key)) { const y = at.get(key); if (!y.tags.includes(word)) { y.tags.push(word); y.words.push(word); } return; }
+      if (out.length >= 10) return;
+      const h = headOf(it, r.page);
+      const y = { it, page: r.page, title: h.title, section: h.section, idx: `w${r.page}`, topic: word, tags: [word], words: [word] };
+      at.set(key, y); out.push(y);
+    }));
+    return out;
+  }, [items, mine, found]);
   const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
-  if (!mine.topics.length) {
+  if (!mine.topics.length && !mine.words.length) {
     return (
       <section className={`${pad} ${compact ? "pt-4" : "pt-2 pb-8"}`} data-testid="for-you-invite">
         <button onClick={onTune} className="w-full max-w-3xl text-left rounded-2xl lib-glass px-5 py-4 flex items-center gap-4 hover:bg-white/[0.12] transition-colors">
           <span className="w-10 h-10 rounded-full bg-white/10 grid place-items-center shrink-0"><Sparkles className="w-[18px] h-[18px] text-[color:var(--mist)]" /></span>
           <span className="flex-1 min-w-0">
-            <span className="block text-[16px]">Make this your own edition</span>
-            <span className="block text-[13.5px] text-white/60 mt-0.5">Pick the topics you follow, and every visit opens with the updates that matter to you.</span>
+            <span className="block text-[16px]">Start your watchlist</span>
+            <span className="block text-[13.5px] text-white/60 mt-0.5">Add the laws and words you keep an eye on, such as GST, FEMA or "TDS on rent". Each issue opens with what moved on them.</span>
           </span>
-          <span className="hidden sm:inline-flex h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium items-center shrink-0">Choose topics</span>
+          <span className="hidden sm:inline-flex h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium items-center shrink-0">Start a watchlist</span>
         </button>
       </section>
     );
   }
-  const first = (profile?.name || "").split(" ")[0];
+  const latest = items.find((i) => !undated(i));
+  const inLatest = latest ? picks.filter((x) => x.it.flipbook_id === latest.flipbook_id).length : 0;
+  const quiet = (found?.words || []).filter((w) => !w.latest).map((w) => w.word);
+  const watched = [...mine.topics, ...mine.words];
+  const month = latest ? monthOf(latest) : "this month";
+  const headline = inLatest ? `${inLatest} ${inLatest === 1 ? "update" : "updates"} on your watchlist in ${month}` : `Nothing new on your watchlist in ${month}`;
   return (
-    <section className={switcher || boxed ? "rounded-3xl bg-[#11253c] border border-[rgba(157,184,212,0.2)] px-6 pt-5 pb-5 overflow-hidden" : `${compact ? "pt-4" : "pt-2 pb-8"}`} aria-label="For you" data-testid="for-you">
+    <section className={switcher || boxed ? "rounded-3xl bg-[#11253c] border border-[rgba(157,184,212,0.2)] px-6 pt-5 pb-5 overflow-hidden" : `${compact ? "pt-4" : "pt-2 pb-8"}`} aria-label="Your watchlist" data-testid="for-you">
       {switcher && <div className="flex justify-end mb-1">{switcher}</div>}
-      <div className={`${switcher || boxed ? "" : pad} flex items-end justify-between gap-4 mb-3`}>
+      <div className={`${switcher || boxed ? "" : pad} flex items-start justify-between gap-4 mb-3`}>
         <div className="min-w-0">
-          <p className="lib-cond uppercase tracking-[0.16em] text-[12px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />For you{first ? `, ${first}` : ""}</p>
-          <h2 className={`${compact ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>Your topics: {mine.topics.slice(0, 4).join(", ")}{mine.topics.length > 4 ? ` and ${mine.topics.length - 4} more` : ""}</h2>
+          <p className="text-[13px] text-[color:var(--mist)]">Your watchlist</p>
+          <h2 className={`${compact ? "text-[20px]" : "text-[24px]"} font-light leading-tight mt-1`} data-testid="watch-headline">{headline}</h2>
+          <p className="mt-2 flex flex-wrap gap-1.5" data-testid="watch-items">
+            {watched.slice(0, 8).map((t) => <span key={t} className="lib-cond h-6 px-2.5 rounded-full border border-white/15 text-[12px] text-white/75 inline-flex items-center">{t}</span>)}
+            {watched.length > 8 && <span className="lib-cond h-6 px-1 text-[12px] text-white/50 inline-flex items-center">and {watched.length - 8} more</span>}
+          </p>
         </div>
-        <button onClick={onTune} className="shrink-0 h-9 px-3.5 rounded-full text-[13.5px] text-white/75 hover:text-white hover:bg-white/10 flex items-center gap-2" data-testid="for-you-edit"><SlidersHorizontal className="w-4 h-4" /><span className="hidden sm:inline">Edit topics</span></button>
+        <button onClick={onTune} className="shrink-0 h-9 px-3.5 rounded-full text-[13.5px] text-white/75 hover:text-white hover:bg-white/10 flex items-center gap-2" data-testid="for-you-edit"><SlidersHorizontal className="w-4 h-4" /><span className="hidden sm:inline">Edit</span></button>
       </div>
       {picks.length === 0 ? (
-        <p className={`${pad} text-[14.5px] text-white/60`}>Nothing on your topics in the latest issues. Every past issue is below, and Ask can search them all.</p>
+        <p className={`${switcher || boxed ? "" : pad} text-[14.5px] text-white/60`}>Nothing on your watchlist in the latest issues. Past issues are a tab away, and Ask SDU can search them all.</p>
       ) : (
-        <div className={`lib-shelf flex gap-3 overflow-x-auto snap-x snap-mandatory ${pad} ${compact ? "scroll-px-4" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pb-2`}>
-          {picks.map((x, i) => slug ? <TopicCard key={`${x.it.flipbook_id}-${x.idx}`} slug={slug} lib={lib} x={x} i={i} onOpen={onOpen} /> : (
-            <button key={`${x.it.flipbook_id}-${x.idx}`} onClick={() => onOpen(x.it, x.page)} onMouseEnter={() => prefetch(x.it)}
-              className="shrink-0 w-[248px] sm:w-[280px] text-left rounded-2xl lib-glass p-4 hover:bg-white/[0.12] transition-colors group lib-swap" style={{ animationDelay: `${i * 40}ms` }} data-testid={`for-you-${i}`}>
-              <span className="lib-cond inline-flex h-6 px-2.5 rounded-full bg-white/10 text-[12px] text-white/85 items-center">{x.topic}</span>
-              <span className="block mt-3 text-[15px] leading-snug text-white/90 line-clamp-3 min-h-[3.9em] group-hover:text-white">{x.title}</span>
-              <span className="mt-3 flex items-center justify-between lib-cond text-[12.5px] text-white/45"><span>{issueName(x.it)}</span><span className="group-hover:text-white/80">Page {x.page + 1} →</span></span>
-            </button>
-          ))}
+        <div className={`lib-shelf flex gap-3.5 overflow-x-auto snap-x snap-mandatory ${switcher || boxed ? "" : pad} ${compact ? "scroll-px-4" : narrow ? "" : "scroll-px-4 sm:scroll-px-8 lg:scroll-px-12"} pt-1 pb-3`}>
+          {picks.map((x, i) => <TopicCard key={`${x.it.flipbook_id}-${x.page}`} slug={slug} lib={lib} x={x} i={i} onOpen={onOpen} />)}
         </div>
       )}
+      {quiet.length > 0 && <p className={`${switcher || boxed ? "" : pad} mt-1 text-[13px] text-white/50`} data-testid="watch-quiet">Nothing on {quiet.map((w) => `“${w}”`).join(", ").replace(/, ([^,]*)$/, " or $1")} in {month}.</p>}
     </section>
   );
 }
@@ -1416,7 +1528,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
             ))}
             {!more && <button onClick={() => setMore(true)} className="h-8 px-3 rounded-full text-[13px] text-[color:var(--mist)] hover:bg-white/10">More industries</button>}
           </div>
-          {onTopics && <button onClick={onTopics} className="mt-3 text-[13px] text-white/60 hover:text-white underline-offset-4 hover:underline" data-testid="lens-topics">Or choose the topics you follow</button>}
+          {onTopics && <button onClick={onTopics} className="mt-3 text-[13px] text-white/60 hover:text-white underline-offset-4 hover:underline" data-testid="lens-topics">Or start a watchlist of the laws you follow</button>}
         </div>
       </section>
     );
@@ -2075,7 +2187,7 @@ function NoteBox({ item, page, onClose }) {
 const JOIN_COPY = {
   issue: ["Every past issue, in one place", "Register free to read every past issue, search across all of them and keep the PDFs for your files."],
   pdf: ["Keep it for your files", "Register free to download this issue and every past one as a PDF."],
-  edition: ["Your own edition", "Tell us what you follow. Each visit will open with the updates on your topics, the dates that apply to you, and a shorter audio briefing on just those subjects."],
+  edition: ["Your own edition", "Tell us what you follow. Each visit will open with the updates on your watchlist, the dates that apply to you, and a shorter audio briefing on just those subjects."],
   lens: ["Every brief for your industry", "Each update this month, retold in a few lines from your side of the table. Register free to read them all."],
   comment: ["Join the conversation", "Ask {firm} about this passage and get the reply right here, or share your view with other readers."],
   highlight: ["Keep this passage", "Highlight what matters and find it again, with your notes, on any device."],
@@ -2089,7 +2201,7 @@ const PERK = {
   archive: "Every past issue, with search across all of them",
   pdf: "The PDFs, to keep for your files",
   lens: "Every update retold in a few lines for your industry",
-  edition: "Your own edition: your topics first, every visit",
+  edition: "Your own edition: your watchlist first, every visit",
   ask: "Ask {firm} anything, with answers drawn from every issue",
   desk: "Saved pages, highlights and private notes, on any device",
   talk: "Ask {firm} about any passage and get the reply on the page",
@@ -2193,7 +2305,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
             )}
             {topics.length > 0 && (
               <div className="pt-2">
-                <p className="text-[13px] text-white/55 mb-2">Topics you follow</p>
+                <p className="text-[13px] text-white/55 mb-2">Your watchlist: the subjects you follow</p>
                 <TopicPicker topics={topics} value={interests} onChange={setInterests} />
               </div>
             )}
@@ -2560,7 +2672,7 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
   const init = useCallback(() => ({
     name: profile?.name || "", designation: profile?.designation || "", organisation: profile?.organisation || "", show_company: !!profile?.show_company,
     industries: profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : [],
-    interests: profile?.interests || [], newsletter: !!profile?.newsletter, describes: profile?.describes || "one",
+    interests: profile?.interests || [], words: profile?.words || [], newsletter: !!profile?.newsletter, describes: profile?.describes || "one",
   }), [profile]);
   const [f, setF] = useState(init);
   const [busy, setBusy] = useState(false);
@@ -2571,7 +2683,7 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
   const suggested = (profile?.also || []).filter((t) => !f.interests.some((x) => x.toLowerCase() === t.toLowerCase())).slice(0, 5);
   const save = async () => {
     setBusy(true);
-    const body = own ? { ...f, name: f.name.trim() } : { industries: f.industries, interests: f.interests, describes: f.describes };
+    const body = own ? { ...f, name: f.name.trim() } : { industries: f.industries, interests: f.interests, words: f.words, describes: f.describes };
     try { const { data } = await publicApi.put(`/public/libraries/${slug}/me`, body); onSaved(data); toast.success("Saved. Your page now follows these choices."); }
     catch (e) { if (e?.response?.status === 403) onJoin(); else toast.error(errMsg(e)); }
     setBusy(false);
@@ -2605,9 +2717,13 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
               <p className="text-[12.5px] text-white/45 mt-2">Up to 3. The first is your sector. Each update is retold for these, and Ask points out what matters for a business like yours.</p>
             </section>
           )}
+          <section>
+            <p className={label}>Your own watchlist words</p>
+            <WordInput slug={slug} value={f.words} onChange={(v) => setF({ ...f, words: v })} />
+          </section>
           {all.length > 0 && (
             <section>
-              <p className={label}>Topics you follow</p>
+              <p className={label}>Your watchlist</p>
               <TopicPicker topics={all} value={f.interests} onChange={(v) => setF({ ...f, interests: v })} />
               {suggested.length > 0 && (
                 <div className="mt-3">
@@ -3245,9 +3361,9 @@ function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) 
               {heads.map((h, i) => <li key={i} className="line-clamp-1">{h.title}</li>)}
             </ul>
           )}
-          <div className="mt-3 flex items-center gap-2">
-            <button onClick={(e) => onRead(e.currentTarget.closest("section")?.querySelector(".lib-cover"))} className="h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium active:scale-[0.98] transition" data-testid="latest-read">{readWord(item, shelf)}</button>
-            {item.audio && <button onClick={onListen} className="h-10 px-3.5 rounded-full lib-glass flex items-center gap-1.5 text-[13.5px]" data-testid="latest-listen"><Headphones className="w-4 h-4" />Listen<span className="lib-cond text-[12px] text-white/55">{Math.max(1, Math.round((item.audio.duration || 0) / 60))} min</span></button>}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button onClick={(e) => onRead(e.currentTarget.closest("section")?.querySelector(".lib-cover"))} className="h-10 px-5 shrink-0 whitespace-nowrap rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium active:scale-[0.98] transition" data-testid="latest-read">{readWord(item, shelf)}</button>
+            {item.audio && <button onClick={onListen} className="h-10 px-3.5 shrink-0 whitespace-nowrap rounded-full lib-glass flex items-center gap-1.5 text-[13.5px]" data-testid="latest-listen"><Headphones className="w-4 h-4" />Listen<span className="lib-cond text-[12px] text-white/55">{Math.max(1, Math.round((item.audio.duration || 0) / 60))} min</span></button>}
             <button onClick={onShare} className="h-10 w-10 rounded-full lib-glass grid place-items-center" aria-label={`Share ${issueName(item)}`}><Share2 className="w-4 h-4" /></button>
           </div>
           <p className="lib-cond mt-2 text-[12px] text-white/45">{item.page_count} pages{locked ? ", free when you register" : ""}</p>
@@ -3267,7 +3383,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
   useEffect(() => { if (narrow) setSlot(document.getElementById("deck-tabs")); }, [narrow]);
   const lensOn = !!(lib.ask_ai && (lib.industries || []).some((x) => x !== "Other"));
   const hasInd = theirs.length > 0 || !!picked || profile?.describes === "adviser";
-  const hasTopics = mine.topics.length > 0;
+  const hasTopics = mine.topics.length > 0 || mine.words.length > 0;
   const pad = narrow ? "" : compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
   if (!lensOn) return <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} compact={compact} narrow={narrow} />;
   const cur = tab || (hasInd || !hasTopics ? "lens" : "you");
@@ -3275,7 +3391,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
     <button key={key} onClick={() => setTab(key)} aria-pressed={cur === key} data-testid={`deck-${key}`}
       className={`${narrow ? "h-7 px-3 text-[12.5px]" : "h-9 px-4 text-[13.5px]"} rounded-full whitespace-nowrap transition-colors ${cur === key ? "bg-white text-[color:var(--ink)] font-medium" : "text-white/75 hover:text-white"}`}>{label}</button>
   );
-  const sw = hasTopics ? <div className={`inline-flex shrink-0 rounded-full bg-white/[0.07] border border-white/10 ${narrow ? "p-0.5" : "p-1"}`} role="group" aria-label="Show">{seg("lens", "Your space")}{seg("you", "Your topics")}</div> : null;
+  const sw = hasTopics ? <div className={`inline-flex shrink-0 rounded-full bg-white/[0.07] border border-white/10 ${narrow ? "p-0.5" : "p-1"}`} role="group" aria-label="Show">{seg("lens", "Your space")}{seg("you", "Your watchlist")}</div> : null;
   const lineTab = (key, label) => (
     <button key={key} onClick={() => (key === "you" && !hasTopics ? onTune() : setTab(key))} aria-pressed={cur === key} data-testid={`deck-${key}`}
       className={`relative h-12 flex items-center text-[14.5px] whitespace-nowrap transition-colors ${cur === key ? "text-white" : "text-white/60 hover:text-white"}`}>
@@ -3286,7 +3402,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
   const inside = !onLine && (narrow && cur === "lens" ? hasInd : narrow);
   return (
     <div className={compact || narrow ? "" : "pb-6"} data-testid="today-deck">
-      {onLine && createPortal(<>{lineTab("lens", "Your space")}{lineTab("you", "Your topics")}</>, slot)}
+      {onLine && createPortal(<>{lineTab("lens", "Your space")}{lineTab("you", "Your watchlist")}</>, slot)}
       {hasTopics && !inside && !onLine && (
         <div className={`${pad} ${compact ? "pt-5" : ""} mb-1`}>{sw}</div>
       )}
@@ -3297,7 +3413,7 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
           : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
       {!hasTopics && hasInd && !onLine && (
         <div className={`${pad} pt-3`}>
-          <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Add the topics you follow for a For you list</button>
+          <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Start a watchlist of the laws and words you follow</button>
         </div>
       )}
     </div>
@@ -4286,7 +4402,7 @@ export default function Library({ embed = false }) {
     publicApi.get(`/public/libraries/${slug}/me`, { timeout: 70000 }).then((r) => live && setProfile(r.data)).catch(() => live && setProfile(null));
     return () => { live = false; };
   }, [reader?.token, slug]);
-  const mine = useMemo(() => ({ industry: profile?.industry || "", topics: profile ? [...new Set([...(profile.interests || []), ...(profile.also || [])])] : [] }), [profile]);
+  const mine = useMemo(() => ({ industry: profile?.industry || "", words: profile?.words || [], topics: profile ? [...new Set([...(profile.interests || []), ...(profile.also || [])])] : [] }), [profile]);
   // my desk: theirs once this device has their own sign-in
   const [deskItems, setDeskItems] = useState([]);
   const [deskOpen, setDeskOpen] = useState(false);
