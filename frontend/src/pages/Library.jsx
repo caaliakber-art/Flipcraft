@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, List, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -648,8 +648,25 @@ function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onC
   useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const send = () => { if (q.trim().length >= 2 && !busy) { ask(q); setQ(""); setTalk(false); } };
   const bubbleIn = "max-w-[86%] rounded-2xl rounded-tl-md bg-white border border-[#dfe8f1] shadow-[0_1px_1px_rgba(16,42,67,0.06)] px-3.5 py-2.5";
+  // a swipe right takes the reader back to where they came from (a Spot, or the tab they were on)
+  const pane = useRef(null);
+  const sw = useRef(null);
+  const tStart = (e) => { if (e.touches.length !== 1 || ownsSideways(e.target, pane.current)) { sw.current = null; return; } const t = e.touches[0]; sw.current = { x: t.clientX, y: t.clientY, at: Date.now(), side: false, gone: false }; };
+  const tMove = (e) => {
+    const g = sw.current; if (!g || g.gone) return;
+    const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g.side) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { g.gone = true; return; } if (dx > 12 && dx > Math.abs(dy) * 1.5) g.side = true; else return; }
+    if (pane.current) { pane.current.style.transition = "none"; pane.current.style.transform = `translate3d(${Math.max(0, dx)}px,0,0)`; }
+  };
+  const tEnd = (e) => {
+    const g = sw.current; sw.current = null; const el = pane.current; if (!g || g.gone || !g.side || !el) return;
+    const dx = e.changedTouches[0].clientX - g.x;
+    if (dx > el.clientWidth * 0.3 || (dx > 60 && Date.now() - g.at < 450)) {
+      tick(6); el.style.transition = "transform 200ms cubic-bezier(0.4, 0, 1, 1)"; el.style.transform = `translate3d(${el.clientWidth}px,0,0)`; setTimeout(onClose, 190);
+    } else { el.style.transition = "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)"; el.style.transform = ""; }
+  };
   return createPortal(
-    <div className="fixed inset-x-0 top-0 z-[45] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ bottom: "calc(56px + env(safe-area-inset-bottom))", "--ink": "#0a1626", "--mist": "#9db8d4", "--navy": "#204262" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
+    <div ref={pane} onTouchStart={tStart} onTouchMove={tMove} onTouchEnd={tEnd} onTouchCancel={tEnd} className="fixed inset-x-0 top-0 z-[45] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ bottom: "calc(56px + env(safe-area-inset-bottom))", "--ink": "#0a1626", "--mist": "#9db8d4", "--navy": "#204262" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
       <header className="shrink-0 flex items-center gap-3 px-2 h-14 bg-white border-b border-[#dfe8f1]" style={{ paddingTop: "env(safe-area-inset-top)" }}>
         <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full hover:bg-[#eef3f8]" aria-label="Back" data-testid="ask-chat-close"><ArrowLeft className="w-5 h-5" /></button>
         <div className="w-9 h-9 rounded-full bg-[#1d4f7c] text-white grid place-items-center text-[12px] font-semibold tracking-wide shrink-0">{firm.slice(0, 3).toUpperCase()}</div>
@@ -1877,9 +1894,9 @@ function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
     </>
   ) : (
     <>
-      {brief ? <p className={`mt-4 ${wide ? "text-[19px] leading-[1.6]" : "text-[17px] leading-[1.55]"} text-[#24384d]`}>{brief}</p>
+      {brief ? <p className={`spot-brief mt-4 ${wide ? "text-[19px] leading-[1.6]" : "text-[17px] leading-[1.55]"} text-[#24384d]`}>{brief}</p>
         : x.fetch && <span className="mt-5 block space-y-3" aria-label="Preparing">{[95, 88, 70].map((w, i) => <span key={i} className="block h-3 rounded-full bg-black/10 animate-pulse" style={{ width: `${w}%` }} />)}</span>}
-      {c.act && <p className={`mt-5 rounded-[16px] bg-[rgba(32,66,98,0.08)] px-5 py-4 ${wide ? "text-[16.5px]" : "text-[15.5px]"} leading-[1.5]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "Worth checking: "}</b>{c.act}</p>}
+      {c.act && <p className={`spot-act mt-5 rounded-[16px] bg-[rgba(32,66,98,0.08)] px-5 py-4 ${wide ? "text-[16.5px]" : "text-[15.5px]"} leading-[1.5]`}><b className="font-medium text-[color:var(--navy)]">{adviser ? "Tell your clients: " : "Worth checking: "}</b>{c.act}</p>}
     </>
   );
   const read = !c.locked && <button onClick={() => onOpen(it, c.page ?? 0)} className="self-start text-[15.5px] font-medium text-[color:var(--navy)] flex items-center gap-1.5 hover:gap-2.5 transition-all" data-testid="spot-read">Read the page <ChevronRight className="w-4 h-4" /></button>;
@@ -1910,7 +1927,7 @@ function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
         <p className="lib-cond text-[13px] text-[#5b6b7d] truncate">{issueName(it)} · page {(c.page ?? 0) + 1}</p>
         <SpotMark lib={lib} className="shrink-0" />
       </div>
-      <div className="my-auto py-4">
+      <div className="spot-body my-auto py-4">
         {chips}
         <h3 className="mt-3 text-[25px] leading-[1.22] font-medium">{head}</h3>
         {body}
@@ -2015,21 +2032,22 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const run = x ? spots.map((s, j) => ({ s, j })).filter(({ s }) => s.kind === "card" && s.it?.flipbook_id === x.it?.flipbook_id) : [];
   const railBtn = (key, label, icon, on, onClick, extra = null) => (wide ? (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="flex flex-col items-center gap-1.5 text-white" data-testid={`spot-${key}`}>
-      <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>
+      {icon === "orb" ? <SduOrb firm={firm} size={48} /> : <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>}
       <span className="lib-cond text-[11.5px] text-white/80 leading-none">{extra ?? label}</span>
     </button>
   ) : (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="relative" data-testid={`spot-${key}`}>
-      <span className={`w-[44px] h-[44px] rounded-full grid place-items-center shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)] ring-2 ring-[color:var(--paper)] transition-colors ${on ? "bg-white text-[color:var(--navy)]" : "bg-[color:var(--navy)] text-white"}`}>{icon}</span>
+      {icon === "orb" ? <SduOrb firm={firm} size={44} className="ring-2 ring-[color:var(--paper)] shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)]" />
+        : <span className={`w-[44px] h-[44px] rounded-full grid place-items-center shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)] ring-2 ring-[color:var(--paper)] transition-colors ${on ? "bg-white text-[color:var(--navy)]" : "bg-[color:var(--navy)] text-white"}`}>{icon}</span>}
       {extra && extra !== label && /^\d+$/.test(extra) && <span className="lib-cond absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[color:var(--ink)] text-[10.5px] grid place-items-center shadow">{extra}</span>}
     </button>
   ));
   const rail = (
     <>
-      {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck className="w-5 h-5" /> : <Bookmark className="w-5 h-5" />, kept, keep)}
+      {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck key="k" className="w-5 h-5 lib-pop" /> : <Bookmark key="n" className="w-5 h-5" />, kept, keep)}
       {railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
       {railBtn("share", "Share", sharing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Share2 className="w-5 h-5" />, null, share)}
-      {onAsk && railBtn("ask", `Ask ${firm}`, <span className="text-[12px] font-semibold tracking-wide">{firm.slice(0, 3).toUpperCase()}</span>, null, () => { if (!inline) onClose(); const t = card && spotText.get(`${card.it.flipbook_id}:${card.c.page}`); onAsk(card ? { headline: t?.headline || card.c.headline, brief: card.fetch ? t?.summary || "" : card.c.brief || "", it: card.it, page: card.c.page ?? 0 } : undefined); }, "Ask")}
+      {onAsk && railBtn("ask", `Ask ${firm}`, "orb", null, () => { if (!inline) onClose(); const t = card && spotText.get(`${card.it.flipbook_id}:${card.c.page}`); onAsk(card ? { headline: t?.headline || card.c.headline, brief: card.fetch ? t?.summary || "" : card.c.brief || "", it: card.it, page: card.c.page ?? 0 } : undefined); }, "Ask")}
     </>
   );
   const top = inline ? "14px" : "calc(max(10px,env(safe-area-inset-top)) + 62px)";
@@ -3792,6 +3810,17 @@ function useTabSwipe(on, current, go, paneRef) {
 
 /* Phone: Ask SDU sits outside the tabs as a floating bubble, the way assistants sit over an app.
    On a first visit it opens out to say what it is, then settles into a circle. */
+/* The firm's Ask mark: a deep blue orb with a light that slowly circles its edge now and then,
+   and a small sparkle. Alive, never blinking. */
+function SduOrb({ firm, size = 44, className = "" }) {
+  return (
+    <span className={`sdu-orb relative shrink-0 rounded-full grid place-items-center text-white font-semibold tracking-wide ${className}`} style={{ width: size, height: size, fontSize: Math.round(size * 0.28) }} aria-hidden="true">
+      <span className="relative z-[1]">{firm.slice(0, 3).toUpperCase()}</span>
+      <Sparkles className="sdu-orb-spark absolute z-[1]" style={{ width: Math.round(size * 0.3), height: Math.round(size * 0.3), top: -Math.round(size * 0.04), right: -Math.round(size * 0.04) }} />
+    </span>
+  );
+}
+
 function AskBubble({ firm, lift = false, onAsk }) {
   const [wide, setWide] = useState(() => { try { return !localStorage.getItem("fc_ask_bubble"); } catch { return false; } });
   useEffect(() => {
@@ -3801,10 +3830,10 @@ function AskBubble({ firm, lift = false, onAsk }) {
   }, [wide]);
   return (
     <button onClick={onAsk} aria-label={`Ask ${firm}`} data-testid="ask-bubble"
-      className="md:hidden fixed right-4 z-[61] h-14 rounded-full flex items-center gap-2 pl-[7px] text-white shadow-[0_14px_34px_-10px_rgba(0,0,0,0.85)] transition-[width,padding] duration-500"
-      style={{ bottom: `calc(${lift ? 68 : 0}px + 56px + 14px + env(safe-area-inset-bottom))`, width: wide ? 148 : 56, paddingRight: wide ? 16 : 7,
-        background: "linear-gradient(135deg, #2b5a88 0%, #204262 55%, #142c45 100%)", border: "1px solid rgba(157,184,212,0.45)" }}>
-      <span className="w-[42px] h-[42px] shrink-0 rounded-full bg-white text-[color:var(--navy)] grid place-items-center text-[12.5px] font-semibold tracking-wide">{firm.slice(0, 3).toUpperCase()}</span>
+      className="lib-askbubble md:hidden fixed right-4 z-[61] h-14 rounded-full flex items-center gap-2 pl-[5px] text-white shadow-[0_14px_34px_-10px_rgba(0,0,0,0.85)] transition-[width,padding] duration-500"
+      style={{ bottom: `calc(${lift ? 68 : 0}px + 56px + 14px + env(safe-area-inset-bottom))`, width: wide ? 152 : 56, paddingRight: wide ? 16 : 5,
+        background: wide ? "rgba(11,24,40,0.92)" : "transparent", border: wide ? "1px solid rgba(157,184,212,0.35)" : "1px solid transparent", backdropFilter: wide ? "blur(8px)" : undefined }}>
+      <SduOrb firm={firm} size={46} />
       <span className={`whitespace-nowrap text-[14.5px] font-medium transition-opacity duration-300 ${wide ? "opacity-100" : "opacity-0"}`}>Ask {firm}</span>
     </button>
   );
@@ -3813,8 +3842,8 @@ function AskBubble({ firm, lift = false, onAsk }) {
 function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, onAsk, onDesk }) {
   const tab = (key, label, Icon, on, onClick, badge = 0) => (
     <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`nav-${key}`}
-      className={`relative flex-1 min-w-0 h-14 flex flex-col items-center justify-center gap-1 text-[11.5px] transition-colors ${on ? "text-white" : "text-white/55"}`}>
-      <span className="relative"><Icon className="w-[21px] h-[21px]" strokeWidth={on ? 2.1 : 1.7} />
+      className={`relative z-[1] flex-1 min-w-0 h-14 flex flex-col items-center justify-center gap-1 text-[11.5px] transition-colors ${on ? "text-white" : "text-white/55"}`}>
+      <span key={on ? "on" : "off"} className={`relative ${on ? "tab-pop" : ""}`}><Icon className="w-[21px] h-[21px]" strokeWidth={on ? 2.1 : 1.7} />
         {badge > 0 && <span className="lib-cond absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[color:var(--ink)] text-[10px] grid place-items-center">{badge}</span>}</span>
       <span className={on ? "font-medium" : ""}>{label}</span>
     </button>
@@ -3822,6 +3851,10 @@ function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, o
   return (
     <nav className="md:hidden fixed inset-x-0 z-[60] lib-bottombar border-t border-white/10 bg-[#0b1828]/95 backdrop-blur-md flex px-1"
       style={{ bottom: lift ? 68 : 0, paddingBottom: lift ? 0 : "env(safe-area-inset-bottom)" }} aria-label="Library sections" data-testid="bottom-bar">
+      {/* a soft pill that slides to the tab you're on */}
+      {(() => { const i = deskOn ? 3 : askOn ? -1 : ["home", "spots", "issues"].indexOf(view); return i < 0 ? null : (
+        <span aria-hidden="true" className="absolute top-[5px] h-[28px] rounded-full bg-white/[0.11]"
+          style={{ width: "calc((100% - 8px) / 4 - 28px)", left: `calc(4px + ${i} * (100% - 8px) / 4 + 14px)`, transition: "left 420ms cubic-bezier(0.2, 1.3, 0.4, 1)" }} />); })()}
       {tab("home", "This month", Newspaper, view === "home" && !askOn && !deskOn, () => onView("home"))}
       {tab("spots", "Spots", SquarePlay, view === "spots" && !askOn && !deskOn, () => onView("spots"))}
       {tab("issues", "Issues", LibraryIcon, view === "issues" && !askOn && !deskOn, () => onView("issues"))}
@@ -3831,16 +3864,23 @@ function BottomBar({ view, askOn, deskOn, deskCount = 0, lift = false, onView, o
 }
 
 function ViewTabs({ view, askLabel, deskCount = 0, onView, onAsk, onDesk, children }) {
+  // one underline that glides to the tab you pick, instead of jumping
+  const row = useRef(null);
+  const [line, setLine] = useState(null);
+  useLayoutEffect(() => {
+    const set = () => { const b = row.current?.querySelector(`[data-testid="tab-${view}"]`); if (b) setLine({ left: b.offsetLeft, width: b.offsetWidth }); };
+    set(); window.addEventListener("resize", set); return () => window.removeEventListener("resize", set);
+  }, [view, askLabel, deskCount]);
   const tab = (key, label, on, onClick, extra = null) => (
     <button key={key} onClick={onClick} aria-current={on ? "page" : undefined} data-testid={`tab-${key}`}
       className={`relative h-12 flex items-center gap-2 text-[14.5px] transition-colors ${on ? "text-white" : "text-white/60 hover:text-white"}`}>
       {label}{extra}
-      <span className={`absolute left-0 right-0 bottom-0 h-[2px] rounded-full transition-opacity ${on ? "bg-white opacity-100" : "opacity-0"}`} />
     </button>
   );
   return (
     <div className="hidden md:block lib-topicbar sticky top-0 z-20" data-testid="view-tabs">
-      <div className="relative px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+      <div ref={row} className="relative px-8 lg:px-12 flex items-center gap-7 border-b border-white/[0.07]" role="tablist" aria-label="Library sections">
+        {line && <span aria-hidden="true" className="absolute bottom-0 h-[2px] rounded-full bg-white" style={{ left: line.left, width: line.width, transition: "left 420ms cubic-bezier(0.2, 1.2, 0.4, 1), width 420ms cubic-bezier(0.2, 1.2, 0.4, 1)" }} data-testid="tab-line" />}
         {view === "home" && <div id="deck-tabs" className="absolute top-0 bottom-0 left-[calc(50%+20px)] flex items-center gap-7" />}
         {tab("home", "This month", view === "home", () => onView("home"))}
         {tab("spots", "Spots", view === "spots", () => onView("spots"))}
@@ -4391,6 +4431,80 @@ function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose
   );
 }
 
+/* Foldables. Chrome on Android (138+) tells a page when the screen is split by a hinge:
+   side by side ("book": a Fold held open like a book) or one above the other ("laptop": a
+   Flip half open on a table). Anything that can't tell gets the normal layout. */
+function readFold() {
+  if (typeof window === "undefined") return null;
+  const mm = (q) => { try { return window.matchMedia(q).matches; } catch { return false; } };
+  const segs = window.viewport?.segments || window.visualViewport?.segments || null;
+  let kind = mm("(horizontal-viewport-segments: 2)") ? "book" : mm("(vertical-viewport-segments: 2)") ? "laptop" : null;
+  if (!kind && segs?.length === 2) kind = Math.abs(segs[0].y - segs[1].y) < 2 ? "book" : "laptop";
+  if (!kind) return null;
+  const [a, b] = segs?.length === 2 ? segs : [null, null];
+  const W = window.innerWidth; const H = window.innerHeight;
+  // where the hinge sits and how wide it is (0 when the browser only gives the media query)
+  const hinge = kind === "book"
+    ? (a && b ? { at: a.x + a.width, gap: Math.max(0, b.x - (a.x + a.width)) } : { at: W / 2, gap: 0 })
+    : (a && b ? { at: a.y + a.height, gap: Math.max(0, b.y - (a.y + a.height)) } : { at: H / 2, gap: 0 });
+  return { kind, ...hinge };
+}
+
+function useFold() {
+  const [f, setF] = useState(readFold);
+  useEffect(() => {
+    const u = () => setF((old) => { const n = readFold(); return JSON.stringify(n) === JSON.stringify(old) ? old : n; });
+    const qs = ["(horizontal-viewport-segments: 2)", "(vertical-viewport-segments: 2)"].map((q) => { try { return window.matchMedia(q); } catch { return null; } }).filter(Boolean);
+    window.addEventListener("resize", u);
+    qs.forEach((q) => q.addEventListener?.("change", u));
+    return () => { window.removeEventListener("resize", u); qs.forEach((q) => q.removeEventListener?.("change", u)); };
+  }, []);
+  return f;
+}
+
+/* A first-time word when the phone is folded into a pose, then never again. */
+function FoldHello({ kind, top = null }) {
+  const key = `fc_fold_${kind}`;
+  const [on, setOn] = useState(() => { try { return !localStorage.getItem(key); } catch { return false; } });
+  useEffect(() => {
+    if (!on) return undefined;
+    try { localStorage.setItem(key, "1"); } catch { /* private mode */ }
+    const t = setTimeout(() => setOn(false), 4200);
+    return () => clearTimeout(t);
+  }, [on, key]);
+  if (!on) return null;
+  return (
+    <div className={`absolute z-[9] inset-x-0 ${top == null ? "top-[max(56px,calc(env(safe-area-inset-top)+50px))]" : ""} flex justify-center pointer-events-none lib-swap`} style={top == null ? undefined : { top }} data-testid="fold-hello">
+      <p className="lib-glass bg-[#0f1f33]/90 rounded-full px-4 py-2 text-[13.5px] shadow-2xl text-center max-w-[92%]">
+        {kind === "book" ? "Held like a book: a page on each side. Swipe from the edge to turn." : "Hands-free: the page above, the controls here."}
+      </p>
+    </div>
+  );
+}
+
+/* Flip half open on a table: the lower half becomes the controls, big enough for a thumb. */
+function FoldDeck({ gap, label, n, name, canPrev, canNext, onPrev, onNext, onBack, onContents, onListen, onComment }) {
+  const small = "h-11 px-4 rounded-full bg-white/[0.09] hover:bg-white/[0.16] text-[14px] flex items-center gap-2";
+  return (
+    <div className="flex-1 min-h-0 flex flex-col justify-center gap-4 px-5 pb-[max(12px,env(safe-area-inset-bottom))] border-t border-white/[0.06]" style={{ marginTop: gap }} data-testid="fold-deck">
+      <div className="flex items-center justify-between gap-4">
+        <button onClick={onPrev} disabled={!canPrev} aria-label="Previous page" className="w-16 h-16 rounded-full bg-white/[0.1] grid place-items-center disabled:opacity-30" data-testid="fold-prev"><ChevronLeft className="w-7 h-7" /></button>
+        <div className="min-w-0 text-center">
+          <p className="text-[15px] truncate">{name}</p>
+          <p className="lib-cond text-[13px] text-white/60 tabular-nums">Page {label} of {n}</p>
+        </div>
+        <button onClick={onNext} disabled={!canNext} aria-label="Next page" className="w-16 h-16 rounded-full bg-white text-[color:var(--ink)] grid place-items-center disabled:opacity-30" data-testid="fold-next"><ChevronRight className="w-7 h-7" /></button>
+      </div>
+      <div className="flex flex-wrap justify-center gap-2">
+        {onListen && <button onClick={onListen} className={small} data-testid="fold-listen"><Headphones className="w-4 h-4" />Listen</button>}
+        {onContents && <button onClick={onContents} className={small}><List className="w-4 h-4" />Contents</button>}
+        {onComment && <button onClick={onComment} className={small}><MessageSquare className="w-4 h-4" />Comment</button>}
+        <button onClick={onBack} className={small}><ArrowLeft className="w-4 h-4" />All issues</button>
+      </div>
+    </div>
+  );
+}
+
 function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPage, onShown, onSubscribe, subscribed, onShare, channel, sharedHead, onClearShared, highlight = null, reader = null, onNeedReader, onListen }) {
   const desk = useDesk();
   const [noteOpen, setNoteOpen] = useState(false);
@@ -4413,6 +4527,10 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const [readText, setReadText] = useState(false);
   const [returnTo, setReturnTo] = useState(null); // page to go back to after a jump from Contents
   const [lensOn, setLensOn] = useState(() => { try { return localStorage.getItem("fc_magnifier2") === "1"; } catch { return false; } });
+  const fold = useFold();
+  const book2 = fold?.kind === "book" && !embed; // Fold held like a book: the spread, spine on the hinge
+  const desk2 = fold?.kind === "laptop" && !embed; // Flip half open: the page above, the controls below
+  useEffect(() => { const t = setTimeout(() => { flipRef.current?.update(); measure(); }, 80); return () => clearTimeout(t); }, [fold?.kind, fold?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const fine = typeof window !== "undefined" && window.matchMedia?.("(hover: hover) and (pointer: fine)").matches;
   const wrapRef = useRef(null);
   const scrollRef = useRef(null);
@@ -4570,8 +4688,17 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const goTo = (p) => { const r = flipRef.current?.go(p); if (r != null) setPage(r); setTimeout(measure, 60); };
   const toggleFs = () => (document.fullscreenElement ? document.exitFullscreen() : rootRef.current.requestFullscreen?.());
 
-  return (
-    <div ref={rootRef} className="h-full flex flex-col min-h-0 relative" data-testid="library-reader">
+  const view = (
+    <div ref={rootRef} className={book2 || desk2 ? "lib fixed inset-0 z-[70] flex flex-col min-h-0 bg-[#0b1828] text-white" : "h-full flex flex-col min-h-0 relative"}
+      data-testid="library-reader" data-fold={book2 ? "book" : desk2 ? "laptop" : undefined}>
+      {(book2 || desk2) && <FoldHello kind={book2 ? "book" : "laptop"} top={desk2 ? fold.at + fold.gap + 14 : null} />}
+      {book2 && (
+        <>
+          {/* the hinge is the spine: a soft crease where the pages meet */}
+          <span aria-hidden="true" className="fc-spine pointer-events-none absolute top-0 bottom-0 z-[6]" style={{ left: fold.at - 14 + fold.gap / 2, width: 28 }} />
+          <button onClick={onBack} className="absolute z-[8] left-3 top-[max(10px,env(safe-area-inset-top))] h-9 pl-2.5 pr-3.5 rounded-full lib-glass text-[13.5px] flex items-center gap-1.5" data-testid="fold-back"><ArrowLeft className="w-4 h-4" />All issues</button>
+        </>
+      )}
       {noteOpen && <NoteBox key={`${item.flipbook_id}-${page}`} item={item} page={page} onClose={() => setNoteOpen(false)} />}
       {talk && createPortal(<div className="lib fixed inset-0 z-[80] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={item} pages={portrait || page === 0 ? [page] : [page, page + 1]} comments={comments} draft={talk.draft} onDraftUsed={() => {}} onClose={() => setTalk(null)} /></div>, document.body)}
       {sharedHead && (
@@ -4593,8 +4720,8 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
           </button>
         </div></div>
       )}
-      <div ref={scrollRef} className={`flex-1 min-h-0 ${zoom > 1 ? "overflow-auto lib-scroll" : "overflow-hidden"} flex`}>
-        <div className="m-auto shrink-0 p-3 sm:p-6 relative" style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}>
+      <div ref={scrollRef} className={`${desk2 ? "shrink-0" : "flex-1"} min-h-0 ${zoom > 1 ? "overflow-auto lib-scroll" : "overflow-hidden"} flex`} style={desk2 ? { height: fold.at } : undefined}>
+        <div className={`m-auto shrink-0 relative ${book2 ? "px-0 pt-14 pb-2" : desk2 ? "px-3 pt-[max(10px,env(safe-area-inset-top))] pb-3" : "p-3 sm:p-6"}`} style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}>
           <div ref={wrapRef} className={`relative w-full h-full ${fine && lensOn && zoom === 1 ? "fc-lens-on" : ""}`}>
             {fine && lensOn && <Magnifier wrapRef={wrapRef} flipRef={flipRef} book={book} page={page} portrait={portrait} moving={moving} zoom={zoom} />}
             <FlipBook key={book.id} ref={flipRef} book={book} accent="#9db8d4" onFlip={onFlip} onReady={onReady} onTurnStart={onTurnStart} onState={(st) => setMoving(st !== "read")} />
@@ -4625,6 +4752,13 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
           </div>
         </div>
       </div>
+      {desk2 && (
+        <FoldDeck gap={fold.gap} label={label} n={n} name={issueName(item)} canPrev={page > 0} canNext={page < n - (portrait ? 1 : 2) || (page === 0 && n > 1)}
+          onPrev={() => flipRef.current?.prev()} onNext={() => flipRef.current?.next()} onBack={onBack}
+          onContents={item.toc?.length > 0 ? () => setContents(true) : null} onListen={item.audio ? () => onListen?.(item) : null}
+          onComment={embed ? null : () => setTalk({ draft: null })} />
+      )}
+      {!desk2 && <>
       <div className="shrink-0 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 pb-2 px-3">
         {returnTo != null && (
           <button onClick={() => { goTo(returnTo); setReturnTo(null); }} className="h-8 pl-2.5 pr-3.5 rounded-full lib-glass text-[13px] shrink-0 flex items-center gap-1.5 lib-swap" data-testid="reader-return"><ArrowLeft className="w-3.5 h-3.5" />Back to page {returnTo + 1}</button>
@@ -4670,6 +4804,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
             {fine && <ToolbarButton onClick={() => setLensOn((v) => { try { localStorage.setItem("fc_magnifier2", v ? "0" : "1"); } catch { /* private mode */ } return !v; })} testid="reader-lens-btn" title={lensOn ? "Reading magnifier on: move over the text to enlarge it. Click to turn off" : "Reading magnifier: enlarge the line under the pointer"}><SearchCheck className="w-4 h-4" style={{ color: lensOn ? "#9db8d4" : undefined }} /></ToolbarButton>}
           </>} />
       </div>
+      </>}
       <Sheet open={contents} onOpenChange={setContents}>
         <SheetContent side={portrait ? "bottom" : "left"} className={`lib bg-[#0f1f33] border-white/10 text-white p-0 ${portrait ? "h-[75vh]" : "w-full sm:max-w-md"}`} data-testid="contents-sheet">
           <div className="h-full overflow-y-auto lib-scroll px-6 pt-8 pb-6">
@@ -4698,6 +4833,8 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
       </Sheet>
     </div>
   );
+  // in a fold pose the reader takes the whole screen, above the library's own header
+  return book2 || desk2 ? createPortal(view, document.body) : view;
 }
 
 /* Left rail while reading: every issue, labelled, magnifying under the pointer
@@ -5259,7 +5396,7 @@ export default function Library({ embed = false }) {
 
       {/* header */}
       <header className="relative z-30 shrink-0">
-        <div className="h-16 px-4 sm:px-8 flex items-center gap-3 sm:gap-4">
+        <div className="lib-headrow h-16 px-4 sm:px-8 flex items-center gap-3 sm:gap-4">
           {brand.website ? <LeaveSite href={brand.website} name={shortName(brand.name) || "the firm"}>{logo}</LeaveSite> : <span className="shrink-0">{logo}</span>}
           <span className="w-px h-6 bg-white/20 shrink-0" aria-hidden="true" />
           <button onClick={back} className="text-[16px] sm:text-[17px] font-normal tracking-[-0.01em] truncate hover:text-white text-white/90 min-w-0" data-testid="library-title">{lib.title}</button>
