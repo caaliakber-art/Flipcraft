@@ -1905,7 +1905,7 @@ function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
     );
   }
   return (
-    <div className={`${shell} bg-[color:var(--paper)] text-[color:var(--ink)] px-6 pt-5 pb-6 flex flex-col`} data-testid="spot-card">
+    <div className={`${shell} bg-[color:var(--paper)] text-[color:var(--ink)] pl-6 pr-9 pt-5 pb-6 flex flex-col`} data-testid="spot-card">
       <div className="flex items-center justify-between gap-3">
         <p className="lib-cond text-[13px] text-[#5b6b7d] truncate">{issueName(it)} · page {(c.page ?? 0) + 1}</p>
         <SpotMark lib={lib} className="shrink-0" />
@@ -2013,12 +2013,17 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   };
   // where we are: this issue's Spots as segments, like stories
   const run = x ? spots.map((s, j) => ({ s, j })).filter(({ s }) => s.kind === "card" && s.it?.flipbook_id === x.it?.flipbook_id) : [];
-  const railBtn = (key, label, icon, on, onClick, extra = null) => (
+  const railBtn = (key, label, icon, on, onClick, extra = null) => (wide ? (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="flex flex-col items-center gap-1.5 text-white" data-testid={`spot-${key}`}>
-      <span className={`${wide ? "w-12 h-12" : "w-11 h-11"} rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>
+      <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>
       <span className="lib-cond text-[11.5px] text-white/80 leading-none">{extra ?? label}</span>
     </button>
-  );
+  ) : (
+    <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="relative" data-testid={`spot-${key}`}>
+      <span className={`w-[44px] h-[44px] rounded-full grid place-items-center shadow-[0_8px_20px_-6px_rgba(10,22,38,0.7)] ring-2 ring-[color:var(--paper)] transition-colors ${on ? "bg-white text-[color:var(--navy)]" : "bg-[color:var(--navy)] text-white"}`}>{icon}</span>
+      {extra && extra !== label && /^\d+$/.test(extra) && <span className="lib-cond absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[color:var(--ink)] text-[10.5px] grid place-items-center shadow">{extra}</span>}
+    </button>
+  ));
   const rail = (
     <>
       {railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck className="w-5 h-5" /> : <Bookmark className="w-5 h-5" />, kept, keep)}
@@ -2081,11 +2086,10 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
                   <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}</div>
                 </div>
               ) : (
-                <div className="h-full px-3 flex flex-col">
-                  <div className="flex-1 min-h-0">
-                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} />}
-                  </div>
-                  <div className={`shrink-0 h-[74px] pt-3 flex items-start justify-around ${tools ? "" : "invisible"}`}>{tools && rail}</div>
+                <div className="h-full pl-3 pr-4 relative">
+                  {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} />}
+                  {/* the rail floats over the card's right edge, the way reels do, so the card keeps its width */}
+                  {tools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{rail}</div>}
                 </div>
               )}
             </section>
@@ -2130,6 +2134,15 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   const firm = shortName(lib.brand?.name) || "us";
   const name = (profile?.name || "").split(" ")[0];
   const belt = useMemo(() => beltOf(blocks, meta, known), [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the preview plays through this month's Spots by itself, like stories, and holds while pointed at
+  const nowCount = belt.filter((x) => x.kind === "card" && x.bi === 0).length;
+  const [pAt, setPAt] = useState(0);
+  const [hold, setHold] = useState(false);
+  useEffect(() => {
+    if (hold || nowCount < 2 || reduceMotion()) return undefined;
+    const t = setInterval(() => setPAt((v) => (v + 1) % nowCount), 6500);
+    return () => clearInterval(t);
+  }, [hold, nowCount]);
   // nothing picked yet: the industry invite (LensStrip) handles that
   if (first && first.status === "pick") return null;
   if (first && first.status === "off" && !first.cards?.length) return null;
@@ -2183,25 +2196,38 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
   );
 
   const cards = belt.map((x, j) => ({ x, j })).filter(({ x }) => x.kind === "card" && x.bi === 0);
-  const front = cards[0];
+  const front = cards[pAt % Math.max(1, cards.length)] || cards[0];
   const preview = waiting ? loadingCard : !front ? null : (
     <div className={compact ? "px-4 pt-4" : "pt-4"} data-testid="space-preview">
       <div className="relative" style={{ paddingBottom: 20 }}>
-        {cards.slice(1, 3).reverse().map(({ x }, k, arr) => {
+        {[1, 2].filter((d) => d < cards.length).reverse().map((d) => cards[(pAt + d) % cards.length]).map(({ x }, k, arr) => {
           const depth = arr.length - k;
           return <div key={x.key} aria-hidden="true" className="absolute inset-x-0 top-0 bottom-[20px] rounded-[22px] bg-[color:var(--paper)]" style={{ transform: `translateY(${depth * 10}px) scale(${1 - depth * 0.045})`, transformOrigin: "50% 100%", filter: `brightness(${1 - depth * 0.22})` }} />;
         })}
-        <button onClick={() => onSpots(front.j)} className="relative w-full text-left rounded-[22px] bg-[color:var(--paper)] text-[color:var(--ink)] p-5 sm:p-6 shadow-[0_24px_40px_-20px_rgba(0,0,0,0.9)] hover:-translate-y-0.5 transition-transform" data-testid="space-front">
+        <button onClick={() => onSpots(front.j)} onMouseEnter={() => setHold(true)} onMouseLeave={() => setHold(false)} onFocus={() => setHold(true)} onBlur={() => setHold(false)}
+          className="group relative w-full text-left rounded-[22px] bg-[color:var(--paper)] text-[color:var(--ink)] p-5 sm:p-6 shadow-[0_24px_40px_-20px_rgba(0,0,0,0.9)] hover:-translate-y-0.5 transition-transform overflow-hidden" aria-label={`Open Spots at: ${front.x.c.headline}`} data-testid="space-front">
+          {cards.length > 1 && (
+            <span className="absolute inset-x-5 sm:inset-x-6 top-2.5 flex gap-1" aria-hidden="true">
+              {cards.map((c, k) => (
+                <span key={c.x.key} className="h-[3px] flex-1 rounded-full bg-[rgba(32,66,98,0.15)] overflow-hidden">
+                  <span key={k === pAt % cards.length ? `on-${pAt}` : "off"} className={`block h-full bg-[color:var(--navy)] ${k < pAt % cards.length ? "w-full" : k === pAt % cards.length ? (hold ? "w-full" : "spot-fill") : "w-0"}`} />
+                </span>
+              ))}
+            </span>
+          )}
+          <div key={front.x.key} className="lib-swap">
           <div className="flex items-center justify-between gap-3">
             <span className="lib-cond px-3 py-1 rounded-full bg-[color:var(--navy)] text-white text-[12.5px] truncate">{front.x.c.part ? `For your ${front.x.c.part.toLowerCase()} side` : sectionTopic(front.x.c.section) || front.x.c.section || month}</span>
             <SpotMark lib={lib} className="shrink-0" />
           </div>
           <h3 className={`mt-3 ${compact ? "text-[20px]" : "text-[21px]"} leading-[1.25] font-medium line-clamp-3`}>{front.x.c.headline}</h3>
           {!front.x.c.locked && front.x.c.brief && <p className="mt-2 text-[14.5px] leading-[1.5] text-[#24384d] line-clamp-3">{front.x.c.brief}</p>}
+          </div>
+          <span className="mt-3 lib-cond text-[13px] text-[color:var(--navy)] flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity"><Play className="w-3.5 h-3.5 fill-current" />Open in Spots</span>
         </button>
       </div>
       <div className="mt-3 flex items-center gap-3">
-        <button onClick={() => onSpots(front.j)} className="h-11 px-5 shrink-0 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium flex items-center gap-2" data-testid="space-spots"><Play className="w-4 h-4 fill-current" />Watch {cards.length} {cards.length === 1 ? "Spot" : "Spots"}</button>
+        <button onClick={() => onSpots(cards[0].j)} className="h-11 px-5 shrink-0 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium flex items-center gap-2" data-testid="space-spots"><Play className="w-4 h-4 fill-current" />Watch {cards.length} {cards.length === 1 ? "Spot" : "Spots"}</button>
         <p className="text-[13px] text-white/55 leading-snug min-w-0">{month} first, then earlier issues.</p>
       </div>
       {!compact && cards.length > 1 && (

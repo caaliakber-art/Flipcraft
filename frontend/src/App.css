@@ -399,3 +399,7 @@
 .spot-pop { animation: spot-pop 900ms cubic-bezier(0.16, 1.4, 0.3, 1) both; }
 @keyframes spot-pop { 0% { opacity: 0; transform: scale(0.3); } 18% { opacity: 1; transform: scale(1.15); } 35% { transform: scale(0.95); } 60% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: translateY(-60px) scale(0.9); } }
 @media (prefers-reduced-motion: reduce) { .spot-pop { animation: none; opacity: 0; } }
+/* the This month preview: the current Spot's bar fills while it shows */
+.spot-fill { width: 0; animation: spot-fill 6500ms linear forwards; }
+@keyframes spot-fill { to { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .spot-fill { animation: none; width: 100%; } }
