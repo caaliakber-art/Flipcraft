@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, List, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, List, Volume2, VolumeX, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -1843,7 +1843,67 @@ function SpotMark({ lib, light = false, className = "" }) {
   );
 }
 
-function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
+/* Video Spots: clips the team adds from the dashboard. Fetched once per visit. */
+const reelsCache = new Map();
+function useReels(slug) {
+  const [reels, setReels] = useState(() => reelsCache.get(slug) || []);
+  useEffect(() => {
+    if (reelsCache.has(slug)) return undefined;
+    let live = true;
+    publicApi.get(`/public/libraries/${slug}/reels`).then((r) => { reelsCache.set(slug, r.data || []); if (live) setReels(r.data || []); }).catch(() => {});
+    return () => { live = false; };
+  }, [slug]);
+  return reels;
+}
+
+// pinned videos open Spots; the rest sit between written Spots, one after every three
+function mixReels(belt, reels, meta) {
+  if (!reels.length) return belt;
+  const v = (r) => ({ kind: "video", key: `v-${r.id}`, v: r, it: r.flipbook_id ? meta(r.flipbook_id) : null });
+  const pinned = reels.filter((r) => r.pinned).map(v);
+  const rest = reels.filter((r) => !r.pinned).map(v);
+  const out = [...pinned];
+  belt.forEach((b, j) => { out.push(b); if (j % 3 === 0 && rest.length) out.push(rest.shift()); });
+  return [...out, ...rest];
+}
+
+function VideoSpot({ x, active, muted, wide, onOpen, onProgress }) {
+  const ref = useRef(null);
+  const [paused, setPaused] = useState(false);
+  const [t, setT] = useState(0);
+  const { v, it } = x;
+  const upright = !v.width || v.height >= v.width;
+  useEffect(() => {
+    const el = ref.current; if (!el) return undefined;
+    if (active) { setPaused(false); el.play?.().catch(() => setPaused(true)); }
+    else { el.pause?.(); try { el.currentTime = 0; } catch { /* not loaded yet */ } }
+    return undefined;
+  }, [active]);
+  useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted]);
+  const toggle = () => { const el = ref.current; if (!el) return; if (el.paused) { el.play().catch(() => {}); setPaused(false); } else { el.pause(); setPaused(true); } };
+  return (
+    <div className={`h-full ${wide ? "mx-auto aspect-[9/16] max-w-full" : ""} relative rounded-[24px] overflow-hidden bg-black shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]`} data-testid="spot-video">
+      <video ref={ref} src={fileUrl(v.video)} poster={v.poster ? fileUrl(v.poster) : undefined} muted={muted} loop playsInline preload={active ? "auto" : "metadata"}
+        onTimeUpdate={(e) => { const d = e.currentTarget.duration || v.duration || 1; setT(e.currentTarget.currentTime / d); onProgress?.(e.currentTarget.currentTime / d); }}
+        onClick={toggle} className={`absolute inset-0 w-full h-full ${upright ? "object-cover" : "object-contain"}`} />
+      {paused && <span aria-hidden="true" className="absolute inset-0 grid place-items-center pointer-events-none"><span className="w-16 h-16 rounded-full bg-black/45 grid place-items-center"><Play className="w-7 h-7 text-white ml-1" fill="currentColor" /></span></span>}
+      <div className="absolute inset-x-0 bottom-0 pt-24 pb-5 pl-5 pr-[76px] bg-gradient-to-t from-black/85 via-black/45 to-transparent pointer-events-none">
+        <div className="flex items-center gap-2"><SpotMark lib={x.lib || {}} light /></div>
+        <p className="mt-2 text-[19px] leading-snug font-medium text-white">{v.title}</p>
+        {v.caption && <p className="mt-1 text-[14.5px] leading-snug text-white/80 line-clamp-2">{v.caption}</p>}
+        {it && <button onClick={() => onOpen(it, v.page || 0)} className="pointer-events-auto mt-2.5 text-[14px] font-medium text-[color:var(--mist)] flex items-center gap-1" data-testid="video-read">{issueName(it)}{v.page ? `, page ${v.page + 1}` : ""} <ChevronRight className="w-4 h-4" /></button>}
+      </div>
+      <span aria-hidden="true" className="absolute left-0 bottom-0 h-[3px] bg-white/80" style={{ width: `${t * 100}%` }} />
+    </div>
+  );
+}
+
+function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide, active = false, muted = true }) {
+  if (x.kind === "video") return <VideoSpot x={{ ...x, lib }} active={active} muted={muted} wide={wide} onOpen={onOpen} />;
+  return <SpotCardText slug={slug} lib={lib} x={x} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide={wide} />;
+}
+
+function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
   const t = useSpotText(slug, x);
   const shell = "h-full rounded-[24px] overflow-hidden shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]";
   if (x.kind === "station") {
@@ -1957,6 +2017,9 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const wheelAt = useRef(0);
   const lastTap = useRef(null);
   const [pop, setPop] = useState(null);
+  // videos start silent, as reels do; one tap on the sound button sets it for every video after
+  const [muted, setMuted] = useState(() => { try { return sessionStorage.getItem("fc_reel_sound") !== "1"; } catch { return true; } });
+  const flipSound = () => setMuted((m) => { try { sessionStorage.setItem("fc_reel_sound", m ? "1" : "0"); } catch { /* private mode */ } return !m; });
   useEffect(() => { if (!pop) return undefined; const t = setTimeout(() => setPop(null), 900); return () => clearTimeout(t); }, [pop]);
   const [wide, setWide] = useState(() => typeof window !== "undefined" && window.innerWidth >= 900);
   useEffect(() => { const r = () => setWide(window.innerWidth >= 900); window.addEventListener("resize", r); return () => window.removeEventListener("resize", r); }, []);
@@ -1966,8 +2029,11 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   useEffect(() => { onIndex?.(i); if (firstI.current) firstI.current = false; else tick(6); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
   const x = spots[i];
   const card = x?.kind === "card" && !x.c?.locked ? x : null;
-  const comments = useComments(slug, card ? card.it : null, desk.ok);
-  const said = card ? (comments.comments || []).filter((m) => !m.parent && m.page === (card.c.page ?? 0)).length : 0;
+  // a video that goes with an issue page is kept and talked about like a card on that page
+  const vcard = x?.kind === "video" && x.it ? { it: x.it, c: { page: x.v.page || 0, headline: x.v.title }, v: x.v } : null;
+  const tgt = card || vcard;
+  const comments = useComments(slug, tgt ? tgt.it : null, desk.ok);
+  const said = tgt ? (comments.comments || []).filter((m) => !m.parent && m.page === (tgt.c.page ?? 0)).length : 0;
   useEffect(() => {
     const k = (e) => {
       if (talk || e.target?.matches?.("input, textarea, select, [contenteditable=true]")) return;
@@ -2001,7 +2067,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         const now = Date.now(); const last = lastTap.current; lastTap.current = { at: now, x: e.clientX, y: e.clientY };
         if (last && now - last.at < 320 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
           lastTap.current = null;
-          if (card) { const r = stage.current?.getBoundingClientRect(); setPop({ x: e.clientX - (r?.left || 0), y: e.clientY - (r?.top || 0), k: now }); if (!kept) keep(); }
+          if (tgt) { const r = stage.current?.getBoundingClientRect(); setPop({ x: e.clientX - (r?.left || 0), y: e.clientY - (r?.top || 0), k: now }); if (!kept) keep(); }
         }
         return;
       }
@@ -2012,11 +2078,13 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
     const h = stage.current?.clientHeight || 700; const my = e.clientY - d.y; const v = my / Math.max(1, Date.now() - d.at);
     if (my < -h * 0.16 || v < -0.45) go(1); else if (my > h * 0.16 || v > 0.45) go(-1); else { setAnim(true); setDy(0); }
   };
-  const kept = card ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === card.it.flipbook_id && m.title === (spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline)) : null;
+  const kept = card ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === card.it.flipbook_id && m.title === (spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline))
+    : vcard ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === vcard.it.flipbook_id && m.title === vcard.v.title) : null;
   const keep = async () => {
-    if (!card) return;
+    if (!tgt) return;
     if (!desk.ok) { desk.need("lens"); return; }
     if (kept) { desk.remove(kept.id); return; }
+    if (vcard) { tick(14); await desk.add({ kind: "card", flipbook_id: vcard.it.flipbook_id, page: vcard.c.page, title: vcard.v.title, a: vcard.v.caption || "", act: "" }, "Kept on your desk"); return; }
     const t = spotText.get(`${card.it.flipbook_id}:${card.c.page}`);
     tick(14);
     await desk.add({ kind: "card", flipbook_id: card.it.flipbook_id, page: card.c.page ?? 0, title: t?.headline || card.c.headline, a: card.fetch ? t?.summary || "" : card.c.brief, act: card.c.act || "" }, "Kept on your desk");
@@ -2029,7 +2097,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
     setSharing(false);
   };
   // where we are: this issue's Spots as segments, like stories
-  const run = x ? spots.map((s, j) => ({ s, j })).filter(({ s }) => s.kind === "card" && s.it?.flipbook_id === x.it?.flipbook_id) : [];
+  const run = x && x.kind !== "video" ? spots.map((s, j) => ({ s, j })).filter(({ s }) => s.kind === "card" && s.it?.flipbook_id === x.it?.flipbook_id) : [];
   const railBtn = (key, label, icon, on, onClick, extra = null) => (wide ? (
     <button key={key} onClick={onClick} aria-label={label} aria-pressed={on === null ? undefined : !!on} className="flex flex-col items-center gap-1.5 text-white" data-testid={`spot-${key}`}>
       {icon === "orb" ? <SduOrb firm={firm} size={48} /> : <span className={`w-12 h-12 rounded-full grid place-items-center transition-colors ${on ? "bg-white text-[color:var(--ink)]" : "bg-white/[0.12] hover:bg-white/20 backdrop-blur-sm"}`}>{icon}</span>}
@@ -2048,6 +2116,21 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
       {railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
       {railBtn("share", "Share", sharing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Share2 className="w-5 h-5" />, null, share)}
       {onAsk && railBtn("ask", `Ask ${firm}`, "orb", null, () => { if (!inline) onClose(); const t = card && spotText.get(`${card.it.flipbook_id}:${card.c.page}`); onAsk(card ? { headline: t?.headline || card.c.headline, brief: card.fetch ? t?.summary || "" : card.c.brief || "", it: card.it, page: card.c.page ?? 0 } : undefined); }, "Ask")}
+    </>
+  );
+  const vid = x?.kind === "video" ? x.v : null;
+  const shareVideo = async () => {
+    const url = `${window.location.origin}/library/${slug}?view=spots`;
+    try { if (navigator.share) await navigator.share({ title: vid.title, text: `${vid.title} · ${firm} Spots`, url }); else { await navigator.clipboard.writeText(url); toast.success("Link copied"); } }
+    catch { /* closed the share sheet */ }
+  };
+  const vrail = vid && (
+    <>
+      {railBtn("sound", muted ? "Sound on" : "Sound off", muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />, !muted, flipSound, muted ? "Sound" : "Mute")}
+      {vcard && railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck key="k" className="w-5 h-5 lib-pop" /> : <Bookmark key="n" className="w-5 h-5" />, kept, keep)}
+      {vcard && railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
+      {railBtn("share", "Share", <Share2 className="w-5 h-5" />, null, shareVideo)}
+      {onAsk && railBtn("ask", `Ask ${firm}`, "orb", null, () => { if (!inline) onClose(); onAsk({ headline: vid.title, brief: vid.caption || "", it: x.it || null, page: vid.page || 0 }); }, "Ask")}
     </>
   );
   const top = inline ? "14px" : "calc(max(10px,env(safe-area-inset-top)) + 62px)";
@@ -2074,10 +2157,10 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         <div className="absolute inset-x-0 top-0 z-20 px-3 sm:px-6 pt-[max(10px,env(safe-area-inset-top))] pb-2 flex items-center gap-2">
           <button onClick={onClose} className="w-10 h-10 rounded-full grid place-items-center hover:bg-white/10" aria-label="Close Spots" data-testid="spots-close"><ArrowLeft className="w-5 h-5" /></button>
           <p className="text-[16px] font-medium tracking-wide">Spots</p>
-          {x && x.it && <p className="ml-auto lib-cond text-[13px] text-white/60 tabular-nums" aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>}
+          {x && x.it && x.kind !== "video" && <p className="ml-auto lib-cond text-[13px] text-white/60 tabular-nums" aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>}
         </div>
       )}
-      {inline && x && x.it && (
+      {inline && x && x.it && x.kind !== "video" && (
         <p className={`absolute z-20 ${wide ? "top-[22px] right-8" : "top-0 right-4"} lib-cond text-[12.5px] text-white/55 tabular-nums`} aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>
       )}
       {run.length > 1 && (
@@ -2086,28 +2169,30 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         </div>
       )}
       <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel}
-        onDoubleClick={() => { if (card && !kept) keep(); }}
+        onDoubleClick={() => { if (tgt && !kept) keep(); }}
         className="absolute inset-0 overflow-hidden" style={{ touchAction: "none" }} data-testid="spots-stage">
         {pop && <span key={pop.k} aria-hidden="true" className="spot-pop absolute z-30 pointer-events-none text-white" style={{ left: pop.x - 44, top: pop.y - 44 }}><BookmarkCheck className="w-[88px] h-[88px] drop-shadow-[0_8px_24px_rgba(0,0,0,0.6)]" fill="currentColor" strokeWidth={1.2} /></span>}
         {[...spots, { kind: "end", key: "end" }].map((s, k) => {
           if (Math.abs(k - i) > 1) return null;
           const tools = s.kind === "card" && !s.c?.locked && k === i;
+          const vtools = s.kind === "video" && k === i;
           return (
             <section key={s.key} aria-hidden={k !== i} className="absolute inset-0"
               style={{ paddingTop: inline ? (wide ? "44px" : "36px") : top, paddingBottom: inline ? "12px" : "max(18px, env(safe-area-inset-bottom))",
                 transform: `translateY(calc(${(k - i) * 100}% + ${dy}px))`, transition: anim ? "transform 600ms cubic-bezier(0.16, 1.18, 0.3, 1)" : "none" }}>
               {wide ? (
                 <div className="h-full mx-auto px-8 flex items-center justify-center gap-6 max-w-[1040px]">
-                  <div className="flex-1 min-w-0 h-full max-h-[600px]">
-                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide />}
+                  <div className={s.kind === "video" ? "h-full max-h-[600px] aspect-[9/16]" : "flex-1 min-w-0 h-full max-h-[600px]"}>
+                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide active={k === i} muted={muted} />}
                   </div>
-                  <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}</div>
+                  <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}{vtools && vrail}</div>
                 </div>
               ) : (
                 <div className="h-full pl-3 pr-4 relative">
-                  {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} />}
+                  {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} active={k === i} muted={muted} />}
                   {/* the rail floats over the card's right edge, the way reels do, so the card keeps its width */}
                   {tools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{rail}</div>}
+                  {vtools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{vrail}</div>}
                 </div>
               )}
             </section>
@@ -2115,7 +2200,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         })}
       </div>
       {wide && <p className="absolute left-8 bottom-3 z-20 lib-cond text-[12.5px] text-white/35">Scroll or use ↑ ↓ to move{inline ? "" : " · Esc to close"}</p>}
-      {talk && card && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={card.it} pages={[card.c.page ?? 0]} comments={comments} draft={null} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
+      {talk && tgt && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={tgt.it} pages={[tgt.c.page ?? 0]} comments={comments} draft={null} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
     </div>
   );
   return inline ? layer : createPortal(layer, document.body);
@@ -2274,7 +2359,9 @@ function SpotsTab({ slug, lib, items, profile, who, start = 0, inline = true, on
   const keyNote = [profile?.describes, ...(profile?.industries || []), profile?.edition, profile?.organisation, profile?.name].join("|");
   const { blocks, busy, more } = useSpace(slug, lib, hasInd ? items : [], keyNote, known, theirs.length ? "" : picked);
   const meta = (fid) => items.find((i) => i.flipbook_id === fid);
-  const belt = useMemo(() => beltOf(blocks, meta, known), [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
+  const reels = useReels(slug);
+  const written = useMemo(() => beltOf(blocks, meta, known), [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
+  const belt = useMemo(() => mixReels(written, reels, meta), [written, reels]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = blocks[0];
   const firm = shortName(lib.brand?.name) || "SDU";
   // keep fetching older issues as the reader nears the end of what's loaded
@@ -2291,6 +2378,9 @@ function SpotsTab({ slug, lib, items, profile, who, start = 0, inline = true, on
       </div>
     </div>
   );
+  // until the written Spots are ready (or where there are none), the team's videos still play
+  const videosOnly = reels.length > 0 && (!lib.ask_ai || !hasInd || first?.status === "pick" || !first || first.status === "preparing" || !written.length);
+  if (videosOnly) return <SpotsAt slug={slug} lib={lib} belt={mixReels([], reels, meta)} start={start} adviser={false} busy={busy} inline={inline} onAt={setAt} onOpen={onOpen} onAsk={onAsk} onJoin={onJoin} onSide={onSide} />;
   if (!lib.ask_ai) return empty("Spots are on their way", `Short cards from every issue, written by ${firm} for your line of work.`, null);
   if (!hasInd || first?.status === "pick") return empty("Spots for your line of work", `Tell us what you do and ${firm} writes each update as a short Spot for you: what changed, and what's worth checking.`, "Choose your industry", onTune);
   if (!first || first.status === "preparing") return <div className="h-full grid place-items-center px-6 text-center" data-testid="spots-waiting"><div><Loader2 className="w-6 h-6 mx-auto animate-spin text-[color:var(--mist)]" /><p className="mt-4 text-[17px] font-light">{firm} is writing your Spots</p><p className="mt-1 text-[14px] text-white/55">The first time takes about a minute.</p></div></div>;

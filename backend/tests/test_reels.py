@@ -1,0 +1,49 @@
+# Video Spots: the team adds a short video (uploaded through /media), readers see the ones
+# that aren't hidden, and a video file is handed to the bucket directly when there is one.
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+from test_share_notices import setup  # noqa: E402
+
+
+def test_reels_added_listed_hidden_and_removed():
+    server, run = setup("reels")
+    from fastapi.testclient import TestClient
+    run(server.db.files.insert_many([
+        {"storage_path": "fc/media/video/v1.mp4", "owner_hash": "ws:1", "content_type": "video/mp4", "is_deleted": False},
+        {"storage_path": "fc/media/image/p1.jpg", "owner_hash": "ws:1", "content_type": "image/jpeg", "is_deleted": False},
+        {"storage_path": "fc/media/video/other.mp4", "owner_hash": "ws:9", "content_type": "video/mp4", "is_deleted": False}]))
+    c = TestClient(server.app)
+    O = {"Authorization": "Bearer " + server.make_token("u1", "1")}
+    body = {"video": "fc/media/video/v1.mp4", "poster": "fc/media/image/p1.jpg", "title": "E-way bills in 60 seconds", "caption": "From the podcast",
+            "duration": 58, "width": 1080, "height": 1920, "flipbook_id": "F12", "page": 2}
+    r = c.post("/api/libraries/L1/reels", headers=O, json=body).json()
+    assert r["title"] == "E-way bills in 60 seconds" and not r["hidden"]
+    # someone else's file, a poster that isn't an image, or an issue from elsewhere are refused
+    assert c.post("/api/libraries/L1/reels", headers=O, json={**body, "video": "fc/media/video/other.mp4"}).status_code == 400
+    assert c.post("/api/libraries/L1/reels", headers=O, json={**body, "poster": "fc/media/video/v1.mp4"}).status_code == 400
+    assert c.post("/api/libraries/L1/reels", headers=O, json={**body, "flipbook_id": "NOPE"}).status_code == 400
+    assert c.post("/api/libraries/L1/reels", json=body).status_code == 401
+    pub = c.get("/api/public/libraries/c/reels").json()
+    assert [x["id"] for x in pub] == [r["id"]] and pub[0]["page"] == 2
+    assert c.put(f"/api/libraries/L1/reels/{r['id']}", headers=O, json={"hidden": True}).json()["hidden"]
+    assert c.get("/api/public/libraries/c/reels").json() == []
+    assert c.get("/api/libraries/L1/reels", headers=O).json()[0]["hidden"]
+    c.delete(f"/api/libraries/L1/reels/{r['id']}", headers=O)
+    assert c.get("/api/libraries/L1/reels", headers=O).json() == []
+    # a colleague without access to reader data can't manage them
+    run(server.db.members.update_one({"user_id": "u2"}, {"$set": {"level": "staff"}}))
+    G = {"Authorization": "Bearer " + server.make_token("u2", "1")}
+    assert c.get("/api/libraries/L1/reels", headers=G).status_code == 403
+
+
+def test_video_files_go_to_the_bucket_directly(monkeypatch):
+    server, run = setup("reelfile")
+    from fastapi.testclient import TestClient
+    run(server.db.files.insert_one({"storage_path": "fc/media/video/v1.mp4", "owner_hash": "ws:1", "content_type": "video/mp4", "is_deleted": False}))
+    monkeypatch.setattr(server, "S3_ENDPOINT", "https://s3.us-west-004.backblazeb2.com")
+    monkeypatch.setattr(server.store, "generate_presigned_url", lambda op, Params, ExpiresIn: f"https://bucket.example/{Params['Key']}?sig=1")
+    c = TestClient(server.app)
+    r = c.get("/api/files/fc/media/video/v1.mp4", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "https://bucket.example/fc/media/video/v1.mp4?sig=1"
