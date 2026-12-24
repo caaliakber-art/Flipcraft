@@ -1728,7 +1728,7 @@ def issue_name(it: dict) -> str:
 
 
 @api.get("/share/{slug}")
-async def share_page(slug: str, request: Request, issue: str = "", page: int = 0, h: int = -1, via: str = ""):
+async def share_page(slug: str, request: Request, issue: str = "", page: int = 0, h: int = -1, via: str = "", reel: str = ""):
     import html as hx
     from urllib.parse import urlencode
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
@@ -1758,12 +1758,24 @@ async def share_page(slug: str, request: Request, issue: str = "", page: int = 0
             desc = f"{head['section']}, from {view['title']} {name}. Read the update, then the full issue."
         if page > 1:
             q["page"] = str(page)
+    # a video Spot: its own still with a play mark, its title, and the link opens that video in Spots
+    rl = await db.reels.find_one({"id": reel, "slug": slug, "deleted": {"$ne": True}, "hidden": {"$ne": True}}, {"_id": 0}) if reel else None
+    if rl:
+        q = {"view": "spots", "reel": rl["id"]}
+        title = rl["title"] + (f" | {short or brand} Spots" if (short or brand) else "")
+        desc = rl.get("caption") or f"A short video from {view['title']}."
     if via in CHANNELS:
         q["via"] = via
     target = f"{FRONTEND_URL}/library/{slug}" + (f"?{urlencode(q)}" if q else "")
     img_q = {k: v for k, v in q.items() if k in ("issue", "h")}
     image = f"{public_base(request)}/api/og/{slug}.jpg" + (f"?{urlencode(img_q)}" if img_q else "")
-    asyncio.create_task(og_bytes(slug, img_q.get("issue", ""), int(img_q.get("h", -1))))  # have it ready when the crawler asks
+    size = (1200, 627)
+    if rl and rl.get("poster"):
+        image = f"{public_base(request)}/api/og/reel/{rl['id']}.jpg"
+        size = (630, 1120)
+        asyncio.create_task(reel_og_bytes(rl))
+    else:
+        asyncio.create_task(og_bytes(slug, img_q.get("issue", ""), int(img_q.get("h", -1))))  # have it ready when the crawler asks
     e = lambda v: hx.escape(v, quote=True)
     body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>{e(title)}</title>
@@ -1771,7 +1783,7 @@ async def share_page(slug: str, request: Request, issue: str = "", page: int = 0
 <meta property="og:type" content="article"><meta property="og:site_name" content="{e(brand or view['title'])}">
 <meta property="og:title" content="{e(title)}">
 <meta property="og:description" content="{e(desc)}"><meta property="og:url" content="{e(target)}">
-<meta property="og:image" content="{e(image)}"><meta property="og:image:secure_url" content="{e(image)}"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="627">
+<meta property="og:image" content="{e(image)}"><meta property="og:image:secure_url" content="{e(image)}"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="{size[0]}"><meta property="og:image:height" content="{size[1]}">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{e(image)}">
 <meta http-equiv="refresh" content="0;url={e(target)}">
 </head><body><p><a href="{e(target)}">Open {e(view['title'])}</a></p>
@@ -1938,6 +1950,48 @@ async def og_card(slug: str, ext: str, issue: str = "", h: int = -1):
     data = await og_bytes(slug, issue, h)
     if data is None:
         raise HTTPException(status_code=404, detail="Library not found")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+# The preview for a shared video Spot: the reel's own still, upright like a reel, with a play mark.
+async def reel_og_bytes(rl: dict) -> Optional[bytes]:
+    key = f"reel:{rl['id']}"
+    if key in og_cache:
+        return og_cache[key]
+    local = await cached_local(rl.get("poster", ""))
+    if not local:
+        return None
+
+    def draw() -> bytes:
+        import io
+        from PIL import Image, ImageDraw
+        W, H = 630, 1120
+        im = Image.open(local).convert("RGB")
+        sc = max(W / im.width, H / im.height)
+        im = im.resize((max(W, round(im.width * sc)), max(H, round(im.height * sc))), Image.LANCZOS)
+        im = im.crop(((im.width - W) // 2, (im.height - H) // 2, (im.width - W) // 2 + W, (im.height - H) // 2 + H))
+        ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        cx, cy, rad = W // 2, H // 2, 78
+        d.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(0, 0, 0, 110), outline=(255, 255, 255, 235), width=5)
+        d.polygon([(cx - 24, cy - 38), (cx - 24, cy + 38), (cx + 42, cy)], fill=(255, 255, 255, 245))
+        out = Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB")
+        buf = io.BytesIO()
+        out.save(buf, "JPEG", quality=84)
+        return buf.getvalue()
+    data = await asyncio.to_thread(draw)
+    og_cache[key] = data
+    while len(og_cache) > 64:
+        og_cache.pop(next(iter(og_cache)))
+    return data
+
+
+@api.get("/og/reel/{rid}.jpg")
+async def reel_og(rid: str):
+    rl = await db.reels.find_one({"id": rid, "deleted": {"$ne": True}, "hidden": {"$ne": True}}, {"_id": 0})
+    data = await reel_og_bytes(rl) if rl else None
+    if data is None:
+        raise HTTPException(status_code=404, detail="Not found")
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 

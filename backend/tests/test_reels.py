@@ -47,3 +47,24 @@ def test_video_files_go_to_the_bucket_directly(monkeypatch):
     c = TestClient(server.app)
     r = c.get("/api/files/fc/media/video/v1.mp4", follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == "https://bucket.example/fc/media/video/v1.mp4?sig=1"
+
+
+def test_shared_video_link_previews_the_reel(tmp_path, monkeypatch):
+    server, run = setup("reelshare")
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    pic = tmp_path / "p.jpg"
+    Image.new("RGB", (540, 960), (27, 55, 86)).save(pic)
+    run(server.db.files.insert_one({"storage_path": "fc/media/image/p1.jpg", "owner_hash": "ws:1", "content_type": "image/jpeg", "is_deleted": False}))
+    run(server.db.reels.insert_one({"id": "R1", "lid": "L1", "slug": "c", "video": "fc/media/video/v1.mp4", "poster": "fc/media/image/p1.jpg",
+                                    "title": "E-way bills in 60 seconds", "caption": "From the podcast", "hidden": False, "created_at": server.now_iso()}))
+    run(server.db.flipbooks.update_one({"id": "F12"}, {"$set": {"title": "December 2026"}}))
+    import shutil
+    monkeypatch.setattr(server, "download_to", lambda path, dest: shutil.copy(pic, dest))
+    c = TestClient(server.app)
+    html = c.get("/api/share/c?reel=R1").text
+    assert "E-way bills in 60 seconds" in html and "/api/og/reel/R1.jpg" in html and "view=spots&amp;reel=R1" in html
+    img = c.get("/api/og/reel/R1.jpg")
+    assert img.status_code == 200 and Image.open(__import__("io").BytesIO(img.content)).size == (630, 1120)
+    run(server.db.reels.update_one({"id": "R1"}, {"$set": {"hidden": True}}))
+    assert "og/reel" not in c.get("/api/share/c?reel=R1").text  # a hidden video falls back to the library card
