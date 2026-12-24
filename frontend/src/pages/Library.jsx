@@ -2029,8 +2029,11 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   useEffect(() => { onIndex?.(i); if (firstI.current) firstI.current = false; else tick(6); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
   const x = spots[i];
   const card = x?.kind === "card" && !x.c?.locked ? x : null;
-  const comments = useComments(slug, card ? card.it : null, desk.ok);
-  const said = card ? (comments.comments || []).filter((m) => !m.parent && m.page === (card.c.page ?? 0)).length : 0;
+  // a video that goes with an issue page is kept and talked about like a card on that page
+  const vcard = x?.kind === "video" && x.it ? { it: x.it, c: { page: x.v.page || 0, headline: x.v.title }, v: x.v } : null;
+  const tgt = card || vcard;
+  const comments = useComments(slug, tgt ? tgt.it : null, desk.ok);
+  const said = tgt ? (comments.comments || []).filter((m) => !m.parent && m.page === (tgt.c.page ?? 0)).length : 0;
   useEffect(() => {
     const k = (e) => {
       if (talk || e.target?.matches?.("input, textarea, select, [contenteditable=true]")) return;
@@ -2064,7 +2067,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         const now = Date.now(); const last = lastTap.current; lastTap.current = { at: now, x: e.clientX, y: e.clientY };
         if (last && now - last.at < 320 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
           lastTap.current = null;
-          if (card) { const r = stage.current?.getBoundingClientRect(); setPop({ x: e.clientX - (r?.left || 0), y: e.clientY - (r?.top || 0), k: now }); if (!kept) keep(); }
+          if (tgt) { const r = stage.current?.getBoundingClientRect(); setPop({ x: e.clientX - (r?.left || 0), y: e.clientY - (r?.top || 0), k: now }); if (!kept) keep(); }
         }
         return;
       }
@@ -2075,11 +2078,13 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
     const h = stage.current?.clientHeight || 700; const my = e.clientY - d.y; const v = my / Math.max(1, Date.now() - d.at);
     if (my < -h * 0.16 || v < -0.45) go(1); else if (my > h * 0.16 || v > 0.45) go(-1); else { setAnim(true); setDy(0); }
   };
-  const kept = card ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === card.it.flipbook_id && m.title === (spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline)) : null;
+  const kept = card ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === card.it.flipbook_id && m.title === (spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline))
+    : vcard ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === vcard.it.flipbook_id && m.title === vcard.v.title) : null;
   const keep = async () => {
-    if (!card) return;
+    if (!tgt) return;
     if (!desk.ok) { desk.need("lens"); return; }
     if (kept) { desk.remove(kept.id); return; }
+    if (vcard) { tick(14); await desk.add({ kind: "card", flipbook_id: vcard.it.flipbook_id, page: vcard.c.page, title: vcard.v.title, a: vcard.v.caption || "", act: "" }, "Kept on your desk"); return; }
     const t = spotText.get(`${card.it.flipbook_id}:${card.c.page}`);
     tick(14);
     await desk.add({ kind: "card", flipbook_id: card.it.flipbook_id, page: card.c.page ?? 0, title: t?.headline || card.c.headline, a: card.fetch ? t?.summary || "" : card.c.brief, act: card.c.act || "" }, "Kept on your desk");
@@ -2122,6 +2127,8 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const vrail = vid && (
     <>
       {railBtn("sound", muted ? "Sound on" : "Sound off", muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />, !muted, flipSound, muted ? "Sound" : "Mute")}
+      {vcard && railBtn("keep", kept ? "Kept" : "Keep", kept ? <BookmarkCheck key="k" className="w-5 h-5 lib-pop" /> : <Bookmark key="n" className="w-5 h-5" />, kept, keep)}
+      {vcard && railBtn("comment", "Comment", <MessageSquare className="w-5 h-5" />, null, () => setTalk(true), said ? String(said) : "Comment")}
       {railBtn("share", "Share", <Share2 className="w-5 h-5" />, null, shareVideo)}
       {onAsk && railBtn("ask", `Ask ${firm}`, "orb", null, () => { if (!inline) onClose(); onAsk({ headline: vid.title, brief: vid.caption || "", it: x.it || null, page: vid.page || 0 }); }, "Ask")}
     </>
@@ -2162,7 +2169,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         </div>
       )}
       <div ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onWheel={onWheel}
-        onDoubleClick={() => { if (card && !kept) keep(); }}
+        onDoubleClick={() => { if (tgt && !kept) keep(); }}
         className="absolute inset-0 overflow-hidden" style={{ touchAction: "none" }} data-testid="spots-stage">
         {pop && <span key={pop.k} aria-hidden="true" className="spot-pop absolute z-30 pointer-events-none text-white" style={{ left: pop.x - 44, top: pop.y - 44 }}><BookmarkCheck className="w-[88px] h-[88px] drop-shadow-[0_8px_24px_rgba(0,0,0,0.6)]" fill="currentColor" strokeWidth={1.2} /></span>}
         {[...spots, { kind: "end", key: "end" }].map((s, k) => {
@@ -2193,7 +2200,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         })}
       </div>
       {wide && <p className="absolute left-8 bottom-3 z-20 lib-cond text-[12.5px] text-white/35">Scroll or use ↑ ↓ to move{inline ? "" : " · Esc to close"}</p>}
-      {talk && card && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={card.it} pages={[card.c.page ?? 0]} comments={comments} draft={null} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
+      {talk && tgt && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={tgt.it} pages={[tgt.c.page ?? 0]} comments={comments} draft={null} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
     </div>
   );
   return inline ? layer : createPortal(layer, document.body);
