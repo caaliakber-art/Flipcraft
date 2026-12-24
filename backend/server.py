@@ -1727,6 +1727,9 @@ def issue_name(it: dict) -> str:
     return f"{it['kind']}, {it['label']}" if it.get("special") and it.get("date") else it.get("label", "")
 
 
+PREVIEW_BOTS = re.compile(r"WhatsApp|facebookexternalhit|Facebot|meta-externalagent|LinkedInBot|Twitterbot|Slackbot|TelegramBot|Discordbot|SkypeUriPreview|Googlebot|bingbot|Applebot|redditbot|Pinterest|vkShare|W3C_Validator", re.I)
+
+
 @api.get("/share/{slug}")
 async def share_page(slug: str, request: Request, issue: str = "", page: int = 0, h: int = -1, via: str = "", reel: str = ""):
     import html as hx
@@ -1772,22 +1775,29 @@ async def share_page(slug: str, request: Request, issue: str = "", page: int = 0
     size = (1200, 627)
     if rl and rl.get("poster"):
         image = f"{public_base(request)}/api/og/reel/{rl['id']}.jpg"
-        size = (630, 1120)
+        size = (800, 800)
         asyncio.create_task(reel_og_bytes(rl))
     else:
         asyncio.create_task(og_bytes(slug, img_q.get("issue", ""), int(img_q.get("h", -1))))  # have it ready when the crawler asks
     e = lambda v: hx.escape(v, quote=True)
+    # Link previews (WhatsApp, LinkedIn...) read this page itself. They must not be sent on to the
+    # reader site, whose own page carries no per-link picture: og:url names this page, and only
+    # people get the redirect.
+    bot = bool(PREVIEW_BOTS.search(request.headers.get("user-agent", "")))
+    here = f"{public_base(request)}/api/share/{slug}" + (f"?{request.url.query}" if request.url.query else "")
+    go = "" if bot else f"""<meta http-equiv="refresh" content="0;url={e(target)}">"""
+    script = "" if bot else f"<script>location.replace({json.dumps(target)})</script>"
     body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>{e(title)}</title>
 <meta name="description" content="{e(desc)}">
 <meta property="og:type" content="article"><meta property="og:site_name" content="{e(brand or view['title'])}">
 <meta property="og:title" content="{e(title)}">
-<meta property="og:description" content="{e(desc)}"><meta property="og:url" content="{e(target)}">
+<meta property="og:description" content="{e(desc)}"><meta property="og:url" content="{e(here)}">
 <meta property="og:image" content="{e(image)}"><meta property="og:image:secure_url" content="{e(image)}"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="{size[0]}"><meta property="og:image:height" content="{size[1]}">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{e(image)}">
-<meta http-equiv="refresh" content="0;url={e(target)}">
+{go}
 </head><body><p><a href="{e(target)}">Open {e(view['title'])}</a></p>
-<script>location.replace({json.dumps(target)})</script></body></html>"""
+{script}</body></html>"""
     return HTMLResponse(body)
 
 
@@ -1965,14 +1975,14 @@ async def reel_og_bytes(rl: dict) -> Optional[bytes]:
     def draw() -> bytes:
         import io
         from PIL import Image, ImageDraw
-        W, H = 630, 1120
+        W, H = 800, 800  # square: WhatsApp shows it whole, the way it shows a reel link
         im = Image.open(local).convert("RGB")
         sc = max(W / im.width, H / im.height)
         im = im.resize((max(W, round(im.width * sc)), max(H, round(im.height * sc))), Image.LANCZOS)
         im = im.crop(((im.width - W) // 2, (im.height - H) // 2, (im.width - W) // 2 + W, (im.height - H) // 2 + H))
         ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        cx, cy, rad = W // 2, H // 2, 78
+        cx, cy, rad = W // 2, H // 2, 82
         d.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(0, 0, 0, 110), outline=(255, 255, 255, 235), width=5)
         d.polygon([(cx - 24, cy - 38), (cx - 24, cy + 38), (cx + 42, cy)], fill=(255, 255, 255, 245))
         out = Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB")

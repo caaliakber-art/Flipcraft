@@ -63,8 +63,12 @@ def test_shared_video_link_previews_the_reel(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "download_to", lambda path, dest: shutil.copy(pic, dest))
     c = TestClient(server.app)
     html = c.get("/api/share/c?reel=R1").text
-    assert "E-way bills in 60 seconds" in html and "/api/og/reel/R1.jpg" in html and "view=spots&amp;reel=R1" in html
+    assert "E-way bills in 60 seconds" in html and "/api/og/reel/R1.jpg" in html and "view=spots&amp;reel=R1" in html and "location.replace" in html
+    # WhatsApp reads this page itself: no redirect away from it, and og:url names this page
+    bot = c.get("/api/share/c?reel=R1", headers={"User-Agent": "WhatsApp/2.24.1 A"}).text
+    assert "/api/og/reel/R1.jpg" in bot and "refresh" not in bot and "location.replace" not in bot
+    assert 'og:url" content="http://testserver/api/share/c?reel=R1"' in bot
     img = c.get("/api/og/reel/R1.jpg")
-    assert img.status_code == 200 and Image.open(__import__("io").BytesIO(img.content)).size == (630, 1120)
+    assert img.status_code == 200 and Image.open(__import__("io").BytesIO(img.content)).size == (800, 800)
     run(server.db.reels.update_one({"id": "R1"}, {"$set": {"hidden": True}}))
     assert "og/reel" not in c.get("/api/share/c?reel=R1").text  # a hidden video falls back to the library card
