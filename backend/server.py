@@ -1,5 +1,5 @@
 from fastapi import FastAPI, APIRouter, UploadFile, File, Form, Header, HTTPException, BackgroundTasks, Request, Depends, Query
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -1643,7 +1643,7 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks")
 
 
 @api.get("/backup")
@@ -1732,6 +1732,10 @@ PREVIEW_BOTS = re.compile(r"WhatsApp|facebookexternalhit|Facebot|meta-externalag
 
 @api.get("/share/{slug}")
 async def share_page(slug: str, request: Request, issue: str = "", page: int = 0, h: int = -1, via: str = "", reel: str = ""):
+    return await share_html(slug, request, issue, page, h, via, reel)
+
+
+async def share_html(slug: str, request: Request, issue: str = "", page: int = 0, h: int = -1, via: str = "", reel: str = "", here: str = ""):
     import html as hx
     from urllib.parse import urlencode
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
@@ -1784,8 +1788,10 @@ async def share_page(slug: str, request: Request, issue: str = "", page: int = 0
     # reader site, whose own page carries no per-link picture: og:url names this page, and only
     # people get the redirect.
     bot = bool(PREVIEW_BOTS.search(request.headers.get("user-agent", "")))
-    here = f"{public_base(request)}/api/share/{slug}" + (f"?{request.url.query}" if request.url.query else "")
-    go = "" if bot else f"""<meta http-equiv="refresh" content="0;url={e(target)}">"""
+    here = here or f"{public_base(request)}/api/share/{slug}" + (f"?{request.url.query}" if request.url.query else "")
+    # people move on by script; the meta refresh is only for a browser without scripts, so a preview
+    # reader that doesn't say who it is still stays here and reads the tags
+    go = "" if bot else f"""<noscript><meta http-equiv="refresh" content="0;url={e(target)}"></noscript>"""
     script = "" if bot else f"<script>location.replace({json.dumps(target)})</script>"
     body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>{e(title)}</title>
@@ -4660,6 +4666,59 @@ async def serve_file(path: str, request: Request):
 
     headers.update({"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(end - start + 1)})
     return StreamingResponse(chunks(), status_code=206, media_type=ctype, headers=headers)
+
+
+# ---------------------------------------------------------------- short share links
+# /s/Ab3xK9 (and /s/Ab3xK9/w for the channel it went out on) instead of a long /api/share/... link.
+# The code is stored with what it opens, not with a host name, so the same codes keep working
+# when the site moves to the firm's own address. SHORT_BASE is the address links are written with:
+# unset, they are <this API>/s/<code>; set to a links-only site (e.g. https://sdu-spots.onrender.com,
+# which rewrites /* to <this API>/s/*), they are <that site>/<code>.
+SHORT_BASE = os.environ.get("SHORT_BASE", "").rstrip("/")
+SHORT_VIA = {"w": "whatsapp", "l": "linkedin", "e": "email", "c": "copy", "s": "share"}
+SHORT_ABC = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/l/I
+
+
+class ShortIn(BaseModel):
+    issue: str = Field("", max_length=80)
+    h: int = Field(-1, ge=-1, le=500)
+    page: int = Field(0, ge=0, le=2000)
+    reel: str = Field("", max_length=80)
+
+
+@api.post("/public/libraries/{slug}/short")
+async def make_short(slug: str, body: ShortIn, request: Request):
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "items": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if body.issue and body.issue not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=404, detail="Not found")
+    if body.reel and not await db.reels.find_one({"id": body.reel, "slug": slug, "deleted": {"$ne": True}}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Not found")
+    target = {"slug": slug, "issue": body.issue, "h": body.h if body.issue else -1, "page": body.page if body.issue else 0, "reel": body.reel}
+    hit = await db.shortlinks.find_one({"target": target}, {"_id": 0, "code": 1})
+    if hit:
+        code = hit["code"]
+    else:
+        if await over_limit(f"short:{client_ip(request)}", 60, 3600):
+            raise HTTPException(status_code=429, detail="Too many links just now")
+        for _ in range(8):
+            code = "".join(secrets.choice(SHORT_ABC) for _ in range(6))
+            if not await db.shortlinks.find_one({"code": code}, {"_id": 1}):
+                break
+        await db.shortlinks.insert_one({"code": code, "target": target, "created_at": now_iso()})
+    return {"code": code, "url": f"{SHORT_BASE}/{code}" if SHORT_BASE else f"{public_base(request)}/s/{code}"}
+
+
+@app.get("/s/{code}")
+@app.get("/s/{code}/{v}")
+async def open_short(code: str, request: Request, v: str = ""):
+    row = await db.shortlinks.find_one({"code": code}, {"_id": 0})
+    if not row:
+        return RedirectResponse(FRONTEND_URL, status_code=302)
+    t = row["target"]
+    here = f"{public_base(request)}/s/{code}" + (f"/{v}" if v else "")
+    return await share_html(t["slug"], request, t.get("issue", ""), t.get("page", 0), t.get("h", -1), SHORT_VIA.get(v, ""), t.get("reel", ""), here=here)
 
 
 app.include_router(api)
