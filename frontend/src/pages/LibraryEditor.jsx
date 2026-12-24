@@ -11,6 +11,7 @@ import { api, copyText, errMsg, fileUrl } from "../lib/api";
 import { Comments, Questions, Subscribers } from "../components/LibraryInsights";
 import { Insights } from "../components/Insights";
 import { NextIssue } from "../components/NextIssue";
+import { SpotVideos } from "../components/SpotVideos";
 import EmailLink from "../components/EmailLink";
 import { AudioDialog, AudioQueueDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
 
@@ -45,7 +46,7 @@ function SharpenPages({ id }) {
 const SHELF_OPTS = [["monthly", "Monthly Communique"], ["special", "Special Communiques"], ["articles", "Articles"], ["presentations", "Presentations & Budget"]];
 const shelfOf = (i) => i.shelf || (i.special ? "special" : "monthly");
 
-const TABS = [["issues", "Issues"], ["readers", "Readers"], ["stats", "Insights"], ["next", "Next issue"], ["conversations", "Questions and comments"], ["settings", "Settings and sharing"]];
+const TABS = [["issues", "Issues"], ["readers", "Readers"], ["stats", "Insights"], ["next", "Next issue"], ["videos", "Spots videos"], ["conversations", "Questions and comments"], ["settings", "Settings and sharing"]];
 
 export default function LibraryEditor() {
   const { id } = useParams();
@@ -245,6 +246,7 @@ export default function LibraryEditor() {
 
         {tab === "stats" && <Insights id={id} onOpenReaders={() => setTab("readers")} />}
         {tab === "next" && <NextIssue id={id} />}
+        {tab === "videos" && <SpotVideos id={id} items={items} />}
 
         {tab === "conversations" && (
         <div className="space-y-8">

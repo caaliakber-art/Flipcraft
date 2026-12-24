@@ -1643,7 +1643,7 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels")
 
 
 @api.get("/backup")
@@ -4444,11 +4444,124 @@ async def refresh_start(lid: str, limit: int = 10, ohash: str = Depends(require_
     return await refresh_status(lid, ohash)
 
 
+# ---------------------------------------------------------------- video Spots
+# Short videos the team uploads (reels cut from a podcast, a partner explaining a change).
+# The file goes up through /media first; this keeps its details and where it sits in Spots.
+
+class ReelIn(BaseModel):
+    video: str = Field(..., min_length=5, max_length=300)
+    poster: str = Field("", max_length=300)
+    title: str = Field(..., min_length=2, max_length=140)
+    caption: str = Field("", max_length=600)
+    duration: float = Field(0, ge=0, le=60 * 30)
+    width: int = Field(0, ge=0, le=10000)
+    height: int = Field(0, ge=0, le=10000)
+    flipbook_id: str = Field("", max_length=80)
+    page: int = Field(0, ge=0, le=2000)
+
+
+class ReelEdit(BaseModel):
+    title: Optional[str] = Field(None, min_length=2, max_length=140)
+    caption: Optional[str] = Field(None, max_length=600)
+    hidden: Optional[bool] = None
+    flipbook_id: Optional[str] = Field(None, max_length=80)
+    page: Optional[int] = Field(None, ge=0, le=2000)
+    pinned: Optional[bool] = None
+
+
+async def own_file(path: str, ohash: str, prefix: str) -> None:
+    if not path:
+        return
+    rec = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0, "owner_hash": 1, "content_type": 1})
+    if not rec or rec["owner_hash"] != ohash or not (rec.get("content_type") or "").startswith(prefix):
+        raise HTTPException(status_code=400, detail="That file wasn't uploaded here")
+
+
+def reel_view(r: dict) -> dict:
+    return {k: r.get(k) for k in ("id", "video", "poster", "title", "caption", "duration", "width", "height", "flipbook_id", "page", "hidden", "pinned", "created_at")}
+
+
+@api.get("/libraries/{lid}/reels")
+async def list_reels(lid: str, ohash: str = Depends(require_manager)):
+    await owned_library(lid, ohash)
+    rows = await db.reels.find({"lid": lid, "deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return [reel_view(x) for x in rows]
+
+
+@api.post("/libraries/{lid}/reels")
+async def add_reel(lid: str, body: ReelIn, ohash: str = Depends(require_manager)):
+    lib = await owned_library(lid, ohash)
+    await own_file(body.video, ohash, "video/")
+    await own_file(body.poster, ohash, "image/")
+    if body.flipbook_id and body.flipbook_id not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=400, detail="That issue isn't in this library")
+    doc = {"id": str(uuid.uuid4()), "lid": lid, "slug": lib["slug"], **body.model_dump(), "hidden": False, "pinned": False, "created_at": now_iso()}
+    await db.reels.insert_one(dict(doc))
+    reels_cache.pop(lib["slug"], None)
+    return reel_view(doc)
+
+
+@api.put("/libraries/{lid}/reels/{rid}")
+async def edit_reel(lid: str, rid: str, body: ReelEdit, ohash: str = Depends(require_manager)):
+    lib = await owned_library(lid, ohash)
+    ch = {k: v for k, v in body.model_dump().items() if v is not None}
+    if ch.get("flipbook_id") and ch["flipbook_id"] not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=400, detail="That issue isn't in this library")
+    res = await db.reels.find_one_and_update({"id": rid, "lid": lid, "deleted": {"$ne": True}}, {"$set": ch}, projection={"_id": 0}, return_document=True)
+    if not res:
+        raise HTTPException(status_code=404, detail="Video not found")
+    reels_cache.pop(lib["slug"], None)
+    return reel_view(res)
+
+
+@api.delete("/libraries/{lid}/reels/{rid}")
+async def delete_reel(lid: str, rid: str, ohash: str = Depends(require_manager)):
+    lib = await owned_library(lid, ohash)
+    r = await db.reels.find_one_and_update({"id": rid, "lid": lid}, {"$set": {"deleted": True}}, projection={"_id": 0})
+    if r:
+        await db.files.update_many({"storage_path": {"$in": [r.get("video"), r.get("poster")]}}, {"$set": {"is_deleted": True}})
+    reels_cache.pop(lib["slug"], None)
+    return {"ok": True}
+
+
+reels_cache: dict = {}
+
+
+@api.get("/public/libraries/{slug}/reels")
+async def public_reels(slug: str):
+    hit = reels_cache.get(slug)
+    if hit and time.monotonic() - hit[0] < LIBRARY_TTL:
+        return hit[1]
+    rows = await db.reels.find({"slug": slug, "deleted": {"$ne": True}, "hidden": {"$ne": True}}, {"_id": 0}).sort([("pinned", -1), ("created_at", -1)]).to_list(60)
+    out = [reel_view(x) for x in rows]
+    reels_cache[slug] = (time.monotonic(), out)
+    return out
+
+
+# Videos are large and read in many small ranges. Where the files sit in a bucket, readers
+# fetch them from the bucket directly through a short-lived signed link, so a few people
+# watching at once don't queue behind the API (which tops out near 20 requests a second).
+VIDEO_DIRECT = os.environ.get("VIDEO_DIRECT", "1") != "0"
+
+
+def signed_video_url(path: str) -> Optional[str]:
+    if not (VIDEO_DIRECT and S3_ENDPOINT):
+        return None
+    try:
+        return store.generate_presigned_url("get_object", Params={"Bucket": S3_BUCKET, "Key": path}, ExpiresIn=6 * 3600)
+    except Exception:
+        return None
+
+
 @api.get("/files/{path:path}")
 async def serve_file(path: str, request: Request):
     record = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
     if not record or record.get("private"):
         raise HTTPException(status_code=404, detail="File not found")
+    if (record.get("content_type") or "").startswith("video/"):
+        url = signed_video_url(path)
+        if url:
+            return Response(status_code=307, headers={"Location": url, "Cache-Control": "private, max-age=3000"})
     local = CACHE_DIR / hashlib.sha1(path.encode()).hexdigest()
     if not local.exists():
         await asyncio.to_thread(download_to, path, local)
