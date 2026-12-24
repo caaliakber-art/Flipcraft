@@ -1857,17 +1857,18 @@ function useReels(slug) {
 }
 
 // pinned videos open Spots; the rest sit between written Spots, one after every three
-function mixReels(belt, reels, meta) {
+// a video someone shared comes first when its link is opened
+function mixReels(belt, reels, meta, lead = "") {
   if (!reels.length) return belt;
   const v = (r) => ({ kind: "video", key: `v-${r.id}`, v: r, it: r.flipbook_id ? meta(r.flipbook_id) : null });
-  const pinned = reels.filter((r) => r.pinned).map(v);
-  const rest = reels.filter((r) => !r.pinned).map(v);
+  const pinned = [...reels.filter((r) => r.id === lead), ...reels.filter((r) => r.pinned && r.id !== lead)].map(v);
+  const rest = reels.filter((r) => !r.pinned && r.id !== lead).map(v);
   const out = [...pinned];
   belt.forEach((b, j) => { out.push(b); if (j % 3 === 0 && rest.length) out.push(rest.shift()); });
   return [...out, ...rest];
 }
 
-function VideoSpot({ x, active, muted, wide, onOpen, onProgress }) {
+function VideoSpot({ x, active, muted, wide, onOpen, onProgress, onBlocked = () => {}, onWake = () => false }) {
   const ref = useRef(null);
   const [paused, setPaused] = useState(false);
   const [t, setT] = useState(0);
@@ -1875,12 +1876,17 @@ function VideoSpot({ x, active, muted, wide, onOpen, onProgress }) {
   const upright = !v.width || v.height >= v.width;
   useEffect(() => {
     const el = ref.current; if (!el) return undefined;
-    if (active) { setPaused(false); el.play?.().catch(() => setPaused(true)); }
+    if (active) {
+      setPaused(false);
+      el.muted = muted;
+      // sound is on by default; a browser that won't play sound before a tap gets it silent, and the first tap turns it on
+      el.play?.().catch(() => { if (!el.muted) { el.muted = true; onBlocked(); el.play().catch(() => setPaused(true)); } else setPaused(true); });
+    }
     else { el.pause?.(); try { el.currentTime = 0; } catch { /* not loaded yet */ } }
     return undefined;
-  }, [active]);
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted]);
-  const toggle = () => { const el = ref.current; if (!el) return; if (el.paused) { el.play().catch(() => {}); setPaused(false); } else { el.pause(); setPaused(true); } };
+  const toggle = () => { const el = ref.current; if (!el) return; if (onWake()) { el.muted = false; if (el.paused) { el.play().catch(() => {}); setPaused(false); } return; } if (el.paused) { el.play().catch(() => {}); setPaused(false); } else { el.pause(); setPaused(true); } };
   return (
     <div className={`h-full ${wide ? "mx-auto aspect-[9/16] max-w-full" : ""} relative rounded-[24px] overflow-hidden bg-black shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]`} data-testid="spot-video">
       <video ref={ref} src={fileUrl(v.video)} poster={v.poster ? fileUrl(v.poster) : undefined} muted={muted} loop playsInline preload={active ? "auto" : "metadata"}
@@ -1898,8 +1904,8 @@ function VideoSpot({ x, active, muted, wide, onOpen, onProgress }) {
   );
 }
 
-function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide, active = false, muted = true }) {
-  if (x.kind === "video") return <VideoSpot x={{ ...x, lib }} active={active} muted={muted} wide={wide} onOpen={onOpen} />;
+function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide, active = false, muted = true, sound = null }) {
+  if (x.kind === "video") return <VideoSpot x={{ ...x, lib }} active={active} muted={muted} wide={wide} onOpen={onOpen} onBlocked={sound?.onBlocked} onWake={sound?.onWake} />;
   return <SpotCardText slug={slug} lib={lib} x={x} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide={wide} />;
 }
 
@@ -2017,9 +2023,22 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const wheelAt = useRef(0);
   const lastTap = useRef(null);
   const [pop, setPop] = useState(null);
-  // videos start silent, as reels do; one tap on the sound button sets it for every video after
-  const [muted, setMuted] = useState(() => { try { return sessionStorage.getItem("fc_reel_sound") !== "1"; } catch { return true; } });
-  const flipSound = () => setMuted((m) => { try { sessionStorage.setItem("fc_reel_sound", m ? "1" : "0"); } catch { /* private mode */ } return !m; });
+  // videos play with sound; a reader who mutes stays muted for the visit. Where the browser won't
+  // allow sound before a tap, the video starts silent ("held") and the reader's first tap turns it on.
+  const [wantMute, setWantMute] = useState(() => { try { return sessionStorage.getItem("fc_reel_mute") === "1"; } catch { return false; } });
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
+  heldRef.current = held && !wantMute;
+  const muted = wantMute || held;
+  const flipSound = () => {
+    const next = !muted;
+    setHeld(false); setWantMute(next);
+    try { sessionStorage.setItem("fc_reel_mute", next ? "1" : "0"); } catch { /* private mode */ }
+  };
+  const sound = useMemo(() => ({
+    onBlocked: () => setHeld(true),
+    onWake: () => { if (!heldRef.current) return false; heldRef.current = false; setHeld(false); return true; },
+  }), []);
   useEffect(() => { if (!pop) return undefined; const t = setTimeout(() => setPop(null), 900); return () => clearTimeout(t); }, [pop]);
   const [wide, setWide] = useState(() => typeof window !== "undefined" && window.innerWidth >= 900);
   useEffect(() => { const r = () => setWide(window.innerWidth >= 900); window.addEventListener("resize", r); return () => window.removeEventListener("resize", r); }, []);
@@ -2075,6 +2094,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
       if (Math.abs(dx) > 70 && Date.now() - d.at < 650 && Math.abs(e.clientY - d.y) < Math.abs(dx) * 0.45) { if (onSide) onSide(dx < 0 ? "left" : "right"); else onClose(); }
       return;
     }
+    sound.onWake(); // a swipe is a tap too: the next video may play with sound
     const h = stage.current?.clientHeight || 700; const my = e.clientY - d.y; const v = my / Math.max(1, Date.now() - d.at);
     if (my < -h * 0.16 || v < -0.45) go(1); else if (my > h * 0.16 || v > 0.45) go(-1); else { setAnim(true); setDy(0); }
   };
@@ -2120,8 +2140,9 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   );
   const vid = x?.kind === "video" ? x.v : null;
   const shareVideo = async () => {
-    const url = `${window.location.origin}/library/${slug}?view=spots`;
-    try { if (navigator.share) await navigator.share({ title: vid.title, text: `${vid.title} · ${firm} Spots`, url }); else { await navigator.clipboard.writeText(url); toast.success("Link copied"); } }
+    // the share link carries the reel's own still and title into WhatsApp, and opens this video
+    const url = `${API}/share/${slug}?reel=${encodeURIComponent(vid.id)}`;
+    try { if (navigator.share) await navigator.share({ title: vid.title, text: vid.title, url }); else { await navigator.clipboard.writeText(url); toast.success("Link copied"); } }
     catch { /* closed the share sheet */ }
   };
   const vrail = vid && (
@@ -2183,13 +2204,13 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
               {wide ? (
                 <div className="h-full mx-auto px-8 flex items-center justify-center gap-6 max-w-[1040px]">
                   <div className={s.kind === "video" ? "h-full max-h-[600px] aspect-[9/16]" : "flex-1 min-w-0 h-full max-h-[600px]"}>
-                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide active={k === i} muted={muted} />}
+                    {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide active={k === i} muted={muted} sound={sound} />}
                   </div>
                   <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}{vtools && vrail}</div>
                 </div>
               ) : (
                 <div className="h-full pl-3 pr-4 relative">
-                  {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} active={k === i} muted={muted} />}
+                  {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} active={k === i} muted={muted} sound={sound} />}
                   {/* the rail floats over the card's right edge, the way reels do, so the card keeps its width */}
                   {tools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{rail}</div>}
                   {vtools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{vrail}</div>}
@@ -2360,8 +2381,9 @@ function SpotsTab({ slug, lib, items, profile, who, start = 0, inline = true, on
   const { blocks, busy, more } = useSpace(slug, lib, hasInd ? items : [], keyNote, known, theirs.length ? "" : picked);
   const meta = (fid) => items.find((i) => i.flipbook_id === fid);
   const reels = useReels(slug);
+  const lead = useMemo(() => { try { return new URLSearchParams(window.location.search).get("reel") || ""; } catch { return ""; } }, []);
   const written = useMemo(() => beltOf(blocks, meta, known), [blocks, items, known]); // eslint-disable-line react-hooks/exhaustive-deps
-  const belt = useMemo(() => mixReels(written, reels, meta), [written, reels]); // eslint-disable-line react-hooks/exhaustive-deps
+  const belt = useMemo(() => mixReels(written, reels, meta, lead), [written, reels]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = blocks[0];
   const firm = shortName(lib.brand?.name) || "SDU";
   // keep fetching older issues as the reader nears the end of what's loaded
@@ -2380,7 +2402,7 @@ function SpotsTab({ slug, lib, items, profile, who, start = 0, inline = true, on
   );
   // until the written Spots are ready (or where there are none), the team's videos still play
   const videosOnly = reels.length > 0 && (!lib.ask_ai || !hasInd || first?.status === "pick" || !first || first.status === "preparing" || !written.length);
-  if (videosOnly) return <SpotsAt slug={slug} lib={lib} belt={mixReels([], reels, meta)} start={start} adviser={false} busy={busy} inline={inline} onAt={setAt} onOpen={onOpen} onAsk={onAsk} onJoin={onJoin} onSide={onSide} />;
+  if (videosOnly) return <SpotsAt slug={slug} lib={lib} belt={mixReels([], reels, meta, lead)} start={start} adviser={false} busy={busy} inline={inline} onAt={setAt} onOpen={onOpen} onAsk={onAsk} onJoin={onJoin} onSide={onSide} />;
   if (!lib.ask_ai) return empty("Spots are on their way", `Short cards from every issue, written by ${firm} for your line of work.`, null);
   if (!hasInd || first?.status === "pick") return empty("Spots for your line of work", `Tell us what you do and ${firm} writes each update as a short Spot for you: what changed, and what's worth checking.`, "Choose your industry", onTune);
   if (!first || first.status === "preparing") return <div className="h-full grid place-items-center px-6 text-center" data-testid="spots-waiting"><div><Loader2 className="w-6 h-6 mx-auto animate-spin text-[color:var(--mist)]" /><p className="mt-4 text-[17px] font-light">{firm} is writing your Spots</p><p className="mt-1 text-[14px] text-white/55">The first time takes about a minute.</p></div></div>;
