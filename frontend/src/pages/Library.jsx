@@ -9,7 +9,8 @@ import { PageMarks, PlaceHint, SelectionBar, usePageSelect } from "../components
 import { norm } from "../lib/pageText";
 import { ToolbarButton, ViewerToolbar } from "../components/viewer/ViewerToolbar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../components/ui/sheet";
-import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, pulse, loginFor, setReaderToken, staffHeaders, track, visitorId } from "../lib/api";
+import { Badges, InviteButton, InviteDoor, InvitePanel, InviteRow } from "../components/InviteDoor";
+import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, pulse, loginFor, readAsStaff, setReaderToken, staffHeaders, track, visitorId } from "../lib/api";
 import { playFlip } from "../lib/flipSound";
 import { pushOff } from "../lib/push";
 import { showIn } from "../lib/scroll";
@@ -466,6 +467,12 @@ function AskJoin() {
   );
 }
 
+/* Said only when a month's questions are nearly used. */
+function AsksLeft({ t, className }) {
+  if (!t?.answer || t.loading || !(t.left <= 3)) return null;
+  return <p className={className} data-testid="ask-left">{t.left ? `${t.left} more question${t.left === 1 ? "" : "s"} this month` : "That was your last question for this month"}</p>;
+}
+
 function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "us";
   const [sent, setSentState] = useState(() => !!askThreads[`${slug}:sent`]);
@@ -505,12 +512,13 @@ function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
           )}
         </div>
       ))}
+      <AsksLeft t={last} className="text-[12.5px] text-white/60" />
       {last && !last.loading && (last.answer || last.error) && (
         talk ? <HandoverForm slug={slug} lib={lib} thread={thread} issue={current} onDone={() => setSent(true)} onCancel={() => setTalk(false)} />
           : (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
               <button onClick={() => setTalk(true)} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="ask-talk">Discuss this with {brand}</button>
-              <span className="text-white/35">or ask a follow-up</span>
+              {last.left !== 0 && !last.error && <span className="text-white/35">or ask a follow-up</span>}
               {onReset && <button onClick={() => { setTalk(false); onReset(); }} className="ml-auto h-7 px-3 rounded-full border border-white/15 text-white/75 hover:bg-white/10 flex items-center gap-1.5" data-testid="ask-reset"><X className="w-3.5 h-3.5" />New question</button>}
             </div>
           )
@@ -730,6 +738,7 @@ function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onC
             )}
           </div>
         ))}
+        <AsksLeft t={last} className="text-center text-[12.5px] text-[#4a6078]" />
         {last && !last.loading && (last.answer || last.error) && (
           talk ? <div className="rounded-2xl bg-[#0f2236] text-white p-1 [color-scheme:dark] [&_input]:text-white [&_textarea]:text-white"><HandoverForm slug={slug} lib={lib} thread={thread} issue={null} onDone={() => {}} onCancel={() => setTalk(false)} /></div>
             : <div className="flex justify-center"><button onClick={() => setTalk(true)} className="px-4 py-2 rounded-full bg-white border border-[#c9daea] text-[13.5px] text-[#1d4f7c] font-medium" data-testid="ask-talk">Discuss this with {firm}</button></div>
@@ -2856,7 +2865,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
     }
     try {
       const extra = mode === "join" ? { organisation: f.organisation, industries: describes === "adviser" ? [] : industries, interests, newsletter: news, ...(edition ? { describes } : {}) } : {};
-      const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { name: f.name, email: f.email, password: f.password, website: f.website, mode, ...extra });
+      const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { name: f.name, email: f.email, password: f.password, website: f.website, mode, ...extra }, { headers: staffHeaders() });
       const first = (data.name || "").split(" ")[0];
       toast.success(mode === "signin" ? `Welcome back${first ? `, ${first}` : ""}.` : `Welcome${first ? `, ${first}` : ""}. Everything is open to you now.`);
       if (news && mode === "join") { try { localStorage.setItem(SUB_KEY(slug), "1"); } catch { /* private mode */ } }
@@ -3316,7 +3325,7 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword, onEdge = n
    A registered reader's own page: their details, how they're shown, the industries and
    topics that lead every visit, the issue emails, and their account. All of it can be
    changed at any time. */
-function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin, onTour }) {
+function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin, onTour, invites = null, onInvites }) {
   const own = profile?.own !== false;
   const init = useCallback(() => ({
     name: profile?.name || "", designation: profile?.designation || "", organisation: profile?.organisation || "", show_company: !!profile?.show_company,
@@ -3350,10 +3359,12 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
             <p className="lib-cond text-[13px] text-[color:var(--mist)]">Your profile</p>
             <h2 className="text-[22px] font-light leading-tight truncate">{profile?.name || "Reader"}</h2>
             {profile?.email && <p className="text-[13px] text-white/50 truncate">{profile.email}</p>}
+            <Badges list={profile?.badges} />
           </div>
           <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10 shrink-0" aria-label="Close"><X className="w-4 h-4" /></button>
         </div>
         <div className="flex-1 overflow-y-auto lib-scroll p-6 space-y-7">
+          {invites?.length > 0 && <InviteRow n={invites.filter((c) => c.state === "open").length} onClick={onInvites} />}
           <section>
             <p className={label}>Who are you reading for?</p>
             <DescribesPicker value={f.describes} onChange={(v) => setF({ ...f, describes: v })} />
@@ -3492,7 +3503,7 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
         <span className={`w-6 h-6 rounded-full grid place-items-center text-[11px] font-medium shrink-0 ${staff ? "bg-[#9db8d4] text-[color:var(--ink)]" : "bg-white/15 text-white"}`}>{(c.author_name || "?").slice(0, 1).toUpperCase()}</span>
         <span className="text-[13.5px] text-white">{c.mine ? "You" : c.author_name}</span>
         {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]" data-testid="sdu-badge"><ShieldCheck className="w-3 h-3" />SDU{c.author_title ? `, ${c.author_title}` : ""}</span>}
-        {staff && (c.author_badges || []).map((b) => <span key={b} className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]" data-testid="staff-badge"><Award className="w-3 h-3" />{b}</span>)}
+        {(c.author_badges || []).map((b) => <span key={b} className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]" data-testid="staff-badge"><Award className="w-3 h-3" />{b}</span>)}
         <span className="lib-cond text-[11.5px] text-white/40">{fmtDate((c.created_at || "").slice(0, 10))}</span>
       </div>
       {!staff && !c.mine && [c.author_role, c.author_sector, c.author_company].some(Boolean) && <p className="mt-0.5 pl-8 text-[12px] text-white/50" data-testid="comment-identity">{[c.author_role, c.author_sector, c.author_company].filter(Boolean).join(" · ")}</p>}
@@ -3893,7 +3904,7 @@ function ShareSheet({ slug, lib, item, page = 0, head = null, onClose }) {
   const issueText = item
     ? `Worth a read: ${brand ? brand + "'s " : ""}${lib.title}, ${name}.${topics.length ? ` Covers ${topics.join(", ")}.` : ""}${lib.pitch_title ? ` ${lib.pitch_title}` : ""}`
     : `${brand ? brand + "'s " : ""}${lib.title}: every issue in one place, searchable.${lib.pitch_title ? ` ${lib.pitch_title}` : ""}`;
-  const headText = (h) => `${h.title}. A short read from ${brand ? brand + "'s " : ""}${lib.title} (${name}), with the full issue a tap away.`;
+  const headText = (h) => `${h.title}. A short read from ${brand ? brand + "'s " : ""}${lib.title} (${name})${lib.invite_only ? "." : ", with the full issue a tap away."}`;
   const [text, setText] = useState(() => (head ? headText(head) : issueText));
   const choose = (h) => { setPick(h); setText(h ? headText(h) : issueText); };
   const [copied, setCopied] = useState(false);
@@ -3953,7 +3964,7 @@ function ShareSheet({ slug, lib, item, page = 0, head = null, onClose }) {
           <button onClick={copy} className={`${opt} bg-white/[0.07] hover:bg-white/[0.13]`} data-testid="share-copy">{copied ? <Check className="w-5 h-5" /> : <Link2 className="w-5 h-5" />}{copied ? "Link copied" : "Copy link"}</button>
           {native && <button onClick={() => navigator.share({ title: lib.title, text, url: link("share") }).catch(() => {})} className={`${opt} bg-white/[0.07] hover:bg-white/[0.13] col-span-2 justify-center`}><Share2 className="w-5 h-5" />More options</button>}
         </div>
-        <p className="mt-4 text-[12px] text-white/45 leading-relaxed">{pick ? "The post shows this headline and opens the issue at its page, with the full issue one tap away." : `The link shows the cover and title in the post and opens ${item ? "straight to this issue" : "the library"}.`}</p>
+        <p className="mt-4 text-[12px] text-white/45 leading-relaxed">{lib.invite_only ? (pick ? `This link opens just this update. To read the rest, people ask someone at ${brand || "the firm"}.` : `${item ? "Invited readers go straight to this issue. Others see its cover and headings," : "Invited readers go straight in. Others see the welcome page,"} and can ask for an invitation.`) : pick ? "The post shows this headline and opens the issue at its page, with the full issue one tap away." : `The link shows the cover and title in the post and opens ${item ? "straight to this issue" : "the library"}.`}</p>
       </div>
     </div>
   );
@@ -5528,6 +5539,9 @@ export default function Library({ embed = false }) {
   const fromEmail = useRef(false);
   const [tourWant, setTourWant] = useState(false);
   const [tour, setTour] = useState(false);
+  const [invite] = useState(() => ({ code: params.get("invite") || "", shared: params.get("s") || "", set: params.get("set") === "1" })); // an invitation, or the code of a shared item
+  const [myInvites, setMyInvites] = useState(null);
+  const [invitesOpen, setInvitesOpen] = useState(false);
   const [talkAt, setTalkAt] = useState(null); // the conversation a notification or the bell opened
   const signOut = useCallback(async () => {
     await pushOff(`/public/libraries/${slug}/push`);
@@ -5555,6 +5569,10 @@ export default function Library({ embed = false }) {
     if (!deskOk) { setDeskItems([]); return; }
     publicApi.get(`/public/libraries/${slug}/desk`).then((r) => setDeskItems(r.data)).catch(() => {});
   }, [deskOk, slug]);
+  useEffect(() => {
+    if (!deskOk || !lib?.invite_only || lib.locked) { setMyInvites(null); return; }
+    publicApi.get(`/public/libraries/${slug}/invites`).then((r) => setMyInvites(r.data)).catch(() => {});
+  }, [deskOk, lib?.invite_only, lib?.locked, slug, invitesOpen, profileOpen]);
   const desk = useMemo(() => ({
     ok: deskOk, items: deskItems,
     open: () => (deskOk ? setDeskOpen(true) : setDeskJoin("desk")),
@@ -5592,7 +5610,7 @@ export default function Library({ embed = false }) {
     // a colleague's notification: the comment may be SDU's own, so they sign in first
     if (params.get("team") && !getToken()) { window.location.replace(loginFor()); return undefined; }
     const slow = setTimeout(() => live && setWaking(true), 2500);
-    const get = () => publicApi.get(`/public/libraries/${slug}`, { timeout: 70000 });
+    const get = () => publicApi.get(`/public/libraries/${slug}`, { timeout: 70000, headers: staffHeaders() });
     // The firm's issue email can carry the reader's address (?e=). If the mailing tool filled
     // it in, the reader is recognised; if not, the library just opens as usual.
     const e = params.get("e");
@@ -5613,11 +5631,14 @@ export default function Library({ embed = false }) {
     Promise.all([attempt(), linked]).then(([r]) => r).finally(() => clearTimeout(slow)).then((r) => {
       if (!live) return;
       r.data.items = r.data.items.map((i) => (undated(i) && !i.special ? { ...i, special: true, kind: i.kind || "Special edition" } : i));
+      readAsStaff(r.data.invite_only);
       setLib(r.data);
+      if (r.data.locked) { document.title = r.data.title + (r.data.brand.name ? ` | ${r.data.brand.name}` : ""); return; }
+      if (invite.code || invite.shared) setParams((p) => { p.delete("invite"); p.delete("s"); p.delete("set"); return p; }, { replace: true });
       document.title = r.data.title + (r.data.brand.name ? ` | ${r.data.brand.name}` : "");
       const want = params.get("issue");
       const it = r.data.items.find((i) => i.flipbook_id === want);
-      if (it && r.data.archive_gate && it.flipbook_id !== r.data.public_fid && !getReaderToken()) {
+      if (it && r.data.archive_gate && it.flipbook_id !== r.data.public_fid && !getReaderToken() && !r.data.invite_only) {
         if (params.get("team") && getToken()) { window.location.replace(`/libraries/${r.data.id}?tab=conversations&c=${encodeURIComponent(params.get("c") || "")}`); return; }
         setGate({ it, page: Math.max(0, (parseInt(params.get("page"), 10) || 1) - 1) });
       } else if (it) { if (params.get("listen") && it.audio) setListen({ it, autoplay: false }); setOpen(it); setShelf(it.shelf || "monthly"); setStartPage(Math.max(0, (parseInt(params.get("page"), 10) || 1) - 1));
@@ -5718,7 +5739,7 @@ export default function Library({ embed = false }) {
   };
 
   const onFocus = (it) => { clearTimeout(focusTimer.current); focusTimer.current = setTimeout(() => setFocus(it), 90); };
-  const isLocked = (it) => !!(lib?.archive_gate && it && it.flipbook_id !== lib.public_fid && !reader);
+  const isLocked = (it) => !!(lib?.archive_gate && it && it.flipbook_id !== lib.public_fid && !reader && !lib.invite_only);
   // a whole-issue reading opens the book and turns its pages as it goes; a briefing just plays
   const listenTo = (it) => {
     if (!it?.audio) return;
@@ -5791,7 +5812,7 @@ export default function Library({ embed = false }) {
   useEffect(() => {
     if (reader?.token && profile && !fromEmail.current && !toured(slug)) setTourWant(true);
   }, [reader?.token, profile, slug]);
-  const busyUi = !!(open || gate || tune || deskJoin || deskOpen || profileOpen || spot || subOpen || shareOf);
+  const busyUi = !!(invitesOpen || open || gate || tune || deskJoin || deskOpen || profileOpen || spot || subOpen || shareOf);
   useEffect(() => {
     if (!tourWant || tour || busyUi || view !== "home") return undefined;
     // wait for the space to be on screen before starting
@@ -5833,6 +5854,11 @@ export default function Library({ embed = false }) {
         {waking && <p className="mt-6 text-[15px] text-white/70 lib-swap">Getting the library ready for you.</p>}
       </div>
     </div>
+  );
+
+  if (lib.locked || (invite.set && invite.code)) return (
+    <InviteDoor slug={slug} lib={lib} firm={shortName(lib.brand.name) || lib.brand.name || "the firm"} reader={reader} profile={profile} code={invite.code} shared={invite.shared}
+      onSignOut={signOut} onIn={(r) => { if (r) remember(r); const u = new URL(window.location.href); u.searchParams.delete("invite"); u.searchParams.delete("s"); u.searchParams.delete("set"); window.location.replace(u.toString()); }} />
   );
 
   const { brand } = lib;
@@ -5877,7 +5903,8 @@ export default function Library({ embed = false }) {
                 <Search className="w-4 h-4" /><span className="hidden sm:inline text-[14px]">{ask}</span>
               </button>
             )}
-            {items.length > 0 && !embed && !reader && (
+            {!embed && myInvites?.codes?.length > 0 && <InviteButton n={myInvites.codes.filter((c) => c.state === "open").length} onClick={() => setInvitesOpen(true)} />}
+            {items.length > 0 && !embed && !reader && !lib.invite_only && (
               <button onClick={() => setGate({ why: "welcome" })} className="h-9 rounded-full flex items-center gap-2 text-[14px] px-2.5 sm:px-3.5 hover:bg-white/10 text-[color:var(--mist)]" title="Register free: every past issue, your own edition, Ask and your desk" data-testid="join-open">
                 <UserPlus className="w-4 h-4" /><span className={mobile && !open ? "" : "hidden sm:inline"}>{mobile ? "Register" : "Register free"}</span>
               </button>
@@ -6075,12 +6102,13 @@ export default function Library({ embed = false }) {
         <BottomBar view={view} askOn={!!spot} deskOn={deskOpen || deskJoin === "desk"} deskCount={deskOk ? deskItems.length : 0} lift={!!listen}
           onView={pickTab} onAsk={() => (spot ? closeSpot() : openSpot())} onDesk={() => { if (spot) closeSpot(); swipe.tapTo("desk"); }} />
       )}
-      {mobile && !open && !spot && !deskOpen && view !== "spots" && items.length > 0 && <AskBubble firm={shortName(lib.brand?.name) || "SDU"} lift={!!listen} onAsk={openSpot} />}
+      {mobile && !open && !spot && !deskOpen && !invitesOpen && view !== "spots" && items.length > 0 && <AskBubble firm={shortName(lib.brand?.name) || "SDU"} lift={!!listen} onAsk={openSpot} />}
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
         : <DeskJoin slug={slug} lib={lib} reason="edition" topics={topics} onClose={() => setTune(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setTune(false); if (joined && !toured(slug)) setTourWant(true); }} />)}
-      {profileOpen && profile && <ProfilePanel slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
+      {invitesOpen && myInvites && <InvitePanel slug={slug} lib={lib} firm={shortName(brand.name) || "SDU"} data={myInvites} onClose={() => setInvitesOpen(false)} />}
+      {profileOpen && profile && <ProfilePanel invites={myInvites?.codes} onInvites={() => { setProfileOpen(false); setInvitesOpen(true); }} slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
         onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }}
         onTour={() => { setProfileOpen(false); setView("home"); setTourWant(true); }} />}
       {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onEdge={mobile ? (dir) => swipe.slideTo("issues", dir) : null} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}

@@ -11,6 +11,7 @@ import { Switch } from "../components/ui/switch";
 import { api, copyText, errMsg, fileUrl } from "../lib/api";
 import { Comments, Questions, Subscribers } from "../components/LibraryInsights";
 import { Insights } from "../components/Insights";
+import { Invites } from "../components/Invites";
 import { NextIssue } from "../components/NextIssue";
 import { SpotVideos } from "../components/SpotVideos";
 import EmailLink from "../components/EmailLink";
@@ -47,7 +48,7 @@ function SharpenPages({ id }) {
 const SHELF_OPTS = [["monthly", "Monthly Communique"], ["special", "Special Communiques"], ["articles", "Articles"], ["presentations", "Presentations & Budget"]];
 const shelfOf = (i) => i.shelf || (i.special ? "special" : "monthly");
 
-const TABS = [["issues", "Issues"], ["readers", "Readers"], ["stats", "Insights"], ["next", "Next issue"], ["videos", "Spots videos"], ["conversations", "Questions and comments"], ["settings", "Settings and sharing"]];
+const TABS = [["issues", "Issues"], ["readers", "Readers"], ["invites", "Invitations"], ["stats", "Insights"], ["next", "Next issue"], ["videos", "Spots videos"], ["conversations", "Questions and comments"], ["settings", "Settings and sharing"]];
 
 export default function LibraryEditor() {
   const { id } = useParams();
@@ -247,6 +248,7 @@ export default function LibraryEditor() {
         <Subscribers id={id} title={lib.title} slug={lib.slug} start={params.get("who")} />
         )}
 
+        {tab === "invites" && <Invites id={id} lib={lib} />}
         {tab === "stats" && <Insights id={id} onOpenReaders={() => setTab("readers")} />}
         {tab === "next" && <NextIssue id={id} />}
         {tab === "videos" && <SpotVideos id={id} items={items} />}
@@ -290,7 +292,7 @@ export default function LibraryEditor() {
           <BackupCard />
           <div className="rounded-xl border border-white/10 p-5 space-y-3">
             <h2 className="font-semibold flex items-center gap-2"><Link2 className="w-4 h-4" />Public link</h2>
-            <p className="text-sm text-slate-400">Anyone with this link can browse and search the library.</p>
+            <p className="text-sm text-slate-400">{lib.invite_only ? "Invited readers browse and search the library here. Others see the welcome page." : "Anyone with this link can browse and search the library."}</p>
             <Input readOnly value={url} className="font-mono text-xs" onFocus={(e) => e.target.select()} />
             <Button variant="secondary" className="w-full" onClick={async () => { await copyText(url); toast.success("Link copied"); }}>Copy link</Button>
           </div>

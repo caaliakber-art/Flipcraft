@@ -36,7 +36,7 @@ export default function Viewer({ embed = false }) {
         tracked.current = true;
         track(id, { open: true, pages: [0], source: embed ? "embed" : "link" });
       }
-    }).catch(() => setError("This flipbook doesn't exist or was removed."));
+    }).catch((e) => setError(e?.response?.status === 401 ? "This issue is open to invited readers. Ask your contact at the firm for an invitation." : "This flipbook doesn't exist or was removed."));
   }, [id, embed]);
 
   useEffect(() => {
