@@ -1348,11 +1348,13 @@ async def library_stats(lid: str, ohash: str = Depends(require_owner)):
 # One page that answers what the firm wants to know: is each issue landing, who reads,
 # what they care about, and who to talk to next. Built from what the site already records.
 def section_at(toc: list, page: int) -> tuple:
-    """The (section, title) a page belongs to: the last contents entry at or before it."""
+    """The (section, title) a page belongs to: the last contents entry at or before it.
+    Entries the contents reader couldn't place have page None and are passed over."""
     best = ("", "")
     for sec in toc or []:
         for it in sec.get("items", []):
-            if int(it.get("page", 0)) <= page:
+            at = it.get("page")
+            if at is not None and int(at) <= page:
                 best = (sec.get("section", ""), it.get("title", ""))
     return best
 
