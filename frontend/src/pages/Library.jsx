@@ -3497,11 +3497,78 @@ function ShownAs({ slug, lib, publicView }) {
   );
 }
 
+/* What a comment is about, picked the way one comments in Word: a paragraph, some words in it,
+   an update from the contents, or the whole page or issue. The cover starts with the contents. */
+function WherePicker({ slug, item, pages, onPick, onClose }) {
+  const heads = flatHeads(item);
+  const [at, setAt] = useState(pages);
+  const [list, setList] = useState(pages.length === 1 && pages[0] === 0 && heads.length > 0);
+  const [text, setText] = useState(null); // [{ page, text, head, isHead }]
+  const [sel, setSel] = useState(null);
+  const box = useRef(null);
+  useEffect(() => {
+    if (list) return undefined;
+    let live = true;
+    setText(null); setSel(null);
+    Promise.all(at.map((p) => loadPage(slug, item.flipbook_id, p).catch(() => ({ paras: [] })))).then((ds) => {
+      if (!live) return;
+      const rows = [];
+      ds.forEach((d, k) => { let head = ""; (d.paras || []).filter((x) => !PAGE_FURNITURE.test(x)).forEach((x) => {
+        const isHead = x.startsWith("## "); const words = x.replace(/^## /, "").replace(/[\x01\x02]/g, " ").replace(/\s+/g, " ").trim();
+        if (isHead) head = words;
+        if (words) rows.push({ page: at[k], text: words, head, isHead });
+      }); });
+      setText(rows); if (!rows.length && heads.length) setList(true);
+    });
+    return () => { live = false; };
+  }, [slug, item.flipbook_id, at.join(","), list]); // eslint-disable-line react-hooks/exhaustive-deps
+  const words = () => {
+    const s = window.getSelection(); const q = (s?.toString() || "").replace(/\s+/g, " ").trim();
+    const el = s?.anchorNode?.parentElement?.closest("[data-row]");
+    return q.length > 2 && el && box.current?.contains(el) ? { q, row: text[+el.dataset.row] } : null;
+  };
+  const take = (r, q) => { window.getSelection()?.removeAllRanges(); onPick(r.isHead && !q ? { page: r.page, about: r.text, quote: "" } : { page: r.page, about: r.head, quote: (q || r.text).slice(0, 600) }); };
+  const row = "block w-full text-left rounded-lg px-2.5 py-2 hover:bg-white/[0.08] focus-visible:bg-white/[0.08] focus:outline-none cursor-pointer";
+  return (
+    <div className="rounded-xl border border-white/15 bg-black/20 p-2" data-testid="where-picker">
+      <div className="px-2.5 pt-1 pb-1.5 flex items-start gap-2">
+        <p className="flex-1 text-[13.5px] text-white leading-snug">Which part is this about?<span className="block text-[12px] text-white/55">{list ? "Choose an update, so your answer fits it exactly." : "Tap a paragraph, or select a few words in it."}</span></p>
+        <button type="button" onClick={onClose} className="text-white/45 hover:text-white mt-0.5" aria-label="Close"><X className="w-3.5 h-3.5" /></button>
+      </div>
+      <div ref={box} onMouseUp={() => setTimeout(() => setSel(words()), 0)} onTouchEnd={() => setTimeout(() => setSel(words()), 250)} className="max-h-[34vh] overflow-y-auto lib-scroll">
+        {list ? heads.map((h) => (
+          <button type="button" key={h.idx} onClick={() => onPick({ page: h.page ?? pages[0], about: h.title, quote: "" })} className={row} data-testid="where-update">
+            <span className="block text-[13.5px] text-white/90 leading-snug">{h.title}</span>
+            <span className="block text-[11.5px] text-white/50">{[h.section, h.page != null && `page ${h.page + 1}`].filter(Boolean).join(", ")}</span>
+          </button>
+        )) : !text ? <p className="px-2.5 py-2 text-[13px] text-white/50 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />Loading the page...</p>
+          : text.map((r, k) => (
+            <div key={k} data-row={k} role="button" tabIndex={0} onClick={() => { if (!words()) take(r); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); take(r); } }} data-testid="where-para"
+              className={`${row} select-text text-[13.5px] leading-relaxed ${r.isHead ? "text-white font-medium" : "text-white/80"}`}>{r.text}</div>
+          ))}
+      </div>
+      {sel && !list && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => take(sel.row, sel.q)} className="mt-1.5 w-full h-9 rounded-lg bg-white text-[color:var(--ink)] text-[13px] font-medium truncate px-3" data-testid="where-words">Comment on “{sel.q.length > 40 ? `${sel.q.slice(0, 40)}…` : sel.q}”</button>}
+      <div className="mt-1 pt-1.5 border-t border-white/10 flex flex-wrap gap-x-4 gap-y-1 px-2.5 pb-1 text-[12.5px] text-[color:var(--mist)]">
+        {list ? <>
+          <button type="button" onClick={() => onPick({ page: pages[0], about: "The whole issue", quote: "" })} className="hover:text-white" data-testid="where-issue">The whole issue</button>
+          {!(pages.length === 1 && pages[0] === 0) && <button type="button" onClick={() => { setAt(pages); setList(false); }} className="hover:text-white">Back to this page</button>}
+        </> : <>
+          <button type="button" onClick={() => onPick({ page: at[0], about: at.length > 1 ? "These two pages" : "The whole page", quote: "" })} className="hover:text-white" data-testid="where-page">{at.length > 1 ? "These two pages" : "The whole page"}</button>
+          {heads.length > 0 && <button type="button" onClick={() => setList(true)} className="hover:text-white" data-testid="where-other">Another update in this issue</button>}
+        </>}
+      </div>
+    </div>
+  );
+}
+
 function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", comments, draft, onDraftUsed, onClose }) {
   const desk = useDesk();
   const { viewer, comments: list, reload } = comments;
-  const [quote, setQuote] = useState(draft?.quote || "");
-  const [page, setPage] = useState(draft?.page ?? pages[0]);
+  // where a new comment goes: { page, about, quote }, or null until the writer has said
+  const [where, setWhere] = useState(draft?.quote ? { page: draft.page, about: "", quote: draft.quote } : null);
+  const [picking, setPicking] = useState(false);
+  const [elsewhere, setElsewhere] = useState([]); // own comments just posted on another page than the one open
+  const asksWhere = !reel && !about;
   const [body, setBody] = useState("");
   const [tags, setTags] = useState([]);
   const [replyTo, setReplyTo] = useState(null);
@@ -3509,25 +3576,28 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
   const [aud, setAud] = useState(viewer?.kind === "staff" ? "firm" : "firm");
   const [busy, setBusy] = useState(false);
   const [feature, setFeature] = useState(false);
-  useEffect(() => { if (draft) { setQuote(draft.quote || ""); setPage(draft.page); setReplyTo(null); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (draft) { setWhere(draft.quote ? { page: draft.page, about: "", quote: draft.quote } : null); setReplyTo(null); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const here = list.filter((c) => (reel ? c.reel === reel.id : !c.reel && pages.includes(c.page)));
+  const here = list.filter((c) => (reel ? c.reel === reel.id : !c.reel && (pages.includes(c.page) || elsewhere.includes(c.id))));
   const roots = here.filter((c) => !c.parent);
   const kids = (id) => list.filter((c) => c.parent === id);
   const mineNotes = reel ? [] : desk.items.filter((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id && pages.includes(d.page));
   const send = async (e) => {
     e.preventDefault();
     if (!viewer?.can_post) return desk.need("comment");
+    if (asksWhere && !replyTo && aud !== "mine" && !where) { setPicking(true); return undefined; }
+    const page = where?.page ?? pages[0], quote = where?.quote || "", topic = about || where?.about || "";
     setBusy(true);
     try {
       if (!replyTo && aud === "mine") {
         await desk.add({ kind: "note", flipbook_id: item.flipbook_id, page, quote, note: body, title: headlineAt(item, page)?.title || "" }, "Saved to your desk");
       } else {
-        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item?.flipbook_id || "", page, reel: reel?.id || "", about: replyTo ? "" : about.slice(0, 300), quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "", feature_ok: feature, mentions: tagKeys(body, tags) }, { headers: staffHeaders() });
+        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item?.flipbook_id || "", page, reel: reel?.id || "", about: replyTo ? "" : topic.slice(0, 300), quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "", feature_ok: feature, mentions: tagKeys(body, tags) }, { headers: staffHeaders() });
         if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.");
+        if (!replyTo && !reel && !pages.includes(page)) { setElsewhere((x) => [...x, data.id]); if (data.status !== "pending") toast.success(`Added on page ${page + 1}, where that update is`); }
         reload();
       }
-      setBody(""); setTags([]); setQuote(""); setReplyTo(null); setFeature(false);
+      setBody(""); setTags([]); setWhere(null); setPicking(false); setReplyTo(null); setFeature(false);
     } catch (err) {
       if (err?.response?.status === 403 || err?.response?.status === 401) desk.need("comment"); else toast.error(errMsg(err));
     }
@@ -3565,14 +3635,25 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
               <p className="text-[14.5px] text-white/85 whitespace-pre-line">{d.note}</p>
             </div>
           ))}
-          {roots.map((c) => <CommentCard key={c.id} c={c} replies={kids(c.id)} viewer={viewer} lib={lib} slug={slug} onChange={reload} onReply={(x) => { setReplyTo(x); setQuote(""); }} />)}
+          {roots.map((c) => <CommentCard key={c.id} c={c} replies={kids(c.id)} viewer={viewer} lib={lib} slug={slug} onChange={reload} onReply={(x) => { setReplyTo(x); setPicking(false); }} />)}
         </div>
         <form onSubmit={send} className="p-5 pt-3 border-t border-white/[0.07] space-y-2.5" data-testid="comment-form">
           {replyTo ? (
             <p className="text-[12.5px] text-white/60 flex items-center gap-2"><Reply className="w-3.5 h-3.5" />Replying to {replyTo.mine ? "your comment" : replyTo.author_name}<button type="button" onClick={() => setReplyTo(null)} className="ml-auto text-white/50 hover:text-white">Cancel</button></p>
-          ) : quote ? (
-            <div className="flex items-start gap-2 text-[13px] text-white/70 italic border-l-2 border-[#ffdd57]/70 pl-2.5"><span className="line-clamp-2 flex-1">"{quote}"</span><button type="button" onClick={() => setQuote("")} className="not-italic text-white/45 hover:text-white" aria-label="Remove quote"><X className="w-3.5 h-3.5" /></button></div>
-          ) : null}
+          ) : picking ? <WherePicker key={pages.join()} slug={slug} item={item} pages={pages} onPick={(w) => { setWhere(w); setPicking(false); }} onClose={() => setPicking(false)} />
+            : where ? (
+              <div className="flex items-start gap-2 text-[13px] border-l-2 border-[#ffdd57]/70 pl-2.5" data-testid="where-chosen">
+                <button type="button" onClick={() => setPicking(true)} className="min-w-0 flex-1 text-left" title="Change what this is about">
+                  {where.about && <span className="block text-white/90 line-clamp-1">{where.about}</span>}
+                  {where.quote && <span className="block text-white/65 italic line-clamp-2">"{where.quote}"</span>}
+                </button>
+                <button type="button" onClick={() => setWhere(null)} className="text-white/45 hover:text-white mt-0.5" aria-label="Clear what this is about"><X className="w-3.5 h-3.5" /></button>
+              </div>
+            ) : asksWhere ? (
+              <button type="button" onClick={() => setPicking(true)} className="w-full rounded-xl border border-dashed border-white/25 px-3 py-2 text-left hover:bg-white/[0.06] flex items-center gap-2.5" data-testid="where-open">
+                <Highlighter className="w-4 h-4 text-[#ffdd57] shrink-0" /><span className="text-[13.5px] text-white/85 leading-snug">Point to the part you mean<span className="block text-[12px] text-white/50">A paragraph, a few words, or an update</span></span>
+              </button>
+            ) : null}
           <TagBox value={body} onChange={setBody} tags={tags} onTags={setTags} people={people} rows={3} placeholder={replyTo ? "Your reply" : viewer?.kind === "staff" ? "Add a comment for the team, or for readers" : `Your question or thought on this ${reel ? "video" : "page"}`}
             className="w-full rounded-xl bg-black/25 border border-white/15 px-3 py-2.5 text-[14.5px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)] resize-none" testid="comment-body" />
           {!replyTo && viewer && (
@@ -4446,6 +4527,8 @@ function NextPanel({ next, onOpen, onBack, onSubscribe, subscribed }) {
 }
 
 /* ------------------------------------------------------------------ page text, highlights, magnifier */
+// letterhead and page numbers, left out where the page is shown as text
+const PAGE_FURNITURE = /^(monthly communique|page \d+ of \d+|bengaluru?|mumbai|singhvi|dev ?& ?unni|chartered accountants)/i;
 const pageCache = new Map();
 function loadPage(slug, fid, page) {
   const k = `${fid}:${page}`;
@@ -4590,7 +4673,6 @@ function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose
     pages.forEach((p) => { if (!data[p]) loadPage(slug, item.flipbook_id, p).then((d) => live && setData((x) => ({ ...x, [p]: d }))).catch(() => live && setData((x) => ({ ...x, [p]: { paras: [] } }))); });
     return () => { live = false; };
   }, [slug, item.flipbook_id, pages.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
-  const skip = /^(monthly communique|page \d+ of \d+|bengaluru?|mumbai|singhvi|dev ?& ?unni|chartered accountants)/i;
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
       <SheetContent side={side} className={`lib bg-[#0f1f33] border-white/10 text-white p-0 ${side === "bottom" ? "h-[88vh]" : "w-full sm:max-w-xl"}`} data-testid="read-text">
@@ -4610,8 +4692,8 @@ function ReadText({ slug, item, pages, onPrev, onNext, canPrev, canNext, onClose
               <article key={p} data-page={p} className="max-w-[62ch] mb-8">
                 {pages.length > 1 && <p className="lib-cond text-[12px] text-[color:var(--mist)] mb-3">Page {p + 1}</p>}
                 {!data[p] ? <p className="text-white/50 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading text...</p>
-                  : data[p].paras.filter((t) => !skip.test(t)).length === 0 ? <p className="text-white/50">No text on this page.</p>
-                  : data[p].paras.filter((t) => !skip.test(t)).map((t, i) => {
+                  : data[p].paras.filter((t) => !PAGE_FURNITURE.test(t)).length === 0 ? <p className="text-white/50">No text on this page.</p>
+                  : data[p].paras.filter((t) => !PAGE_FURNITURE.test(t)).map((t, i) => {
                     const qs = quotesOn(p);
                     if (t.startsWith("## ")) return <h3 key={i} className="text-[20px] font-medium text-white mt-6 mb-2 leading-snug">{marked(t.slice(3), qs)}</h3>;
                     const m = t.match(/^\x01([\s\S]*?)\x02([\s\S]*)$/);
