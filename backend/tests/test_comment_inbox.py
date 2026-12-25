@@ -282,9 +282,27 @@ def test_owner_finds_a_colleague_who_already_reads(world):
     T = "/api/team/candidates"
     assert [x["email"] for x in w.c.get(T, headers=w.owner, params={"q": "bel"}).json()] == ["b@example.com"]
     assert w.c.get(T, headers=w.owner, params={"q": "b"}).json() == [] and w.c.get(T, headers=w.owner, params={"q": ".*"}).json() == []
+    # colleagues' addresses are offered before anything is typed; other readers never are
+    assert w.c.get(T, headers=w.owner).json() == []
+    w.run(w.db.subscribers.insert_one({"id": "s8", "library_id": "L1", "name": "Anuj Verma", "email": "averma@sdu.works"}))
+    w.run(w.db.subscribers.insert_one({"id": "s7", "library_id": "L1", "name": "Fake", "email": "x@notsdu.works"}))
+    for q in ("", "a", "anuj", "averma", "Verma"):
+        got = w.c.get(T, headers=w.owner, params={"q": q}).json()
+        assert [(x["email"], x["colleague"]) for x in got if x["name"] == "Anuj Verma"] == [("averma@sdu.works", True)] and (len(q) > 1 or len(got) == 1)
+    assert not w.c.get(T, headers=w.owner, params={"q": "bel"}).json()[0]["colleague"]
     assert w.c.get(T, headers=w.gita, params={"q": "bel"}).status_code == 403 and w.c.get(T, headers=w.bela, params={"q": "bel"}).status_code == 401
     uid = w.c.post("/api/team", headers=w.owner, json={"name": "Bela Nair", "email": "b@example.com"}).json()["user_id"]
     assert w.c.get(T, headers=w.owner, params={"q": "bel"}).json() == []
     q = w.post(w.arjun, "Who can help?")
     r = w.post(w.owner, "@Bela Nair please", parent=q["id"], internal=True, mentions=[f"s:{uid}"])
     assert r["mentions"] == ["Bela Nair"]
+    # only the owner decides who responds for SDU, and switching someone off ends it at once
+    pw = w.c.post(f"/api/team/{uid}/reset", headers=w.owner).json()["password"]
+    signin = lambda: w.c.post("/api/auth/login", json={"email": "b@example.com", "password": pw})
+    bela = {"Authorization": f"Bearer {signin().json()['token']}"}
+    for who in (w.gita, bela):
+        assert w.c.post("/api/team", headers=who, json={"name": "X", "email": "x@sdu.works"}).status_code == 403
+        assert w.c.delete(f"/api/team/{uid}", headers=who).status_code == 403
+    assert w.c.delete(f"/api/team/{uid}", headers=w.owner).status_code == 200
+    assert signin().status_code == 401 and w.c.get("/api/team", headers=bela).status_code == 401
+    assert w.run(w.db.subscribers.find_one({"id": "s2"}))

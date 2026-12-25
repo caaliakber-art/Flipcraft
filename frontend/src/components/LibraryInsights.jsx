@@ -3,7 +3,7 @@ import { ChevronRight, Download, EyeOff, Eye, KeyRound, Search, Sparkles, Trash2
 import { PasswordShown } from "./Team";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
-import { api, errMsg } from "../lib/api";
+import { api, copyText, errMsg, teamInvite } from "../lib/api";
 
 const CHANNEL_NAMES = { linkedin: "LinkedIn", whatsapp: "WhatsApp", email: "Email", copy: "Copied link", share: "Phone share menu", website: "Your website", search: "Search engines", x: "X (Twitter)", facebook: "Facebook", direct: "Direct or bookmarked", other: "Other" };
 const fmtTime = (s) => (!s ? "0s" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
@@ -234,6 +234,7 @@ const FILTERS = [
   ["asked", "Asked questions", (x) => (x.asked?.length || 0) + (x.transcript?.length || 0) > 0],
   ["talk", "Want a conversation", (x) => x.source === "ask" || x.wants_credentials],
   ["dupes", "Possible duplicates", (x, d) => d.has(x.id)],
+  ["responds", "Respond for SDU", (x) => !!x.member],
 ];
 
 /* One reader's details, opened from their row: what they read and asked, and the actions. */
@@ -281,8 +282,29 @@ function ReaderDetail({ id, x, onReset, onRemove }) {
   );
 }
 
+/* Who may answer comments as SDU. Everyone else, whatever their email address, is an ordinary
+   reader. Switching someone on gives them a separate team sign-in, which the owner sends them:
+   the reader's own sign-in stays as it is, since nobody has checked who registered it. */
+function Responds({ x, can, busy, onSet }) {
+  if (!can) return <span className="text-xs text-slate-400">{x.member ? "Yes" : "No"}</span>;
+  const on = !!x.member, owner = x.member?.role === "owner";
+  return (
+    <span className="flex items-center gap-2 text-xs text-slate-300">
+      <button type="button" role="switch" aria-checked={on} aria-label={`${x.name || x.email} can respond for SDU`} disabled={owner || busy} onClick={() => onSet(x, !on)} data-testid={`responds-${x.id}`}
+        className={`relative w-8 h-[18px] rounded-full transition-colors shrink-0 disabled:opacity-60 ${on ? "bg-emerald-500" : "bg-white/15"}`}>
+        <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${on ? "left-[16px]" : "left-[2px]"}`} />
+      </button>
+      {owner ? "Owner" : on ? "Yes" : "No"}
+    </span>
+  );
+}
+
 export function Subscribers({ id, title, slug = "" }) {
-  const [list, setList] = useState(null);
+  const [rows, setList] = useState(null);
+  const [team, setTeam] = useState({ members: [], can_manage: false });
+  const [giving, setGiving] = useState(""); // the reader whose switch is being saved
+  const [login, setLogin] = useState(null); // { name, email, pw } to send to someone just switched on
+  const list = useMemo(() => (Array.isArray(rows) ? rows.map((x) => ({ ...x, member: team.members.find((m) => m.email.toLowerCase() === (x.email || "").toLowerCase()) })) : rows), [rows, team]);
   const [temp, setTemp] = useState(null); // { who, pw }
   const [topic, setTopic] = useState("");
   const [industry, setIndustry] = useState("");
@@ -291,7 +313,19 @@ export function Subscribers({ id, title, slug = "" }) {
   const [openId, setOpenId] = useState("");
   const [stamp, setStamp] = useState(0);
   const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch((e) => setList(e?.response?.status === 403 ? "denied" : false));
-  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loadTeam = () => api.get("/team").then((r) => setTeam(r.data)).catch(() => {});
+  useEffect(() => { load(); loadTeam(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setResponds = async (x, on) => {
+    const name = x.name || x.email;
+    if (!window.confirm(on ? `Let ${name} (${x.email}) respond for SDU? They will see readers' questions to SDU and the team's notes, and their replies carry the SDU name.` : `Stop ${name} responding for SDU? Their team sign-in stops working. They can still read and comment as a reader.`)) return;
+    setGiving(x.id);
+    try {
+      if (on) { const { data } = await api.post("/team", { name, email: x.email }); setLogin({ name, email: data.email, pw: data.password }); }
+      else { await api.delete(`/team/${x.member.user_id}`); setLogin(null); toast.success(`${name} is an ordinary reader now`); }
+    } catch (e) { toast.error(errMsg(e)); }
+    await loadTeam(); setGiving("");
+  };
+  const others = Array.isArray(list) ? team.members.filter((m) => !list.some((x) => x.member?.user_id === m.user_id)) : [];
   const setStatus = async (sid, status) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, status } : x)));
     try { await api.put(`/libraries/${id}/subscribers/${sid}`, { status }); } catch (e) { toast.error(errMsg(e)); load(); }
@@ -347,6 +381,16 @@ export function Subscribers({ id, title, slug = "" }) {
   return (
     <div className="space-y-3" data-testid="library-subscribers">
       {temp && <PasswordShown who={temp.who} pw={temp.pw} where={slug ? `${window.location.origin}/library/${slug}` : ""} onClose={() => setTemp(null)} />}
+      {login && (
+        <div className="rounded-xl border border-emerald-400/30 bg-emerald-400/5 p-3 space-y-2 text-sm" data-testid="responds-login">
+          <p>{login.name} can now respond for SDU. No email goes out, so please send them this sign-in yourself. The password is shown only once.</p>
+          <p className="text-slate-300 break-words">{window.location.origin}/login<br />{login.email}<br /><span className="font-mono">{login.pw}</span></p>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => copyText(teamInvite(login)).then(() => toast.success("Copied. Send it to them directly."))}>Copy message</Button>
+            <Button size="sm" variant="ghost" onClick={() => setLogin(null)}>Done</Button>
+          </div>
+        </div>
+      )}
       {list.length > 0 && <PersonalMeter id={id} stamp={stamp} />}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
@@ -377,8 +421,8 @@ export function Subscribers({ id, title, slug = "" }) {
       </div>
       {list.length === 0 ? <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">No readers yet. They'll appear here as soon as someone registers or subscribes.</p> : (
         <div className="rounded-xl border border-white/10 overflow-hidden">
-          <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_90px_90px_118px_128px] gap-3 px-3 py-2 text-[11px] uppercase tracking-wide text-slate-500 border-b border-white/10 bg-white/[0.02]">
-            <span>Reader</span><span>Industries</span><span>Read</span><span>Last seen</span><span>Personal</span><span>Status</span>
+          <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_64px_112px] gap-3 px-3 py-2 text-[11px] uppercase tracking-wide text-slate-500 border-b border-white/10 bg-white/[0.02]">
+            <span>Reader</span><span>Industries</span><span>Read</span><span>Last seen</span><span>Responds for SDU</span><span>Personal</span><span>Status</span>
           </div>
           {shown.length === 0 && <p className="p-4 text-sm text-slate-500">No one matches.</p>}
           {shown.map((x) => {
@@ -386,7 +430,7 @@ export function Subscribers({ id, title, slug = "" }) {
             const inds = indsOf(x);
             return (
               <div key={x.id} className="border-b border-white/5 last:border-0" data-testid={`reader-row-${x.id}`}>
-                <div className={`grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_90px_90px_118px_128px] gap-x-3 gap-y-1 items-center px-3 py-2 ${on ? "bg-white/[0.04]" : "hover:bg-white/[0.02]"}`}>
+                <div className={`grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_64px_112px] gap-x-3 gap-y-1 items-center px-3 py-2 ${on ? "bg-white/[0.04]" : "hover:bg-white/[0.02]"}`}>
                   <button onClick={() => setOpenId(on ? "" : x.id)} className="min-w-0 text-left flex items-center gap-2" aria-expanded={on}>
                     <ChevronRight className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform ${on ? "rotate-90" : ""}`} />
                     <span className="min-w-0">
@@ -402,6 +446,7 @@ export function Subscribers({ id, title, slug = "" }) {
                   <span className="hidden md:block truncate text-xs text-slate-300" title={inds.join(", ")}>{inds.join(", ") || <span className="text-slate-600">None</span>}</span>
                   <span className="hidden md:block text-xs text-slate-400">{x.reads?.length ? `${x.reads.length} issue${x.reads.length === 1 ? "" : "s"}` : "None"}</span>
                   <span className="hidden md:block text-xs text-slate-400">{fmtDate(lastSeen(x))}</span>
+                  <span className="hidden md:block"><Responds x={x} can={team.can_manage} busy={giving === x.id} onSet={setResponds} /></span>
                   <label className="hidden md:flex items-center gap-2 text-xs text-slate-300 cursor-pointer" title="Write this reader's space to them and their company">
                     <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)} data-testid={`personal-${x.id}`}
                       className={`relative w-8 h-[18px] rounded-full transition-colors shrink-0 ${x.personal ? "bg-sky-500" : "bg-white/15"}`}>
@@ -415,7 +460,8 @@ export function Subscribers({ id, title, slug = "" }) {
                 </div>
                 {on && (
                   <>
-                    <div className="md:hidden px-3 pb-2 flex items-center gap-3 text-xs text-slate-300">
+                    <div className="md:hidden px-3 pb-2 flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                      <span className="w-full flex items-center gap-2">Responds for SDU <Responds x={x} can={team.can_manage} busy={giving === x.id} onSet={setResponds} /></span>
                       <label className="flex items-center gap-2">
                         <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)}
                           className={`relative w-8 h-[18px] rounded-full ${x.personal ? "bg-sky-500" : "bg-white/15"}`}><span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} /></button>
@@ -431,6 +477,7 @@ export function Subscribers({ id, title, slug = "" }) {
           })}
         </div>
       )}
+      {others.length > 0 && <p className="text-xs text-slate-500" data-testid="responds-others">Also responding for SDU, from the Team page: {others.map((m) => m.name).join(", ")}.</p>}
     </div>
   );
 }
