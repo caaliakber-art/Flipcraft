@@ -299,7 +299,7 @@ function Responds({ x, can, busy, onSet }) {
   );
 }
 
-export function Subscribers({ id, title, slug = "" }) {
+export function Subscribers({ id, title, slug = "", start = "" }) {
   const [rows, setList] = useState(null);
   const [team, setTeam] = useState({ members: [], can_manage: false });
   const [giving, setGiving] = useState(""); // the reader whose switch is being saved
@@ -309,7 +309,7 @@ export function Subscribers({ id, title, slug = "" }) {
   const [topic, setTopic] = useState("");
   const [industry, setIndustry] = useState("");
   const [q, setQ] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState(FILTERS.some(([k]) => k === start) ? start : "all");
   const [openId, setOpenId] = useState("");
   const [stamp, setStamp] = useState(0);
   const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch((e) => setList(e?.response?.status === 403 ? "denied" : false));
