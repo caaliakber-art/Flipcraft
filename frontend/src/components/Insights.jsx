@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Camera, Flag, Mail, Minus } from "lucide-react";
 import { api } from "../lib/api";
+import { RemoveQuestion } from "./RemoveQuestion";
 import { SnapshotDialog } from "./InsightsSnapshot";
 
 /* The library's insights: is each issue landing, who reads, what they care about,
@@ -135,7 +136,8 @@ export function Insights({ id, onOpenReaders }) {
   const [d, setD] = useState(null);
   const [tab, setTab] = useState("who");
   const [snap, setSnap] = useState(false);
-  useEffect(() => { api.get(`/libraries/${id}/insights`).then((r) => setD(r.data)).catch((e) => setD(e?.response?.status === 403 ? "denied" : false)); }, [id]);
+  const load = useCallback(() => api.get(`/libraries/${id}/insights`).then((r) => setD(r.data)).catch((e) => setD(e?.response?.status === 403 ? "denied" : false)), [id]);
+  useEffect(() => { load(); }, [load]);
   const issuesDesc = useMemo(() => (d && d.issues ? [...d.issues].reverse() : []), [d]);
   if (d === "denied") return <p className="text-sm text-slate-400">Insights are visible to the workspace owner and to colleagues with Manager or Senior leadership access.</p>;
   if (d === false) return <p className="text-sm text-slate-400">Insights couldn't be loaded. Refresh the page to try again.</p>;
@@ -210,7 +212,7 @@ export function Insights({ id, onOpenReaders }) {
           {!d.unanswered.length ? <p className="text-sm text-slate-500">Nothing yet. Every question so far found its answer in the issues.</p> : (
             <ul className="space-y-2 text-sm">
               {d.unanswered.map((u) => (
-                <li key={u.question} className="flex gap-3"><span className="flex-1 text-slate-200">{u.question}</span>{u.times > 1 && <span className="shrink-0 text-xs text-slate-400 tabular-nums">asked {u.times}×</span>}</li>
+                <li key={u.question} className="flex gap-3"><span className="flex-1 text-slate-200">{u.question}</span>{u.times > 1 && <span className="shrink-0 text-xs text-slate-400 tabular-nums">asked {u.times}×</span>}<RemoveQuestion id={id} question={u.question} onRemoved={load} /></li>
               ))}
             </ul>
           )}

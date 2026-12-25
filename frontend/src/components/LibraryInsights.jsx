@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Download, EyeOff, Eye, KeyRound, Search, Sparkles, Trash2 } from "lucide-react";
 import { PasswordShown } from "./Team";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
+import { RemoveQuestion } from "./RemoveQuestion";
 import { api, copyText, errMsg, teamInvite } from "../lib/api";
 
 const CHANNEL_NAMES = { linkedin: "LinkedIn", whatsapp: "WhatsApp", email: "Email", copy: "Copied link", share: "Phone share menu", website: "Your website", search: "Search engines", x: "X (Twitter)", facebook: "Facebook", direct: "Direct or bookmarked", other: "Other" };
@@ -102,7 +103,8 @@ export function Questions({ id, lib }) {
   const [list, setList] = useState(null);
   const [open, setOpen] = useState(null);
   const [filter, setFilter] = useState("all");
-  useEffect(() => { api.get(`/libraries/${id}/questions`).then((r) => setList(r.data)).catch(() => setList(false)); }, [id]);
+  const load = useCallback(() => api.get(`/libraries/${id}/questions`).then((r) => setList(r.data)).catch(() => setList(false)), [id]);
+  useEffect(() => { load(); }, [load]);
   if (list === false) return <p className="text-sm text-slate-400">Questions couldn't be loaded.</p>;
   if (!list) return <p className="text-sm text-slate-500">Loading questions...</p>;
   if (!list.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">No questions yet. They'll appear here when readers use Ask on the library.</p>;
@@ -119,7 +121,8 @@ export function Questions({ id, lib }) {
       </div>
       <div className="divide-y divide-white/5 rounded-xl border border-white/10">
         {shown.slice(0, 100).map((q) => (
-          <button key={q.id} onClick={() => setOpen(open === q.id ? null : q.id)} className="w-full text-left p-3 hover:bg-white/[0.03]">
+          <div key={q.id} className="flex items-start hover:bg-white/[0.03]">
+          <button onClick={() => setOpen(open === q.id ? null : q.id)} className="flex-1 min-w-0 text-left p-3">
             <div className="flex items-start gap-3">
               <div className="flex-1 min-w-0">
                 <div className="text-sm">{q.question}</div>
@@ -130,6 +133,8 @@ export function Questions({ id, lib }) {
             </div>
             {open === q.id && <p className="mt-2 text-sm text-slate-300 whitespace-pre-line rounded-lg bg-white/[0.03] p-3">{q.answer}</p>}
           </button>
+          <div className="pt-3 pr-2"><RemoveQuestion id={id} question={q.question} onRemoved={load} /></div>
+          </div>
         ))}
       </div>
     </div>
