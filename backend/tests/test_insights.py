@@ -58,6 +58,35 @@ def test_insights():
         server.app.dependency_overrides.clear()
 
 
+def test_worth_a_call_leaves_out_colleagues():
+    """However much a colleague reads or asks, they are never someone to call. They don't use up
+    one of the six places either, and still count as readers."""
+    mm = pytest.importorskip("mongomock_motor")
+    os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+    os.environ.setdefault("DB_NAME", "test")
+    os.environ.setdefault("JWT_SECRET", "test-secret")
+    from fastapi.testclient import TestClient
+    import server
+    server.db = mm.AsyncMongoMockClient()["warm"]
+    run = asyncio.new_event_loop().run_until_complete
+    d = server.db
+    run(d.libraries.insert_one({"id": "L1", "slug": "c", "title": "C", "owner_hash": "ws:1", "is_deleted": False, "created_at": "2026-01-01",
+                                "items": [{"flipbook_id": "F12", "label": "December 2026", "date": "2026-12"}]}))
+    ours = [{"id": f"t{i}", "email": f"t{i}@sdu.works", "wants_credentials": True} for i in range(6)] + [{"id": "t6", "email": "Meera@SDU.Works", "source": "ask"}]
+    others = [{"id": "s1", "email": "arjun@client.com"}, {"id": "s2", "email": "x@notsdu.works"}, {"id": "s3"}]
+    run(d.subscribers.insert_many([{"library_id": "L1", "name": x["id"], "status": "new", "password_hash": "x", "created_at": "2026-12-19", **x} for x in ours + others]))
+    run(d.readlog.insert_many([{"library_id": "L1", "sid": x["id"], "flipbook_id": "F12", "opens": 9 if x in ours else 1, "pages": [0], "last": "2026-12-20"} for x in ours + others]))
+    server.app.dependency_overrides[server.require_manager] = lambda: "ws:1"
+    try:
+        c = TestClient(server.app)
+        r = c.get("/api/libraries/L1/insights").json()
+        assert {w["id"] for w in r["warm"]} == {"s1", "s2", "s3"}
+        assert r["kpis"]["registered"] == 10 and r["issues"][0]["known"] == 10
+        assert len(c.get("/api/libraries/L1/subscribers").json()) == 10  # the readers list keeps everyone
+    finally:
+        server.app.dependency_overrides.clear()
+
+
 def test_reader_mix_per_issue():
     """Each issue counts its readers once by device, by who they are, and new against returning."""
     mm = pytest.importorskip("mongomock_motor")
