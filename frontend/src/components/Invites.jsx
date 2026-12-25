@@ -6,6 +6,7 @@ import { Input } from "./ui/input";
 import { Switch } from "./ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { api, copyText, errMsg } from "../lib/api";
+import { PRIME } from "../lib/prime";
 
 const day = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
 const Card = ({ title, note, children, ...p }) => (
@@ -43,7 +44,7 @@ function SwitchOn({ d, onClose, onDone }) {
           <li>Someone who only ever opened the link, without giving an email, sees the welcome page and can ask for an invitation.</li>
           {d.settings.colleagues_only && <li>Colleagues' codes work only with an email at {d.domain || "the firm"}. Clients come in only when you invite them personally.</li>}
           <li>Shared videos and cards still open, that one item only. A shared issue shows its cover and headings.</li>
-          <li>Ask SDU: {d.settings.ask} questions a month for each reader, {d.settings.ask_personal} in a Personal edition, no monthly limit for the leadership group.</li>
+          <li>Ask SDU: {d.settings.ask} questions a month for each reader, {d.settings.ask_personal} for {PRIME} readers, no monthly limit for the leadership group.</li>
           <li>Your team, signed in to the dashboard, reads as before.</li>
           <li>Codes you have already made start their {d.settings.days} days now.</li>
         </ul>
@@ -62,7 +63,7 @@ function Numbers({ d, onSave }) {
     <Card title="The numbers" note="New codes follow these. People keep the codes they already have; the days apply to every unused code. The leadership group has no monthly limit on Ask SDU.">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 items-end">
         {num("leader", "Codes for each leader", 0, 20)}{num("joiner", "Codes for each person who joins", 0, 20)}{num("days", "Days before a code runs out", 1, 90)}{num("spare", "Spare codes you hold", 0, 500)}
-        {num("ask", "Ask SDU questions a month, each reader", 0, 1000)}{num("ask_personal", "The same, for Personal edition readers", 0, 1000)}
+        {num("ask", "Ask SDU questions a month, each reader", 0, 1000)}{num("ask_personal", `The same, for ${PRIME} readers`, 0, 1000)}
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-3 text-sm flex-1 min-w-[260px]"><Switch checked={f.colleagues_only} onCheckedChange={(v) => setF({ ...f, colleagues_only: v })} />SDU colleagues only: codes work only with an email at {d.domain || "the firm"}</label>

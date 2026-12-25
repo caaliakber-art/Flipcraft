@@ -272,6 +272,10 @@
 .lib-solid { background: linear-gradient(180deg, #13263d, #0e1d30); border: 1px solid rgba(157, 184, 212, 0.18); box-shadow: 0 30px 70px -24px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
 .lib-spot-bar:focus-within { border-color: rgba(157, 184, 212, 0.6); box-shadow: 0 0 0 4px rgba(157, 184, 212, 0.12), 0 30px 60px -20px rgba(0, 0, 0, 0.7); }
 
+/* the leadership group's card in the profile, edged with the firm's barcode */
+.lib-leadercard { background: radial-gradient(120% 90% at 100% 0%, rgba(157, 184, 212, 0.28), transparent 60%), linear-gradient(160deg, #24496e, #0f2236 70%); border: 1px solid rgba(230, 238, 246, 0.4); box-shadow: 0 24px 44px -26px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.18); padding-bottom: 34px; }
+.lib-leaderbars { position: absolute; left: 0; right: 0; bottom: 0; height: 12px; opacity: 0.55; background: repeating-linear-gradient(90deg, #e6eef6 0 2px, transparent 2px 5px, #e6eef6 5px 6px, transparent 6px 9px, #e6eef6 9px 13px, transparent 13px 16px, #e6eef6 16px 17px, transparent 17px 21px); }
+
 /* topic filters stay in reach while the shelves scroll */
 .lib-topicbar { background: linear-gradient(180deg, rgba(10,22,38,0.92) 0%, rgba(10,22,38,0.75) 70%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 

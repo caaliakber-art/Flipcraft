@@ -40,7 +40,7 @@ def test_brief_counts_without_names():
 def test_note_drafted_signed_and_shown_only_when_published():
     server, run = setup("notes")
     from fastapi.testclient import TestClient
-    run(server.db.members.update_one({"user_id": "u2"}, {"$set": {"level": "manager", "title": "Senior Manager"}}))
+    run(server.db.members.update_one({"user_id": "u2"}, {"$set": {"level": "manager", "title": "Senior Manager", "sees_prime": True}}))
     run(server.db.subscribers.update_one({"id": "s1"}, {"$set": {"personal": True, "industries": ["Mining"], "organisation": "Northfield Minerals"}}))
     run(server.db.asks.insert_one({"id": "a1", "library_id": "L1", "sid": "s1", "question": "Royalty on minerals and GST?", "created_at": server.now_iso()}))
     c = TestClient(server.app)
@@ -49,7 +49,7 @@ def test_note_drafted_signed_and_shown_only_when_published():
     lst = c.get("/api/libraries/L1/notes", headers=G).json()
     assert lst["readers"][0]["sid"] == "s1" and lst["readers"][0]["context"]["asked"] == ["Royalty on minerals and GST?"] and lst["readers"][0]["note"] is None
 
-    async def note(firm, issue, reader, asked, read, said, signer, title):
+    async def note(firm, issue, reader, asked, read, said, signer, title, knows=""):
         assert signer == "Gita" and title == "Senior Manager" and reader["organisation"] == "Northfield Minerals"
         return "Arjun, you asked about royalty and GST. Page 2 of this issue covers it."
     server.lens_mod.write_note = note
@@ -63,8 +63,8 @@ def test_note_drafted_signed_and_shown_only_when_published():
     s = c.put("/api/libraries/L1/notes/s1", headers=G, json={"text": "Arjun, page 2 covers royalty and GST this month.", "publish": True}).json()
     assert s["note"]["status"] == "published" and s["note"]["by_name"] == "Gita" and s["note"]["by_title"] == "Senior Manager"
     assert run(show("c", R["X-Reader"]))["text"].startswith("Arjun, page 2")
-    # only managers and the owner write notes; and only for Personal edition readers
-    run(server.db.members.update_one({"user_id": "u2"}, {"$set": {"level": "staff"}}))
+    # a colleague not chosen to see Prime can't open the notes; and only Prime readers get notes
+    run(server.db.members.update_one({"user_id": "u2"}, {"$set": {"level": "staff", "sees_prime": False}}))
     assert c.get("/api/libraries/L1/notes", headers=G).status_code == 403
     O = {"Authorization": "Bearer " + server.make_token("u1", "1")}
     run(server.db.subscribers.update_one({"id": "s1"}, {"$set": {"personal": False}}))

@@ -261,7 +261,7 @@ export function InviteButton({ n, onClick }) {
 
 export function Badges({ list = [] }) {
   if (!list.length) return null;
-  return <div className="mt-2 flex flex-wrap gap-1.5" data-testid="reader-badges">{list.map((b) => <span key={b} className="text-[12px] px-2 h-[22px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]"><Award className="w-3 h-3" />{b}</span>)}</div>;
+  return <div className="mt-2 flex flex-wrap gap-1.5" data-testid="reader-badges">{list.map((b) => <span key={b} className="text-[12px] px-2 h-[22px] inline-flex items-center gap-1 rounded border border-white/15 bg-white/[0.06] text-white/85"><Award className="w-3 h-3 text-[color:var(--mist)]" />{b}</span>)}</div>;
 }
 
 export function InviteRow({ n, onClick }) {

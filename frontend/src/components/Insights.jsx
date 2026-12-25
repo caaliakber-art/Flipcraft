@@ -3,6 +3,7 @@ import { ArrowDownRight, ArrowUpRight, Camera, Flag, Mail, Minus } from "lucide-
 import { api } from "../lib/api";
 import { RemoveQuestion } from "./RemoveQuestion";
 import { SnapshotDialog } from "./InsightsSnapshot";
+import { PRIME } from "../lib/prime";
 
 /* The library's insights: is each issue landing, who reads, what they care about,
    and who to talk to next. One hue (the dashboard's blue) for every magnitude;
@@ -159,7 +160,7 @@ export function Insights({ id, onOpenReaders }) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-px rounded-xl border border-white/10 bg-white/10 overflow-hidden">
         <Kpi testid="kpi-readers" label={d.latest ? `Readers of ${d.latest.label}` : "Readers of the latest issue"} value={k.readers_latest} sub={<Delta now={k.readers_latest} before={k.readers_prev} />} />
         <Kpi testid="kpi-readthrough" label="Read-through, latest issue" value={`${k.readthrough_latest}%`} sub={<Delta now={k.readthrough_latest} before={k.readthrough_prev} unit=" pts" />} />
-        <Kpi testid="kpi-registered" label="Registered readers" value={k.registered} sub={<span className="text-xs text-slate-400">{k.registered_new ? `+${k.registered_new} in 30 days` : "None new in 30 days"}{k.personal ? ` · ${k.personal} Personal` : ""}</span>} />
+        <Kpi testid="kpi-registered" label="Registered readers" value={k.registered} sub={<span className="text-xs text-slate-400">{k.registered_new ? `+${k.registered_new} in 30 days` : "None new in 30 days"}{k.personal ? ` · ${k.personal} ${PRIME}` : ""}</span>} />
         <Kpi testid="kpi-questions" label="Questions asked, 30 days" value={k.questions_30} sub={<Delta now={k.questions_30} before={k.questions_prev} />} />
       </div>
 

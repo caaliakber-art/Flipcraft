@@ -9,13 +9,14 @@ import { PageMarks, PlaceHint, SelectionBar, usePageSelect } from "../components
 import { norm } from "../lib/pageText";
 import { ToolbarButton, ViewerToolbar } from "../components/viewer/ViewerToolbar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../components/ui/sheet";
-import { Badges, InviteButton, InviteDoor, InvitePanel, InviteRow } from "../components/InviteDoor";
+import { InviteButton, InviteDoor, InvitePanel, InviteRow } from "../components/InviteDoor";
 import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, pulse, loginFor, readAsStaff, setReaderToken, staffHeaders, track, visitorId } from "../lib/api";
 import { playFlip } from "../lib/flipSound";
 import { pushOff } from "../lib/push";
 import { showIn } from "../lib/scroll";
 import { ReaderNotify } from "../components/Notify";
 import { ReplyBox } from "../components/ReplyBox";
+import { LeaderCard, PERSONAL_NAME, ReaderHead, ReaderMark } from "../components/ReaderMark";
 import { TagBox, Tagged, tagKeys } from "../components/TagBox";
 
 // a tiny tap of the phone's motor for a kept Spot or a changed tab (phones that support it)
@@ -2342,6 +2343,57 @@ function beltOf(blocks, meta, known) {
 
 /* This month: a quiet preview of the reader's Spots (the first one on top, two more behind),
    and the way into the Spots tab. */
+/* "Prepared for you": the communique team's own piece for a Personal edition reader, built from
+   what the team knows about their business and approved by a colleague. A short paper strip in
+   the space; the whole piece opens on its own sheet so the home screen keeps its fit. */
+function PreparedPiece({ p, firm, issue, onPage, compact, slug }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return undefined;
+    // the team sees that it was opened, so next month's piece can build on it
+    if (slug) publicApi.post(`/public/libraries/${slug}/prepared/seen`).catch(() => {});
+    const k = (e) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [open, slug]);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} className="mt-3 w-full max-w-[62ch] text-left rounded-2xl bg-[#fbf8f2] text-[#1b2f45] px-4 py-3 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.6)] hover:bg-white transition-colors group" data-testid="space-prepared">
+        <span className="lib-cond text-[11px] uppercase tracking-[0.14em] text-[#8a6d2f] flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#b8913f]" />Prepared for you</span>
+        <span className="mt-1 block text-[15.5px] font-medium leading-snug">{p.title}</span>
+        <span className="mt-1.5 flex items-center justify-between gap-3 text-[12.5px] text-[#44546a]">
+          <span className="truncate">{p.points.length} {p.points.length === 1 ? "point" : "points"} from {p.by || firm}</span>
+          <span className="shrink-0 font-medium text-[#1b2f45] group-hover:underline">Read</span>
+        </span>
+      </button>
+      {open && createPortal(
+        <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center bg-black/55 backdrop-blur-sm" style={{ fontFamily: "Roboto, system-ui, sans-serif" }} onClick={() => setOpen(false)} role="dialog" aria-modal="true" aria-label={p.title} data-testid="prepared-sheet">
+          <article onClick={(e) => e.stopPropagation()} className={`relative w-full md:max-w-[620px] max-h-[88vh] overflow-y-auto bg-[#fbf8f2] text-[#1b2f45] ${compact ? "rounded-t-3xl" : "rounded-t-3xl md:rounded-3xl"} px-6 pt-6 pb-[max(24px,env(safe-area-inset-bottom))] md:px-9 md:pt-8 lib-swap`}>
+            <button onClick={() => setOpen(false)} aria-label="Close" className="absolute right-3 top-3 w-9 h-9 rounded-full hover:bg-black/5 flex items-center justify-center"><X className="w-4.5 h-4.5" /></button>
+            <p className="lib-cond text-[11px] uppercase tracking-[0.16em] text-[#8a6d2f]">Prepared for you · {issue}</p>
+            <h3 className="mt-2 text-[23px] md:text-[26px] font-light leading-tight pr-8">{p.title}</h3>
+            {p.intro && <p className="mt-3 text-[15px] leading-relaxed text-[#2c4158]">{p.intro}</p>}
+            <ol className="mt-5 space-y-4">
+              {p.points.map((pt, i) => (
+                <li key={i} className="border-t border-[#1b2f45]/10 pt-4 flex gap-3.5">
+                  <span className="lib-cond text-[13px] text-[#8a6d2f] w-5 shrink-0 pt-0.5 tabular-nums">{String(i + 1).padStart(2, "0")}</span>
+                  <div className="min-w-0">
+                    <h4 className="text-[16px] font-medium leading-snug">{pt.head}</h4>
+                    <p className="mt-1 text-[14.5px] leading-relaxed text-[#2c4158] whitespace-pre-line">{pt.body}</p>
+                    {pt.page && onPage && <button onClick={() => { setOpen(false); onPage(pt.page - 1); }} className="mt-1.5 text-[12.5px] font-medium text-[#204262] hover:underline inline-flex items-center gap-1"><BookOpen className="w-3.5 h-3.5" />Page {pt.page} of the issue</button>}
+                  </div>
+                </li>
+              ))}
+            </ol>
+            <p className="mt-6 pt-4 border-t border-[#1b2f45]/10 text-[12.5px] text-[#44546a]">
+              {p.by ? <><span className="font-medium text-[#1b2f45]">{p.by}</span>{p.title_of ? `, ${p.title_of}` : ""} · </> : null}{firm}
+            </p>
+          </article>
+        </div>, document.body)}
+    </>
+  );
+}
+
 function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune, onAsk, onSpots = () => {}, compact = false, switcher = null }) {
   const [noteMore, setNoteMore] = useState(false);
   const known = !!who;
@@ -2362,8 +2414,8 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
     return () => clearInterval(t);
   }, [hold, nowCount]);
   // nothing picked yet: the industry invite (LensStrip) handles that
-  if (first && first.status === "pick") return null;
-  if (first && first.status === "off" && !first.cards?.length) return null;
+  if (first && first.status === "pick" && !first.prepared) return null;
+  if (first && first.status === "off" && !first.cards?.length && !first.prepared) return null;
   const latest = meta(first?.fid) || items[0];
   const month = monthOf(latest);
   const adviser = first?.describes === "adviser";
@@ -2379,7 +2431,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
       <div className="flex items-center justify-between gap-3">
         <p className="text-[13px] text-[color:var(--mist)] flex items-center gap-2 min-w-0">
           {compact && name ? greet() + ", " + name : `Your space at ${firm}`}
-          {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">Personal edition</span>}
+          {personal && <span className="lib-cond h-5 px-2 rounded-full bg-[rgba(157,184,212,0.2)] text-[11.5px] inline-flex items-center">{PERSONAL_NAME}</span>}
         </p>
         {switcher}
       </div>
@@ -2390,12 +2442,13 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
           <blockquote className="mt-1.5 text-[14.5px] leading-relaxed whitespace-pre-line">{first.team_note.text}</blockquote>
           <figcaption className="mt-2.5 text-[12.5px] text-[#44546a]"><span className="font-medium text-[#1b2f45]">{first.team_note.by}</span>{first.team_note.title ? `, ${first.team_note.title}` : ""} · {firm}</figcaption>
         </figure>
-      ) : first?.note && (
+      ) : first?.note && !first?.prepared && (
         <p className={`mt-2 text-[14.5px] leading-relaxed text-white/80 max-w-[60ch] ${!compact && !noteOpen ? "line-clamp-2" : ""}`} data-testid="space-note">
           {first.note}
         </p>
       )}
-      {!compact && first?.note && !first?.team_note && first.note.length > 150 && (
+      {first?.prepared && <PreparedPiece slug={slug} p={first.prepared} firm={firm} issue={month} compact={compact} onPage={latest ? (pg) => onOpen(latest, pg) : null} />}
+      {!compact && first?.note && !first?.team_note && !first?.prepared && first.note.length > 150 && (
         <button onClick={() => setNoteOpen((v) => !v)} className="mt-0.5 text-[12.5px] text-[color:var(--mist)] hover:text-white">{noteOpen ? "Less" : "More"}</button>
       )}
       <div className="mt-2 flex items-center gap-3 text-[12.5px]">
@@ -3340,8 +3393,9 @@ function DeskPanel({ slug, lib, profile, onOpen, onClose, onPassword, onEdge = n
    A registered reader's own page: their details, how they're shown, the industries and
    topics that lead every visit, the issue emails, and their account. All of it can be
    changed at any time. */
-function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin, onTour, invites = null, onInvites }) {
+function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSignOut, onJoin, onTour, invites = null, onInvites, logo = null }) {
   const own = profile?.own !== false;
+  const leader = profile?.look === "leader";
   const init = useCallback(() => ({
     name: profile?.name || "", designation: profile?.designation || "", organisation: profile?.organisation || "", show_company: !!profile?.show_company,
     industries: profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : [],
@@ -3363,22 +3417,16 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
   };
   const field = "w-full h-10 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[14px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
   const label = "lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)] mb-2";
-  const initials = (profile?.name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
   return (
     <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Your profile" data-testid="profile-panel">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/70 backdrop-blur-[2px] cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
       <aside className="lib-solid relative h-full w-[min(460px,100%)] flex flex-col rounded-l-3xl">
         <div className="p-6 pb-4 flex items-start gap-4 border-b border-white/[0.07]">
-          <span className="w-12 h-12 rounded-full bg-[rgba(157,184,212,0.22)] grid place-items-center text-[17px] shrink-0">{initials}</span>
-          <div className="min-w-0 flex-1">
-            <p className="lib-cond text-[13px] text-[color:var(--mist)]">Your profile</p>
-            <h2 className="text-[22px] font-light leading-tight truncate">{profile?.name || "Reader"}</h2>
-            {profile?.email && <p className="text-[13px] text-white/50 truncate">{profile.email}</p>}
-            <Badges list={profile?.badges} />
-          </div>
+          {leader ? <p className="flex-1 pt-1.5 text-[15px]">Your profile</p> : <ReaderHead profile={profile} />}
           <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10 shrink-0" aria-label="Close"><X className="w-4 h-4" /></button>
         </div>
         <div className="flex-1 overflow-y-auto lib-scroll p-6 space-y-7">
+          {leader && <LeaderCard profile={profile} title={lib.title} logo={logo} />}
           {invites?.length > 0 && <InviteRow n={invites.filter((c) => c.state === "open").length} onClick={onInvites} />}
           <section>
             <p className={label}>Who are you reading for?</p>
@@ -5929,7 +5977,7 @@ export default function Library({ embed = false }) {
             {items.length > 0 && !embed && (reader || getToken()) && <ReaderBell slug={slug} items={all} reader={!!reader} onOpen={(it, p, c) => { if (c && isLocked(it) && getToken()) { window.location.assign(`/libraries/${lib.id}?tab=conversations&c=${c}`); return; } openIssue(it, p); if (c) setTalkAt({ fid: it.flipbook_id, page: p, c: c === true ? "" : c }); }} />}
             {items.length > 0 && !embed && reader && (
               <button onClick={() => setProfileOpen(true)} className={`h-9 rounded-full flex items-center gap-2 text-[14px] pl-1 pr-1 sm:pr-3.5 hover:bg-white/10 ${profileOpen ? "bg-white/10" : ""}`} title="Your profile: topics, industries and account" data-testid="profile-open">
-                <span className="w-7 h-7 rounded-full bg-[rgba(157,184,212,0.25)] grid place-items-center text-[12px]">{((profile?.name || reader?.name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("")) || "?"}</span>
+                <ReaderMark name={profile?.name || reader?.name} look={profile?.look} size={30} />
                 <span className="hidden sm:inline max-w-[110px] truncate">{(profile?.name || reader?.name || "Profile").split(" ")[0]}</span>
               </button>
             )}
@@ -6115,17 +6163,17 @@ export default function Library({ embed = false }) {
       }} />}
       {subOpen && <SubscribeDialog slug={slug} lib={lib} topics={topics} issue={open} credentials={subOpen === "credentials"} onClose={() => setSubOpen(false)} onDone={(r) => { setSubscribed(true); if (r && !reader) remember(r); }} />}
       <InstallPrompt slug={slug} lib={lib} embed={embed} ready={readOnce} lift={mobile && !open} />
-      {mobile && !open && items.length > 0 && (
+      {mobile && !open && !profileOpen && items.length > 0 && (
         <BottomBar view={view} askOn={!!spot} deskOn={deskOpen || deskJoin === "desk"} deskCount={deskOk ? deskItems.length : 0} lift={!!listen}
           onView={pickTab} onAsk={() => (spot ? closeSpot() : openSpot())} onDesk={() => { if (spot) closeSpot(); swipe.tapTo("desk"); }} />
       )}
-      {mobile && !open && !spot && !deskOpen && !invitesOpen && view !== "spots" && items.length > 0 && <AskBubble firm={shortName(lib.brand?.name) || "SDU"} lift={!!listen} onAsk={openSpot} />}
+      {mobile && !open && !spot && !deskOpen && !invitesOpen && !profileOpen && view !== "spots" && items.length > 0 && <AskBubble firm={shortName(lib.brand?.name) || "SDU"} lift={!!listen} onAsk={openSpot} />}
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
         : <DeskJoin slug={slug} lib={lib} reason="edition" onClose={() => setTune(false)} onDone={(r, news, joined) => { remember(r); setTune(false); if (joined) setProfileWant(true); }} />)}
       {invitesOpen && myInvites && <InvitePanel slug={slug} lib={lib} firm={shortName(brand.name) || "SDU"} data={myInvites} onClose={() => setInvitesOpen(false)} />}
-      {profileOpen && profile && <ProfilePanel invites={myInvites?.codes} onInvites={() => { setProfileOpen(false); setInvitesOpen(true); }} slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
+      {profileOpen && profile && <ProfilePanel logo={logo} invites={myInvites?.codes} onInvites={() => { setProfileOpen(false); setInvitesOpen(true); }} slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
         onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }}
         onTour={() => { setProfileOpen(false); setView("home"); setTourWant(true); }} />}
       {deskOpen && <DeskPanel slug={slug} lib={lib} profile={profile} onOpen={(it, p) => openIssue(it, p)} onClose={() => setDeskOpen(false)} onEdge={mobile ? (dir) => swipe.slideTo("issues", dir) : null} onPassword={() => setProfile((p) => ({ ...p, has_password: true }))} />}

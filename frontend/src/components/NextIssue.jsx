@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Check, Loader2, MessageSquare, PenLine, Send, Sparkles } from "lucide-react";
 import { api, errMsg } from "../lib/api";
+import { ClientSetup, FreePlanWarning, IndustryMaterial, MaterialBox, PreparedEditor } from "./PersonalMaterial";
+import { PRIME } from "../lib/prime";
+import { useAuth } from "../lib/auth";
 import { RemoveQuestion } from "./RemoveQuestion";
 
 /* Before the next issue: what readers asked, commented on, read and follow, for the
-   communique team to weigh; and, for Personal edition readers, a short monthly note that a
+   communique team to weigh; and, for Prime readers, a short monthly note that a
    colleague drafts, edits, signs and then shows at the top of that reader's space. */
 const BLUE = "#338ced";
 const fmtDay = (iso) => { try { return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" }); } catch { return iso; } };
@@ -101,7 +104,7 @@ function Brief({ id }) {
         <Card title={`Read most${b.issue ? ` in ${b.issue}` : ""}`} hint="Page views by part of the issue." testid="brief-read">
           <Bars rows={b.read_most} label="section" value="views" unit="views" />
         </Card>
-        <Card title="What readers follow" hint={`Topics readers chose, and their industries. ${b.personal_readers} on the Personal edition.`} testid="brief-follow">
+        <Card title="What readers follow" hint={`Topics readers chose, and their industries.${b.personal_readers != null ? ` ${b.personal_readers} on ${PRIME}.` : ""}`} testid="brief-follow">
           <div className="grid gap-5 sm:grid-cols-2">
             <div><p className="text-[10px] uppercase tracking-wider text-slate-500 mb-2">Topics</p><Bars rows={b.follows} label="name" value="readers" unit="" /></div>
             <div><p className="text-[10px] uppercase tracking-wider text-slate-500 mb-2">Industries</p><Bars rows={b.industries} label="name" value="readers" unit="" /></div>
@@ -112,7 +115,16 @@ function Brief({ id }) {
   );
 }
 
-function NoteRow({ id, r, canDraft, onSaved }) {
+const STATE = {
+  setup: ["Set up the profile", "bg-white/5 text-slate-300"],
+  draft: ["Ready to draft", "bg-sky-400/10 text-sky-200"],
+  check: ["Draft to check", "bg-amber-300/10 text-amber-200"],
+  shown: ["Approved, showing", "bg-emerald-400/10 text-emerald-300"],
+  seen: ["Seen by the client", "bg-emerald-400/20 text-emerald-200"],
+};
+const STEPS = [["setup", "1. Client details and profile"], ["piece", "2. Prepared for you"], ["note", "3. Short note"]];
+
+function NoteBox({ id, r, canDraft, onSaved }) {
   const [text, setText] = useState(r.note?.text || "");
   const [busy, setBusy] = useState("");
   const status = r.note?.status;
@@ -127,73 +139,151 @@ function NoteRow({ id, r, canDraft, onSaved }) {
     setBusy("");
   };
   const ctx = r.context;
+  return (
+    <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
+      <div className="text-xs text-slate-400 space-y-2">
+        <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Asked</p>{ctx.asked.length ? <ul className="list-disc pl-4 space-y-0.5">{ctx.asked.slice(0, 5).map((q, i) => <li key={i}>{q}</li>)}</ul> : "Nothing this month"}</div>
+        <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Read</p>{ctx.read.length ? ctx.read.slice(0, 4).join(", ") : "Nothing yet"}</div>
+        {!!ctx.commented.length && <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Said</p><ul className="list-disc pl-4 space-y-0.5">{ctx.commented.slice(0, 3).map((q, i) => <li key={i}>{q}</li>)}</ul></div>}
+      </div>
+      <div>
+        <p className="text-[11px] text-slate-500 mb-1.5">{status === "published" ? `Showing since ${fmtDay(r.note.published_at)}, signed ${r.note.by_name}` : status === "draft" ? "Draft, not shown" : "Optional. A few lines from you, shown above their piece."}</p>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} maxLength={1200} placeholder={`A few lines to ${r.name.split(" ")[0] || "them"}, in your own words.`}
+          className="w-full rounded-lg bg-black/20 border border-white/10 p-3 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-white/30" data-testid={`note-text-${r.sid}`} />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {canDraft && <button onClick={draft} disabled={!!busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 h-8 text-xs text-slate-200 hover:bg-white/5 disabled:opacity-50" data-testid={`note-draft-${r.sid}`}>
+            {busy === "draft" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}Draft a note</button>}
+          <button onClick={() => save(false)} disabled={!!busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 h-8 text-xs text-slate-200 hover:bg-white/5 disabled:opacity-50">
+            {busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}Save draft</button>
+          <button onClick={() => save(true)} disabled={!!busy || !text.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-white text-slate-900 px-3 h-8 text-xs font-medium hover:bg-slate-200 disabled:opacity-50" data-testid={`note-publish-${r.sid}`}>
+            {busy === "pub" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "published" ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}{status === "published" ? "Update what they see" : "Sign and show"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ClientRow({ id, r, d, open, onOpen, patch, industries, reload }) {
+  const [step, setStep] = useState(r.state === "setup" ? "setup" : "piece");
+  const [label, cls] = STATE[r.state] || STATE.setup;
   const who = [r.designation, r.organisation].filter(Boolean).join(", ");
   return (
-    <li className="rounded-xl border border-white/10 bg-white/[0.015] p-4" data-testid={`note-${r.sid}`}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <p className="text-sm text-slate-100 font-medium">{r.name || "Reader"}</p>
-          <p className="text-xs text-slate-500">{[who, (r.industries || []).join(", ")].filter(Boolean).join(" · ")}</p>
-        </div>
-        <span className={`text-[11px] rounded-full px-2 py-0.5 ${status === "published" ? "bg-emerald-400/10 text-emerald-300" : status === "draft" ? "bg-amber-300/10 text-amber-200" : "bg-white/5 text-slate-400"}`}>
-          {status === "published" ? `Showing since ${fmtDay(r.note.published_at)}, signed ${r.note.by_name}` : status === "draft" ? "Draft, not shown" : "No note yet"}
+    <li className={`rounded-xl border ${r.overdue ? "border-rose-400/30" : "border-white/10"} bg-white/[0.015]`} data-testid={`note-${r.sid}`}>
+      <button onClick={onOpen} className="w-full text-left px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1" aria-expanded={open} data-testid={`client-${r.sid}`}>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm text-slate-100 font-medium truncate">{r.name || "Reader"}</span>
+          <span className="block text-xs text-slate-500 truncate">{[who, (r.industries || []).join(", ")].filter(Boolean).join(" · ") || "Company, role and industry not set yet"}</span>
         </span>
-      </div>
-      <div className="mt-3 grid gap-4 lg:grid-cols-[1fr_1.2fr]">
-        <div className="text-xs text-slate-400 space-y-2">
-          <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Asked</p>{ctx.asked.length ? <ul className="list-disc pl-4 space-y-0.5">{ctx.asked.slice(0, 5).map((q, i) => <li key={i}>{q}</li>)}</ul> : "Nothing this month"}</div>
-          <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Read</p>{ctx.read.length ? ctx.read.slice(0, 4).join(", ") : "Nothing yet"}</div>
-          {!!ctx.commented.length && <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Said</p><ul className="list-disc pl-4 space-y-0.5">{ctx.commented.slice(0, 3).map((q, i) => <li key={i}>{q}</li>)}</ul></div>}
-          {!!ctx.cards.length && <div><p className="text-slate-500 uppercase tracking-wider text-[10px] mb-0.5">Their cards this month</p>{ctx.cards.slice(0, 3).join(" · ")}</div>}
-        </div>
-        <div>
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={5} maxLength={1200} placeholder={`A few lines to ${r.name.split(" ")[0] || "them"}, in your own words.`}
-            className="w-full rounded-lg bg-black/20 border border-white/10 p-3 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-white/30" data-testid={`note-text-${r.sid}`} />
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {canDraft && <button onClick={draft} disabled={!!busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 h-8 text-xs text-slate-200 hover:bg-white/5 disabled:opacity-50" data-testid={`note-draft-${r.sid}`}>
-              {busy === "draft" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}Draft from what they read</button>}
-            <button onClick={() => save(false)} disabled={!!busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 h-8 text-xs text-slate-200 hover:bg-white/5 disabled:opacity-50">
-              {busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}Save draft</button>
-            <button onClick={() => save(true)} disabled={!!busy || !text.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-white text-slate-900 px-3 h-8 text-xs font-medium hover:bg-slate-200 disabled:opacity-50" data-testid={`note-publish-${r.sid}`}>
-              {busy === "pub" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "published" ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}{status === "published" ? "Update what they see" : "Sign and show"}</button>
+        <span className="text-xs text-slate-400">{r.owner_name ? r.owner_name : <span className="text-amber-200/80">Nobody assigned</span>}</span>
+        {r.overdue && <span className="text-[11px] rounded-full px-2 py-0.5 bg-rose-400/10 text-rose-200">Overdue</span>}
+        <span className={`text-[11px] rounded-full px-2 py-0.5 ${cls}`} data-testid={`state-${r.sid}`}>{label}</span>
+      </button>
+      {open && (
+        <div className="px-4 pb-4 border-t border-white/10">
+          <div className="flex flex-wrap gap-1 pt-3 pb-4" role="tablist">
+            {STEPS.map(([k, n]) => <button key={k} role="tab" aria-selected={step === k} onClick={() => setStep(k)} data-testid={`step-${k}-${r.sid}`}
+              className={`h-8 px-3 rounded-md text-xs ${step === k ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}>{n}</button>)}
           </div>
+          {step === "setup" && (
+            <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
+              <ClientSetup id={id} r={r} d={d} onReader={(sid, b) => patch(sid, b)} onMaterial={(sid, m) => patch(sid, { material: m })} onChanged={reload} />
+              <div>
+                <p className="text-slate-500 uppercase tracking-wider text-[10px] mb-1.5">Anything else, and files</p>
+                <MaterialBox id={id} scope="reader" k={r.sid} material={r.material} onChange={(m) => { patch(r.sid, { material: m }); reload(); }} testid={`mat-${r.sid}`}
+                  placeholder="Other notes: recent conversations, what the team has learned about them, links to public sources." />
+                {!!industries.length && <p className="mt-2 text-[11px] text-slate-500">Drafts also use what you keep for {industries.join(", ")} at the bottom of this page.</p>}
+              </div>
+            </div>
+          )}
+          {step === "piece" && <PreparedEditor id={id} r={r} canDraft={d.can_draft} hasMaterial={r.state !== "setup"} onSaved={(sid, p) => { patch(sid, { prepared: p }); reload(); }} />}
+          {step === "note" && <NoteBox id={id} r={r} canDraft={d.can_draft} onSaved={(sid, note) => patch(sid, { note })} />}
         </div>
-      </div>
+      )}
     </li>
   );
 }
 
 function Notes({ id }) {
   const [d, setD] = useState(null);
-  useEffect(() => { api.get(`/libraries/${id}/notes`).then((r) => setD(r.data)).catch((e) => setD(e?.response?.status === 403 ? "denied" : false)); }, [id]);
+  const [open, setOpen] = useState("");
+  const [only, setOnly] = useState("all");
+  const [bulk, setBulk] = useState(null);
+  const [running, setRunning] = useState(false);
+  const load = () => api.get(`/libraries/${id}/notes`).then((r) => setD(r.data)).catch((e) => setD(e?.response?.status === 403 ? "denied" : false));
+  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (d === null) return null;
-  if (d === "denied") return <p className="text-sm text-slate-400">Notes to readers are written by the workspace owner and colleagues at Manager or Senior leadership access.</p>;
-  if (!d) return <p className="text-sm text-slate-400">Couldn't load the notes. Try again in a minute.</p>;
-  const saved = (sid, note) => setD({ ...d, readers: d.readers.map((r) => (r.sid === sid ? { ...r, note } : r)) });
-  const shown = d.readers.filter((r) => r.note?.status === "published").length;
+  if (d === "denied") return <p className="text-sm text-slate-400">{PRIME} work is done by the workspace owner and colleagues at Manager or Senior leadership access.</p>;
+  if (!d) return <p className="text-sm text-slate-400">Couldn't load the list. Try again in a minute.</p>;
+  const patch = (sid, v) => setD((x) => ({ ...x, readers: x.readers.map((r) => (r.sid === sid ? { ...r, ...v } : r)) }));
+  const indMat = (key, m) => setD((x) => ({ ...x, industries: x.industries.some((i) => i.key === key) ? x.industries.map((i) => (i.key === key ? { ...i, material: m } : i)) : [...x.industries, { key, material: m }] }));
+  const has = (k) => d.industries.some((i) => i.key === k && (i.material?.about || i.material?.files?.length));
+  const keysOf = (r) => (r.describes === "adviser" ? ["Advisers"] : (r.industries || []).filter((i) => i !== "Other").slice(0, 3));
+  const count = (k) => d.readers.filter((r) => r.state === k).length;
+  const late = d.readers.filter((r) => r.overdue).length;
+  const owners = [...new Set(d.readers.map((r) => r.owner_name).filter(Boolean))];
+  const list = d.readers.filter((r) => only === "all" || (only === "late" ? r.overdue : only === "none" ? !r.owner_name : r.owner_name === only));
+  const waiting = count("draft");
+  const draftAll = async () => {
+    setRunning(true); setBulk({ done: 0, failed: [] });
+    let done = 0; const failed = [];
+    try {
+      for (let k = 0; k < 20; k++) {
+        // the ones that failed are passed back so the next clients get their turn
+        const { data } = await api.post(`/libraries/${id}/prepared/draft-waiting`, { skip: failed.map((f) => f.sid) });
+        done += data.done.length; failed.push(...data.failed); setBulk({ done, failed: [...failed] });
+        if (!data.left || data.stop || (!data.done.length && !data.failed.length)) break;
+      }
+    } catch (e) { toast.error(errMsg(e)); }
+    toast.success(`${done} ${done === 1 ? "draft" : "drafts"} ready to check${failed.length ? `, ${failed.length} need a hand` : ""}`);
+    await load();
+    setRunning(false);
+  };
   return (
     <div className="space-y-3" data-testid="next-notes">
-      <p className="text-sm text-slate-400">
-        A short note from one of you to each Personal edition reader, shown at the top of their space for {d.issue || "this issue"}, signed with your name and designation.
-        Nothing reaches them until you press Sign and show. {d.readers.length ? `${shown} of ${d.readers.length} written.` : ""}
-      </p>
-      {d.readers.length ? <ul className="space-y-3">{d.readers.map((r) => <NoteRow key={r.sid} id={id} r={r} canDraft={d.can_draft} onSaved={saved} />)}</ul>
-        : <p className="text-sm text-slate-500 flex items-center gap-2"><MessageSquare className="w-4 h-4" />No reader is on the Personal edition yet. Switch it on for a reader in Readers.</p>}
+      <div className="rounded-xl border border-white/10 bg-white/[0.015] p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-medium text-slate-100">{PRIME} clients for {d.issue || "this issue"}</h3>
+            <p className="text-xs text-slate-500 mt-0.5 max-w-[70ch]">Each month: draft every client's piece from their profile and the new issue, check it, approve it. The colleague who looks after a client hears on the bell when an issue is out{d.due ? `, and again if it isn't approved by ${fmtDay(d.due)}` : ""}.</p>
+          </div>
+          {d.can_draft && <button onClick={draftAll} disabled={!waiting || running} className="inline-flex items-center gap-1.5 rounded-lg bg-white text-slate-900 px-3 h-8 text-xs font-medium hover:bg-slate-200 disabled:opacity-50" data-testid="draft-all">
+            {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}{running ? `Drafting, ${bulk?.done || 0} done` : `Draft all ${waiting ? `${waiting} ready` : "ready"}`}</button>}
+        </div>
+        <div className="flex flex-wrap gap-2 text-xs" data-testid="prime-counts">
+          {Object.entries(STATE).map(([k, [n, c]]) => <span key={k} className={`rounded-full px-2.5 py-1 ${c}`}>{count(k)} {n.toLowerCase()}</span>)}
+          {!!late && <span className="rounded-full px-2.5 py-1 bg-rose-400/10 text-rose-200">{late} overdue</span>}
+        </div>
+        {!!bulk?.failed?.length && <ul className="text-xs text-amber-200/90 space-y-0.5">{bulk.failed.map((f) => <li key={f.sid}>{f.name}: {f.why}</li>)}</ul>}
+        {d.readers.length > 1 && (
+          <label className="text-xs text-slate-400 flex items-center gap-2">Show
+            <select value={only} onChange={(e) => setOnly(e.target.value)} className="h-8 rounded-lg bg-black/20 border border-white/10 px-2 text-xs text-slate-200" data-testid="prime-filter">
+              <option value="all">Everyone</option>{!!late && <option value="late">Overdue</option>}<option value="none">Nobody assigned</option>
+              {owners.map((o) => <option key={o} value={o}>Looked after by {o}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+      <FreePlanWarning paid={d.paid_ai} />
+      {list.length ? <ul className="space-y-2">{list.map((r) => <ClientRow key={r.sid} id={id} r={r} d={d} open={open === r.sid} onOpen={() => setOpen(open === r.sid ? "" : r.sid)} patch={patch} industries={keysOf(r).filter(has)} reload={load} />)}</ul>
+        : <p className="text-sm text-slate-500 flex items-center gap-2"><MessageSquare className="w-4 h-4" />{d.readers.length ? "Nobody matches." : `No reader is on ${PRIME} yet. Switch it on for a reader in Readers.`}</p>}
+      <IndustryMaterial id={id} d={d} onChange={indMat} />
     </div>
   );
 }
 
 export function NextIssue({ id }) {
-  const [part, setPart] = useState("brief");
+  // the Prime reminders on the bell link here with part=prime
+  const prime = !!useAuth()?.account?.user?.sees_prime; // only colleagues chosen on the Team page see the Prime clients
+  const [part, setPart] = useState(() => (new URLSearchParams(window.location.search).get("part") === "prime" ? "notes" : "brief"));
   return (
     <div className="space-y-4">
       <div className="inline-flex rounded-lg border border-white/10 p-0.5" role="tablist">
-        {[["brief", "Before the next issue"], ["notes", "Notes to Personal edition readers"]].map(([k, n]) => (
+        {[["brief", "Before the next issue"], ...(prime ? [["notes", `${PRIME} clients`]] : [])].map(([k, n]) => (
           <button key={k} role="tab" aria-selected={part === k} onClick={() => setPart(k)} data-testid={`next-${k}-tab`}
             className={`h-8 px-3 rounded-md text-xs ${part === k ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}>{n}</button>
         ))}
       </div>
-      {part === "brief" ? <Brief id={id} /> : <Notes id={id} />}
+      {part === "brief" || !prime ? <Brief id={id} /> : <Notes id={id} />}
     </div>
   );
 }

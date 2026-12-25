@@ -172,6 +172,37 @@ async def require_manager(authorization: Optional[str] = Header(None)) -> str:
     return ws_owner(claims["ws"])
 
 
+# Who sees which readers are Prime: the workspace's first owner, and anyone that person (or another
+# such colleague) ticks on the Team page. Everyone else sees a Prime reader as an ordinary reader.
+async def sees_prime(m: dict) -> bool:
+    if m.get("sees_prime") is not None:
+        return bool(m["sees_prime"])
+    ws = await db.workspaces.find_one({"id": m.get("workspace_id")}, {"_id": 0, "owner_user_id": 1}) or {}
+    if not ws.get("owner_user_id"):  # an older workspace that never recorded who made it: its owners
+        return m.get("role") == "owner"
+    return bool(m.get("user_id")) and m.get("user_id") == ws.get("owner_user_id")
+
+
+async def prime_of(authorization) -> bool:
+    """Whether the colleague behind this request sees Prime. A direct call from the server's own code passes no header."""
+    if not isinstance(authorization, str):
+        return True
+    _, m = await member_of(authorization)
+    return await sees_prime(m)
+
+
+async def require_prime(authorization: Optional[str] = Header(None)) -> str:
+    claims, m = await member_of(authorization)
+    if not await sees_prime(m):
+        raise HTTPException(status_code=403, detail="Only the colleagues chosen on the Team page see Prime.")
+    return ws_owner(claims["ws"])
+
+
+def hide_prime(sub: dict) -> dict:
+    """A reader as someone who doesn't see Prime gets them: no Prime switch, cards or limit."""
+    return {k: v for k, v in sub.items() if k not in ("personal", "personal_cap")}
+
+
 def optional_owner(authorization: Optional[str]) -> Optional[str]:
     claims = read_token(authorization)
     return ws_owner(claims["ws"]) if claims else None
@@ -322,13 +353,14 @@ class LoginIn(BaseModel):
 
 async def account_view(user: dict, ws: dict) -> dict:
     plan = PLANS.get(ws.get("plan", "free"), PLANS["free"])
-    m = await db.members.find_one({"workspace_id": ws["id"], "user_id": user["id"]}, {"_id": 0, "role": 1, "comments_only": 1}) or {}
+    m = await db.members.find_one({"workspace_id": ws["id"], "user_id": user["id"]}, {"_id": 0, "role": 1, "comments_only": 1, "sees_prime": 1, "user_id": 1, "workspace_id": 1}) or {}
     only = bool(m.get("comments_only")) and m.get("role") != "owner"
     lib = await db.libraries.find_one({"owner_hash": ws_owner(ws["id"]), "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "title": 1}) if only else None
     return {
         "comments_only": only, "library": lib,  # all that someone who only answers comments can open
         "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": m.get("role", "member"),
-                 "is_admin": user["email"] in DEMO_ACCOUNTS, "must_change": bool(user.get("must_change"))},
+                 "is_admin": user["email"] in DEMO_ACCOUNTS, "must_change": bool(user.get("must_change")),
+                 "sees_prime": await sees_prime(m) if m else False},
         "workspace": {"id": ws["id"], "name": ws["name"], "slug": ws["slug"], "plan": ws.get("plan", "free"), "plan_label": plan["label"], "limits": plan},
     }
 
@@ -765,12 +797,14 @@ class MemberIn(BaseModel):
 async def team_list(authorization: Optional[str] = Header(None)):
     user, m = await caller(authorization)
     rows = []
+    mine_prime = await sees_prime(m)  # only they learn who else sees Prime
     async for x in db.members.find({"workspace_id": m["workspace_id"]}, {"_id": 0}):
         u = await db.users.find_one({"id": x["user_id"]}, {"_id": 0, "id": 1, "name": 1, "email": 1})
         if u:
             rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"), "title": x.get("title", ""), "comments_only": bool(x.get("comments_only")) and x.get("role") != "owner",
-                         "level": "partner" if x.get("role") == "owner" else x.get("level", "staff"), "moderator": x.get("role") == "owner" or bool(x.get("moderator"))})
-    return {"members": rows, "can_manage": m.get("role") == "owner", "me": user["id"]}
+                         "level": "partner" if x.get("role") == "owner" else x.get("level", "staff"), "moderator": x.get("role") == "owner" or bool(x.get("moderator")),
+                         **({"sees_prime": await sees_prime(x)} if mine_prime else {})})
+    return {"members": rows, "can_manage": m.get("role") == "owner", "me": user["id"], "can_grant_prime": mine_prime}
 
 
 @api.post("/team")
@@ -818,6 +852,7 @@ async def team_candidates(q: str = "", authorization: Optional[str] = Header(Non
 
 
 class MemberRoleIn(BaseModel):
+    sees_prime: Optional[bool] = None  # sees which readers are Prime; set only by someone who does
     level: Optional[Literal["staff", "manager", "partner"]] = None
     moderator: Optional[bool] = None
     title: Optional[str] = Field(None, max_length=60)
@@ -841,6 +876,17 @@ async def team_my_title(body: TitleIn, authorization: Optional[str] = Header(Non
 async def team_role(uid: str, body: MemberRoleIn, authorization: Optional[str] = Header(None)):
     """Who sees which internal comments (staff, manager, partner) and who approves public ones."""
     user, m = await caller(authorization)
+    if body.sees_prime is not None:
+        # Prime visibility is handed out only by someone who has it, and never taken from oneself
+        if not await sees_prime(m):
+            raise HTTPException(status_code=403, detail="Only a colleague who sees Prime can choose who else does")
+        if uid == user["id"]:
+            raise HTTPException(status_code=400, detail="You can't change your own Prime access")
+        if not await db.members.find_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Member not found")
+        await db.members.update_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"$set": {"sees_prime": body.sees_prime}})
+        if body.model_dump(exclude_none=True).keys() == {"sees_prime"}:
+            return {"ok": True}
     if m.get("role") != "owner":
         raise HTTPException(status_code=403, detail="Only the workspace owner can change roles")
     mem = await db.members.find_one({"workspace_id": m["workspace_id"], "user_id": uid}, {"_id": 0})
@@ -1469,8 +1515,9 @@ def section_at(toc: list, page: int) -> tuple:
 
 
 @api.get("/libraries/{lid}/insights")
-async def library_insights(lid: str, ohash: str = Depends(require_manager)):
+async def library_insights(lid: str, ohash: str = Depends(require_manager), authorization: Optional[str] = Header(None)):
     lib = await owned_library(lid, ohash)
+    prime_ok = await prime_of(authorization)
     items = [i for i in sort_items(lib.get("items", []))]
     meta = {i["flipbook_id"]: i for i in items}
     ids = list(meta)
@@ -1588,7 +1635,7 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
             "readthrough_latest": latest["readthrough"] if latest else 0, "readthrough_prev": prev["readthrough"] if prev else None,
             "registered": len(registered), "registered_new": sum(1 for x in registered if (x.get("created_at") or "") >= ago(30)),
             "questions_30": q30, "questions_prev": q_prev,
-            "personal": sum(1 for x in subs if x.get("personal")),
+            **({"personal": sum(1 for x in subs if x.get("personal"))} if prime_ok else {}),
         },
         "issues": sorted(issues, key=lambda i: i["date"]),
         "days": [{"date": d, "opens": days[d]} for d in span],
@@ -1784,7 +1831,10 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "pulse", "milestones", "notices", "invites", "invite_requests")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "material", "prepared", "prime_cycles", "pulse", "milestones", "notices", "invites", "invite_requests")
+
+
+PRIME_COLLECTIONS = {"material", "prepared", "prime_cycles", "lens_personal", "team_notes"}
 
 
 @api.get("/backup")
@@ -1811,10 +1861,15 @@ async def backup(authorization: Optional[str] = Header(None)):
         return d if isinstance(d, (str, int, float, bool, type(None))) else str(d)
     buf = io.BytesIO()
     counts = {}
+    prime_ok = await sees_prime(m)  # an owner who doesn't see Prime gets no Prime material and no Prime marks
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name in BACKUP_COLLECTIONS:
+            if not prime_ok and name in PRIME_COLLECTIONS:
+                continue
             q = scope.get(name, {"$or": [{"library_id": {"$in": libs}}, {"flipbook_id": {"$in": fids}}]})
             rows = [clean(x) async for x in db[name].find(q)]
+            if not prime_ok and name == "subscribers":
+                rows = [hide_prime(x) for x in rows]
             counts[name] = len(rows)
             z.writestr(f"{name}.json", json.dumps(rows, ensure_ascii=False, indent=1))
         z.writestr("README.txt", "FlipCraft backup made " + now_iso() + " by " + user.get("email", "") + "\n\n"
@@ -2486,8 +2541,9 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request, background: 
 
 
 @api.get("/libraries/{lid}/subscribers")
-async def list_subscribers(lid: str, ohash: str = Depends(require_manager)):
+async def list_subscribers(lid: str, ohash: str = Depends(require_manager), authorization: Optional[str] = Header(None)):
     lib = await owned_library(lid, ohash)
+    prime_ok = await prime_of(authorization)
     with_pw = {x["id"] async for x in db.subscribers.find({"library_id": lid, "password_hash": {"$exists": True}}, {"_id": 0, "id": 1})}
     subs = await db.subscribers.find({"library_id": lid}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(5000)
     labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
@@ -2506,7 +2562,8 @@ async def list_subscribers(lid: str, ohash: str = Depends(require_manager)):
         s_["topic_scores"] = {k: round(v, 1) for k, v in sc.items()}
         s_["asked"] = questions.get(s_["id"], [])[:20]
         s_["has_password"] = s_["id"] in with_pw
-    return subs
+        s_["group"] = reader_group(s_ if prime_ok else hide_prime(s_))
+    return subs if prime_ok else [hide_prime(x) for x in subs]
 
 
 @api.post("/libraries/{lid}/subscribers/{sid}/reset")
@@ -2554,6 +2611,10 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.asks_removed.delete_many({"library_id": lid, "sid": sid})
     await db.pulse.delete_many({"library_id": lid, "sid": sid})
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
+    gone = await db.material.find_one({"library_id": lid, "scope": "reader", "key": sid}, {"_id": 0, "files": 1}) or {}
+    await drop_stored([f["path"] for f in gone.get("files", []) if f.get("path")])
+    await db.material.delete_many({"library_id": lid, "scope": "reader", "key": sid})
+    await db.prepared.delete_many({"library_id": lid, "sid": sid})
     await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
     await db.notices.delete_many({"library_id": lid, "ref": sid})
     await db.invites.update_many({"library_id": lid, "used_by": sid}, {"$unset": {"for_name": "", "for_email": ""}})
@@ -3047,12 +3108,38 @@ def profile_view(sub: dict, score: Dict[str, float]) -> dict:
             "must_change": bool(sub.get("must_change")) and sub.get("_own", True)}
 
 
+def reader_group(sub: dict) -> str:
+    """The reader's group, for the team's Readers list: leader (the leadership group), prime (a Prime client),
+    colleague (an SDUer) or client (every other reader, shown as Standard). The most particular wins."""
+    ours = is_ours(sub.get("email", "")) and not sub.get("guest")
+    if ours and sub.get("invite_role") == "leader":
+        return "leader"
+    if sub.get("personal"):
+        return "prime"
+    return "colleague" if ours else "client"
+
+
+def reader_look(sub: dict) -> str:
+    """How a reader's own profile looks: one of four, the most particular first. Told only to the
+    reader signed in themselves, so an emailed link that gets forwarded gives nothing away."""
+    if not sub.get("_own"):
+        return "reader"
+    return {"leader": "leader", "prime": "personal", "colleague": "colleague"}.get(reader_group(sub), "reader")
+
+
+async def own_profile(lib: dict, sub: dict) -> dict:
+    """What the reader's own page shows: their profile, their look and their badges."""
+    score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})
+    mine = (await reader_badges(lib["id"], [sub["id"]])).get(sub["id"], []) if sub["_own"] else []
+    look = reader_look(sub)
+    return {**profile_view(sub, score), "badges": mine, "look": look,
+            **({"since": sub.get("invited_at") or sub.get("created_at", "")} if look == "leader" else {})}
+
+
 @api.get("/public/libraries/{slug}/me")
 async def reader_me(slug: str, x_reader: Optional[str] = Header(None)):
     lib, sub = await reader_of(slug, x_reader)
-    score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})
-    mine = (await reader_badges(lib["id"], [sub["id"]])).get(sub["id"], []) if sub["_own"] else []
-    return {**profile_view(sub, score), "badges": mine}
+    return await own_profile(lib, sub)
 
 
 # ---------------------------------------------------------------- my desk
@@ -3642,6 +3729,8 @@ async def tell_access(rid: str, name: str, body: str) -> None:
 
 async def notices_for(user: dict, m: dict, seen: str) -> List[dict]:
     kinds = (["credentials", "talk", "milestone", "invite", "ask"] if m.get("role") == "owner" else []) + (["access"] if user["email"] in DEMO_ACCOUNTS else [])
+    if PRIME_TEAM_ACCESS or await sees_prime(m):
+        kinds += ["prime", "prime-late"]
     if not kinds:
         return []
     since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
@@ -3689,6 +3778,10 @@ async def milestone_loop() -> None:
                     await check_milestones(lib)
                 except Exception as e:
                     logger.warning("Milestones of %s not checked: %s", lib["id"], e)
+                try:
+                    await check_prime(lib)
+                except Exception as e:
+                    logger.warning("Prime reminders of %s not sent: %s", lib["id"], e)
         await asyncio.sleep(3600)
 
 
@@ -4004,8 +4097,7 @@ async def reader_prefs(slug: str, body: ReaderPrefs, x_reader: Optional[str] = H
     doc.update({k: (" ".join(v.split()) if isinstance(v, str) else v) for k, v in ident.items()})
     await db.subscribers.update_one({"library_id": lib["id"], "id": sub["id"]}, {"$set": doc})
     sub.update(doc)
-    score = (await learned_scores(lib, [sub["id"]])).get(sub["id"], {})
-    return profile_view(sub, score)
+    return await own_profile(lib, sub)
 
 
 @api.delete("/public/libraries/{slug}/me")
@@ -4105,8 +4197,9 @@ async def lens_write(lib: dict, fid: str, industry: str, sub: Optional[dict] = N
         start.update({"month": now_iso()[:7], "who": reader_brief(sub)})
     await coll.update_one(where, {"$set": start}, upsert=True)
     try:
+        reader = {**reader_brief(sub), "knows": (await material_for(lib["id"], sub, private=False))[:6000]} if sub else None
         out = await lens_mod.write_cards(pages, lens_mod.updates_of(toc), industry=industry, firm=firm, short=firm_short(firm) or firm,
-                                         title=lib["title"], issue=issue_name(item), reader=reader_brief(sub) if sub else None)
+                                         title=lib["title"], issue=issue_name(item), reader=reader)
         await coll.update_one(where, {"$set": {"status": "ready", "cards": out["cards"], "note": out.get("note", ""), "v": lens_mod.VERSION,
                                                "toc_hash": lens_mod.toc_hash(toc), "made_at": now_iso(), "error": ""}})
     except lens_mod.LensError as e:
@@ -4184,6 +4277,8 @@ async def lens_public(slug: str, industry: str, fid: Optional[str] = None, x_rea
 # advisers' cards by topic, or, where the firm switched it on, their personal edition), the
 # firm's note and the updates set aside. Older issues keep only what still matters most, and
 # each answer names the issue before it, so the space can carry on as far back as it goes.
+# What the team and chosen readers see the personal touch called; frontend/src/lib/prime.js is its twin.
+PRIME = "Prime"
 PERSONAL_CAP = 25  # personal editions a library may have written in a month, unless the firm sets another
 
 
@@ -4263,8 +4358,7 @@ async def reader_space(slug: str, fid: Optional[str] = None, industry: Optional[
     plan = await workspace_plan(lib["owner_hash"])
     fb = await db.flipbooks.find_one({"id": fid, "is_deleted": False}, {"_id": 0, "toc": 1, "status": 1}) or {}
     toc = fb.get("toc", [])
-    if not plan.get("ai_search") or not lens_mod.key() or fb.get("status") != "ready" or not lens_mod.updates_of(toc):
-        return {**base, "status": "off", "cards": []}
+    ai_off = not plan.get("ai_search") or not lens_mod.key() or fb.get("status") != "ready" or not lens_mod.updates_of(toc)
     rd = read_reader(x_reader)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0}) if rd and rd.get("lib") == lib["id"] else None
     describes = describes_of(sub)
@@ -4274,14 +4368,22 @@ async def reader_space(slug: str, fid: Optional[str] = None, industry: Optional[
         keys = [i for i in personal.industries_of(sub or {}) if i != "Other"][:personal.MAX_INDUSTRIES]
         if not keys and industry and lens_key_ok(industry) and industry != lens_mod.ADVISERS:
             keys = [industry]
-    if not keys:
-        return {**base, "status": "pick", "cards": []}
-    known = known_reader(lib, x_reader)
-    out = {**base, "describes": describes, "keys": keys, "known": known}
+    # what the team prepared and approved for a Prime reader shows even before their industries are known
+    team = {}
     if sub and sub.get("personal") and fid == pub:
         tn = await db.team_notes.find_one({"library_id": lib["id"], "flipbook_id": fid, "sid": sub["id"], "status": "published"}, {"_id": 0})
         if tn and tn.get("text"):
-            out["team_note"] = {"text": tn["text"], "by": tn.get("by_name", ""), "title": tn.get("by_title", ""), "at": tn.get("published_at", "")}
+            team["team_note"] = {"text": tn["text"], "by": tn.get("by_name", ""), "title": tn.get("by_title", ""), "at": tn.get("published_at", "")}
+        pp = await db.prepared.find_one({"library_id": lib["id"], "flipbook_id": fid, "sid": sub["id"], "status": "published"}, {"_id": 0})
+        if pp and pp.get("points"):
+            team["prepared"] = {"title": pp["title"], "intro": pp.get("intro", ""), "points": pp["points"], "by": pp.get("by_name", ""),
+                                "title_of": pp.get("by_title", ""), "at": pp.get("published_at", "")}
+    if ai_off:  # no cards this time, but an approved Prime piece still shows
+        return {**base, **team, "status": "off", "cards": []}
+    if not keys:
+        return {**base, **team, "status": "pick", "cards": []}
+    known = known_reader(lib, x_reader)
+    out = {**base, "describes": describes, "keys": keys, "known": known, **team}
     if sub and sub.get("personal") and fid == pub:
         got = await personal_get(lib, fid, sub, toc)
         if got and got["status"] == "preparing":
@@ -4386,14 +4488,14 @@ class PersonalCap(BaseModel):
 
 
 @api.get("/libraries/{lid}/personal")
-async def personal_status(lid: str, ohash: str = Depends(require_manager)):
+async def personal_status(lid: str, ohash: str = Depends(require_prime)):
     lib = await owned_library(lid, ohash)
     return {"cap": int(lib.get("personal_cap", PERSONAL_CAP)), "used": await personal_used(lid), "month": now_iso()[:7],
             "readers": await db.subscribers.count_documents({"library_id": lid, "personal": True})}
 
 
 @api.put("/libraries/{lid}/personal")
-async def personal_set_cap(lid: str, body: PersonalCap, ohash: str = Depends(require_manager)):
+async def personal_set_cap(lid: str, body: PersonalCap, ohash: str = Depends(require_prime)):
     await owned_library(lid, ohash)
     library_cache.clear()
 
@@ -4402,7 +4504,7 @@ async def personal_set_cap(lid: str, body: PersonalCap, ohash: str = Depends(req
 
 
 @api.put("/libraries/{lid}/subscribers/{sid}/personal")
-async def personal_switch(lid: str, sid: str, body: PersonalOn, ohash: str = Depends(require_manager)):
+async def personal_switch(lid: str, sid: str, body: PersonalOn, ohash: str = Depends(require_prime)):
     await owned_library(lid, ohash)
     res = await db.subscribers.update_one({"library_id": lid, "id": sid}, {"$set": {"personal": body.on, "updated_at": now_iso()}})
     if not res.matched_count:
@@ -4411,7 +4513,7 @@ async def personal_switch(lid: str, sid: str, body: PersonalOn, ohash: str = Dep
 
 
 @api.get("/libraries/{lid}/subscribers/{sid}/personal")
-async def personal_sets(lid: str, sid: str, ohash: str = Depends(require_manager)):
+async def personal_sets(lid: str, sid: str, ohash: str = Depends(require_prime)):
     lib = await owned_library(lid, ohash)
     labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
     sets = await db.lens_personal.find({"library_id": lid, "sid": sid}, {"_id": 0}).sort("made_at", -1).to_list(24)
@@ -4421,7 +4523,7 @@ async def personal_sets(lid: str, sid: str, ohash: str = Depends(require_manager
 
 
 @api.put("/libraries/{lid}/subscribers/{sid}/personal/{fid}/card")
-async def personal_card(lid: str, sid: str, fid: str, body: LensCard, ohash: str = Depends(require_manager)):
+async def personal_card(lid: str, sid: str, fid: str, body: LensCard, ohash: str = Depends(require_prime)):
     await owned_library(lid, ohash)
     where = {"library_id": lid, "flipbook_id": fid, "sid": sid}
     doc = await db.lens_personal.find_one(where, {"_id": 0})
@@ -4502,6 +4604,8 @@ async def next_issue_brief(lid: str, authorization: Optional[str] = Header(None)
     ohash = await require_owner(authorization)
     lib = await owned_library(lid, ohash)
     out = await brief_inputs(lib)
+    if not await prime_of(authorization):
+        out.pop("personal_readers", None)
     saved = await db.briefs.find_one({"library_id": lid}, {"_id": 0}) or {}
     return {**out, "themes": saved.get("themes", []), "themes_at": saved.get("made_at", ""), "can_draft": bool(lens_mod.key())}
 
@@ -4556,28 +4660,48 @@ def note_view(n: Optional[dict]) -> Optional[dict]:
 
 
 @api.get("/libraries/{lid}/notes")
-async def team_notes(lid: str, ohash: str = Depends(require_manager)):
+async def team_notes(lid: str, authorization: Optional[str] = Header(None)):
+    ohash, mine = await prime_gate(lid, authorization)
     lib = await owned_library(lid, ohash)
     pub = await public_fid_of(lib)
     item = next((i for i in lib.get("items", []) if i["flipbook_id"] == pub), None)
-    subs = await db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0}).to_list(200)
+    subs = [x for x in await db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0}).to_list(500) if mine is None or x["id"] in mine]
     notes = {n["sid"]: n async for n in db.team_notes.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0})} if pub else {}
+    preps = {n["sid"]: n async for n in db.prepared.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0})} if pub else {}
+    mats = {(m["scope"], m["key"]): material_view(m) async for m in db.material.find({"library_id": lid}, {"_id": 0, "texts": 0})}
     out = []
     for s in sorted(subs, key=lambda s: s.get("name", "").lower()):
-        out.append({"sid": s["id"], **reader_brief(s), "context": await note_context(lib, s, pub), "note": note_view(notes.get(s["id"]))})
-    return {"issue": issue_name(item) if item else "", "fid": pub, "readers": out, "can_draft": bool(lens_mod.key())}
+        out.append({"sid": s["id"], **reader_brief(s), "context": await note_context(lib, s, pub), "note": note_view(notes.get(s["id"])),
+                    "material": mats.get(("reader", s["id"])), "prepared": prepared_view(preps.get(s["id"]))})
+    used = sorted({i for s in subs for i in reader_keys(s)} | {k for (sc, k) in mats if sc == "industry"})
+    cycle = await prime_cycle(lid, pub) if pub else {}
+    team = await prime_colleagues(ohash)
+    names = {c["uid"]: c["name"] for c in team}
+    for x in out:
+        x["company_key"] = company_key(x.get("organisation", ""))
+        x["company"] = mats.get(("company", x["company_key"])) if x["company_key"] else None
+        x["company_shared_with"] = [y["name"] for y in out if y["sid"] != x["sid"] and x["company_key"] and company_key(y.get("organisation", "")) == x["company_key"]]
+        x["state"] = prime_state(x, bool([k for k in reader_keys(next(s for s in subs if s["id"] == x["sid"])) if mats.get(("industry", k))]))
+        x["owner_name"] = names.get((x.get("material") or {}).get("owner_uid"), "")
+        x["overdue"] = x["state"] in ("setup", "draft", "check") and _ago(cycle.get("started_at")) > PRIME_DUE_DAYS * 86400
+    return {"issue": issue_name(item) if item else "", "fid": pub, "readers": out, "can_draft": bool(lens_mod.key()),
+            "questions": [{"key": k, "q": q, "hint": h} for k, q, h in PROFILE_QS], "colleagues": team, "rules": CONFIDENTIAL_RULES,
+            "due": (datetime.fromisoformat(cycle["started_at"]) + timedelta(days=PRIME_DUE_DAYS)).isoformat() if cycle.get("started_at") else "",
+            "all_industries_for_setup": [i for i in personal.INDUSTRIES],
+            "industries": [{"key": k, "material": mats.get(("industry", k))} for k in used],
+            "all_industries": [i for i in personal.INDUSTRIES if i != "Other"] + [lens_mod.ADVISERS], "paid_ai": GEMINI_PAID}
 
 
 async def personal_reader(lid: str, sid: str) -> dict:
     sub = await db.subscribers.find_one({"library_id": lid, "id": sid}, {"_id": 0})
     if not sub or not sub.get("personal"):
-        raise HTTPException(status_code=404, detail="Notes are for Personal edition readers")
+        raise HTTPException(status_code=404, detail=f"Notes are for {PRIME} readers")
     return sub
 
 
 @api.post("/libraries/{lid}/notes/{sid}/draft")
 async def team_note_draft(lid: str, sid: str, authorization: Optional[str] = Header(None)):
-    ohash = await require_manager(authorization)
+    ohash, _ = await prime_gate(lid, authorization, sid)
     user, m = await caller(authorization)
     lib = await owned_library(lid, ohash)
     sub = await personal_reader(lid, sid)
@@ -4589,7 +4713,7 @@ async def team_note_draft(lid: str, sid: str, authorization: Optional[str] = Hea
     item = next(i for i in lib["items"] if i["flipbook_id"] == pub)
     ctx = await note_context(lib, sub, pub)
     text = await lens_mod.write_note(await firm_of(lib), issue_name(item), reader_brief(sub), ctx["asked"], ctx["read"] + ctx["cards"], ctx["commented"],
-                                     user.get("name", ""), m.get("title", ""))
+                                     user.get("name", ""), m.get("title", ""), knows=await material_for(lid, sub, files=False))
     if not text:
         raise HTTPException(status_code=503, detail="Couldn't draft a note just now. Write it by hand, or try again in a minute.")
     where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
@@ -4601,7 +4725,7 @@ async def team_note_draft(lid: str, sid: str, authorization: Optional[str] = Hea
 
 @api.put("/libraries/{lid}/notes/{sid}")
 async def team_note_save(lid: str, sid: str, body: NoteIn, authorization: Optional[str] = Header(None)):
-    ohash = await require_manager(authorization)
+    ohash, _ = await prime_gate(lid, authorization, sid, approve=body.publish)
     user, m = await caller(authorization)
     lib = await owned_library(lid, ohash)
     await personal_reader(lid, sid)
@@ -4618,6 +4742,514 @@ async def team_note_save(lid: str, sid: str, body: NoteIn, authorization: Option
         upd["published_at"] = now_iso()
     await db.team_notes.update_one(where, {"$set": upd, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
     return {"note": note_view(await db.team_notes.find_one(where, {"_id": 0}))}
+
+
+# ---------------------------------------------------------------- team material (Personal edition)
+# The communique team writes a few lines about a Personal edition reader's business, and can
+# upload papers about it (a note on the business model, an industry primer), either for one
+# reader or for a whole industry. From that material and this month's issue a colleague drafts
+# a "Prepared for you" piece, edits it and approves it before it shows in the reader's space.
+# The same lines also steer that reader's personal cards and the team note.
+GEMINI_PAID = os.environ.get("GEMINI_PAID", "").strip() == "1"
+MATERIAL_TYPES = {"application/pdf": "pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+                  "text/plain": "txt", "text/markdown": "md"}
+MAX_MATERIAL = 10 * 1024 * 1024
+MATERIAL_FILES = 6
+MATERIAL_CHARS = 40000
+
+
+class MaterialIn(BaseModel):
+    about: Optional[str] = Field(None, max_length=3000)
+    profile: Optional[Dict[str, str]] = None
+    owner_uid: Optional[str] = None
+    confirmed: bool = False  # the colleague confirms nothing confidential is in what they save (CONFIDENTIAL_RULES)
+
+
+# What may and may not go into a Prime client's material. Shown beside the form and the upload, and
+# confirmed by the colleague each time they save; the approver confirms it again for the piece.
+CONFIDENTIAL_RULES = {
+    "ok": ["Public facts: what the business does, where it operates, its sector, listed results and news",
+           "General lines in your own words: the kind of transactions it has, the roles of the people reading"],
+    "never": ["Working papers, accounts or figures that aren't public", "Notices, assessments, disputes or litigation",
+              "Deals, restructurings or plans told to us in confidence", "Anything a client asked us to keep private"],
+}
+
+
+# The guided profile the team fills once for each Prime client. Short answers, in the team's own
+# words; together they are what every month's piece is built from. "never" is kept out of drafts.
+PROFILE_QS = [
+    ("earns", "How does the business earn?", "What it sells or does, to whom, and roughly how big it is. Public facts only."),
+    ("operates", "Where does it operate, and where do goods or money cross borders?", "States, sites, exports, imports, foreign group companies, services bought from abroad."),
+    ("decides", "What does this reader decide or answer for?", "Their role in the firm's words: tax, treasury, compliance, the board."),
+    ("watching", "What kind of updates matter most to them?", "Areas to watch, in general terms: GST on exports, TDS on contractors, related party rules."),
+    ("knows", "What do they already know well?", "So the piece skips basics they would find obvious."),
+    ("discussed", "What did we last discuss with them?", "A recent meeting, query or project, in a line or two."),
+    ("never", "What should we never mention?", "Confidential matters, sensitive names, topics to avoid. Used only to keep them out."),
+]
+PROFILE_KEYS = [k for k, _, _ in PROFILE_QS]
+# answered once per company and shared by everyone there (a CFO and a head of tax at the same firm);
+# the rest is answered for each person
+COMPANY_KEYS = ("earns", "operates")
+
+
+COMPANY_TAILS = re.compile(r"(?:\s+(?:ltd|limited|pvt|private|llp|inc|incorporated|plc|corp|corporation|co|company))+$")
+
+
+def company_key(org: str) -> str:
+    """Harbour Lane Foods, Harbour Lane Foods Ltd and Harbour Lane Foods Private Limited are one company."""
+    k = re.sub(r"[^a-z0-9]+", " ", (org or "").lower()).strip()
+    k = COMPANY_TAILS.sub("", " " + k).strip() or k
+    return k[:80]
+PROFILE_NEEDED = ("earns", "decides")  # without these two a draft is too thin to be personal
+PRIME_DUE_DAYS = 5  # pieces still unapproved this many days after an issue comes out are overdue
+
+
+class PrepPoint(BaseModel):
+    head: str = Field("", max_length=160)
+    body: str = Field("", max_length=900)
+    page: Optional[int] = None
+
+
+class PreparedIn(BaseModel):
+    title: str = Field("", max_length=160)
+    intro: str = Field("", max_length=600)
+    points: List[PrepPoint] = Field(default_factory=list, max_length=6)
+    publish: bool = False
+    nothing_confidential: bool = False  # the approver confirms the piece reveals nothing told to the firm in confidence
+
+
+def reader_keys(sub: dict) -> List[str]:
+    if describes_of(sub) == "adviser":
+        return [lens_mod.ADVISERS]
+    return [i for i in personal.industries_of(sub) if i != "Other"][:personal.MAX_INDUSTRIES]
+
+
+def material_view(m: Optional[dict]) -> Optional[dict]:
+    if not m:
+        return None
+    return {"about": m.get("about", ""), "files": [{k: f.get(k) for k in ("id", "name", "size", "chars", "at")} for f in m.get("files", [])],
+            "profile": {k: (m.get("profile") or {}).get(k, "") for k in PROFILE_KEYS}, "owner_uid": m.get("owner_uid", ""),
+            "by_name": m.get("by_name", ""), "updated_at": m.get("updated_at", "")}
+
+
+PRIVATE_KEYS = ("never", "discussed")  # kept out of anything that shows without a colleague's approval
+
+
+async def material_for(lid: str, sub: dict, files: bool = True, private: bool = True) -> str:
+    """Everything the team has supplied for this reader, their own first, then their industries'.
+    private=False leaves out the "never mention" list and what was last discussed with them, for prompts
+    (the personal cards) that show without a colleague's approval."""
+    ck = company_key(sub.get("organisation", ""))
+    keys = [("reader", sub["id"])] + ([("company", ck)] if ck else []) + [("industry", k) for k in reader_keys(sub)]
+    parts = []
+    for scope, k in keys:
+        m = await db.material.find_one({"library_id": lid, "scope": scope, "key": k}, {"_id": 0})
+        if not m:
+            continue
+        label = {"reader": "ABOUT THIS READER", "company": "ABOUT THEIR COMPANY"}.get(scope, f"ABOUT {k.upper()}")
+        prof = m.get("profile") or {}
+        answers = [f"- {q}: {prof[key]}" for key, q, _ in PROFILE_QS if key != "never" and prof.get(key) and (private or key not in PRIVATE_KEYS)]
+        if answers:
+            parts.append("CLIENT PROFILE (team's own words)\n" + "\n".join(answers))
+        if private and prof.get("never"):
+            parts.append(f"NEVER MENTION (keep every one of these out of the piece)\n{prof['never']}")
+        if m.get("about"):
+            parts.append(f"{label} (team's own words)\n{m['about']}")
+        if files:
+            for f in m.get("files", []):
+                t = (m.get("texts") or {}).get(f["id"], "")
+                if t:
+                    parts.append(f"{label} (from {f['name']})\n{t}")
+    return "\n\n".join(parts)
+
+
+def material_text(data: bytes, ext: str) -> str:
+    if ext == "pdf":
+        import pymupdf
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            text = "\n".join(pg.get_text() for pg in doc)
+    elif ext == "docx":
+        import zipfile
+        import xml.etree.ElementTree as ET
+        from io import BytesIO
+        with zipfile.ZipFile(BytesIO(data)) as z:
+            root = ET.fromstring(z.read("word/document.xml"))
+        w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        text = "\n".join("".join(t.text or "" for t in para.iter(w + "t")) for para in root.iter(w + "p"))
+    else:
+        text = data.decode("utf-8", errors="replace")
+    text = re.sub(r"[ \t]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()[:MATERIAL_CHARS]
+
+
+async def material_scope(lid: str, scope: str, key: str) -> None:
+    if scope == "reader":
+        await personal_reader(lid, key)
+    elif scope == "company":
+        if not key or not [x async for x in db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0, "organisation": 1})
+                           if company_key(x.get("organisation", "")) == key]:
+            raise HTTPException(status_code=404, detail=f"Set the company of a {PRIME} reader first")
+    elif scope != "industry" or not lens_key_ok(key):
+        raise HTTPException(status_code=404, detail=f"Pick a {PRIME} reader or an industry")
+
+
+async def material_touched(lid: str, scope: str, key: str) -> None:
+    """New material: that reader's (or that industry's readers') personal cards are written again."""
+    if scope == "reader":
+        sids = [key]
+    elif scope == "company":
+        sids = [s["id"] async for s in db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0}) if company_key(s.get("organisation", "")) == key]
+    else:
+        sids = [s["id"] async for s in db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0}) if key in reader_keys(s)]
+    if sids:
+        await db.lens_personal.update_many({"library_id": lid, "sid": {"$in": sids}}, {"$set": {"toc_hash": ""}})
+
+
+async def material_save(lid: str, scope: str, key: str, user: dict, upd: dict) -> dict:
+    where = {"library_id": lid, "scope": scope, "key": key}
+    await db.material.update_one(where, {**upd, "$set": {**upd.get("$set", {}), "updated_at": now_iso(), "by_name": user.get("name", "")},
+                                         "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    await material_touched(lid, scope, key)
+    return material_view(await db.material.find_one(where, {"_id": 0, "texts": 0}))
+
+
+@api.put("/libraries/{lid}/material/{scope}/{key}")
+async def material_put(lid: str, scope: str, key: str, body: MaterialIn, authorization: Optional[str] = Header(None)):
+    ohash, mine = await prime_gate(lid, authorization, approve=body.owner_uid is not None, **prime_gate_for(scope, key))
+    user, _ = await caller(authorization)
+    await owned_library(lid, ohash)
+    await material_scope(lid, scope, key)
+    upd = {}
+    if (body.about is not None or body.profile is not None) and not body.confirmed:
+        raise HTTPException(status_code=400, detail="Confirm that nothing confidential is in it before saving")
+    if body.about is not None or body.profile is not None:
+        upd.update({"confirmed_by": user.get("name", ""), "confirmed_at": now_iso()})
+    if body.about is not None:
+        upd["about"] = body.about.strip()
+    if body.profile is not None:
+        # only the answers sent are changed: a form that didn't load the company's answers can't wipe them
+        upd.update({f"profile.{k}": str(v or "").strip()[:600] for k, v in body.profile.items() if k in PROFILE_KEYS})
+    if body.owner_uid is not None and scope == "reader":
+        if body.owner_uid and body.owner_uid not in {c["uid"] for c in await prime_colleagues(ohash)}:
+            raise HTTPException(status_code=400, detail="Pick a colleague from your team")
+        upd["owner_uid"] = body.owner_uid
+    return {"material": await material_save(lid, scope, key, user, {"$set": upd})}
+
+
+@api.post("/libraries/{lid}/material/{scope}/{key}/files")
+async def material_upload(lid: str, scope: str, key: str, file: UploadFile = File(...), confirmed: str = Form(""), authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, **prime_gate_for(scope, key))
+    if confirmed != "1":
+        raise HTTPException(status_code=400, detail="Confirm that nothing confidential is in the file before uploading")
+    user, _ = await caller(authorization)
+    await owned_library(lid, ohash)
+    await material_scope(lid, scope, key)
+    name = (file.filename or "").strip()[:120]
+    ext = MATERIAL_TYPES.get((file.content_type or "").lower()) or {"pdf": "pdf", "docx": "docx", "txt": "txt", "md": "md"}.get(name.rsplit(".", 1)[-1].lower())
+    if not ext:
+        raise HTTPException(status_code=400, detail="Upload a PDF, a Word file (.docx) or a text file")
+    cur = await db.material.find_one({"library_id": lid, "scope": scope, "key": key}, {"_id": 0, "files": 1}) or {}
+    if len(cur.get("files", [])) >= MATERIAL_FILES:
+        raise HTTPException(status_code=400, detail=f"Up to {MATERIAL_FILES} files each. Remove one first.")
+    data = await file.read()
+    if len(data) > MAX_MATERIAL:
+        raise HTTPException(status_code=413, detail="File too large (max 10 MB)")
+    if (ext == "pdf" and not data.startswith(b"%PDF")) or (ext == "docx" and not data.startswith(b"PK")):
+        raise HTTPException(status_code=400, detail="The file content doesn't match its type")
+    try:
+        text = await asyncio.to_thread(material_text, data, ext)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Couldn't read that file. Try saving it as PDF.")
+    if len(text) < 40:
+        raise HTTPException(status_code=400, detail="There's no readable text in that file. A scanned PDF needs to be typed text first.")
+    ctype = {"pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}.get(ext, "text/plain")
+    path = await store_file(data, ctype, ext, "material", ohash, name, private=True)
+    fid = uuid.uuid4().hex[:12]
+    entry = {"id": fid, "name": name or f"file.{ext}", "size": len(data), "chars": len(text), "path": path, "at": now_iso()}
+    return {"material": await material_save(lid, scope, key, user, {"$push": {"files": entry}, "$set": {f"texts.{fid}": text}})}
+
+
+@api.delete("/libraries/{lid}/material/{scope}/{key}/files/{fid}")
+async def material_unfile(lid: str, scope: str, key: str, fid: str, authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, **prime_gate_for(scope, key))
+    user, _ = await caller(authorization)
+    await owned_library(lid, ohash)
+    await material_scope(lid, scope, key)
+    cur = await db.material.find_one({"library_id": lid, "scope": scope, "key": key}, {"_id": 0, "files": 1}) or {}
+    gone = next((f for f in cur.get("files", []) if f["id"] == fid), None)
+    if not gone:
+        raise HTTPException(status_code=404, detail="File not found")
+    await drop_stored([gone["path"]])
+    return {"material": await material_save(lid, scope, key, user, {"$pull": {"files": {"id": fid}}, "$unset": {f"texts.{fid}": ""}})}
+
+
+# Who does Prime work. Any colleague, partner to executive, can be the one responsible for a client
+# and gets that client's reminders. PRIME_TEAM_ACCESS decides whether a colleague below Manager may
+# also open and prepare the clients mapped to them (approval always stays with the owner, Managers and
+# Senior leadership). Off: for now only the colleagues chosen on the Team page see Prime (sees_prime).
+PRIME_TEAM_ACCESS = os.environ.get("PRIME_TEAM_ACCESS", "").strip() == "1"
+
+
+def can_approve(m: dict) -> bool:
+    return m.get("role") == "owner" or m.get("level") in ("manager", "partner")
+
+
+def prime_gate_for(scope: str, key: str) -> dict:
+    """What a mapped colleague must look after to touch this material: the client, or a client at that company."""
+    return {"sid": key} if scope == "reader" else {"company": key} if scope == "company" else {"sid": ""}
+
+
+async def prime_gate(lid: str, authorization: Optional[str], sid: Optional[str] = None, approve: bool = False, company: Optional[str] = None) -> tuple:
+    """(workspace, mine): mine is None for someone who sees every reader, else the Prime clients mapped to
+    this colleague. Approving, industry material and assigning colleagues stay with those who see readers."""
+    claims, m = await member_of(authorization)
+    ohash = ws_owner(claims["ws"])
+    if await sees_prime(m):
+        return ohash, None
+    if approve:
+        raise HTTPException(status_code=403, detail="Only the colleagues chosen on the Team page approve Prime pieces.")
+    if not PRIME_TEAM_ACCESS:
+        raise HTTPException(status_code=403, detail="Only the colleagues chosen on the Team page see Prime.")
+    mine = {x["key"] async for x in db.material.find({"library_id": lid, "scope": "reader", "owner_uid": claims["uid"]}, {"_id": 0, "key": 1})}
+    if sid is not None and sid not in mine:
+        raise HTTPException(status_code=403, detail="This client is looked after by another colleague.")
+    if company is not None and not [x async for x in db.subscribers.find({"library_id": lid, "id": {"$in": list(mine)}}, {"_id": 0, "organisation": 1})
+                                    if company_key(x.get("organisation", "")) == company]:
+        raise HTTPException(status_code=403, detail="None of the clients you look after is at this company.")
+    return ohash, mine
+
+
+async def prime_colleagues(ohash: str) -> List[dict]:
+    """Every colleague in the workspace, and whether they can open Prime work today."""
+    ws = ohash[3:]
+    out = []
+    async for m in db.members.find({"workspace_id": ws}, {"_id": 0}):
+        u = await db.users.find_one({"id": m["user_id"]}, {"_id": 0, "name": 1})
+        ok = await sees_prime(m)
+        out.append({"uid": m["user_id"], "name": (u or {}).get("name", ""), "title": m.get("title", ""),
+                    "approves": ok, "can_open": ok or PRIME_TEAM_ACCESS})
+    return sorted(out, key=lambda c: c["name"].lower())
+
+
+async def prime_cycle(lid: str, fid: str) -> dict:
+    """When an issue first came out for Prime work: the clock for 'overdue' starts there."""
+    cur = await db.prime_cycles.find_one({"library_id": lid, "flipbook_id": fid}, {"_id": 0})
+    if cur:
+        return cur
+    doc = {"library_id": lid, "flipbook_id": fid, "started_at": now_iso()}
+    await db.prime_cycles.update_one({"library_id": lid, "flipbook_id": fid}, {"$setOnInsert": doc}, upsert=True)
+    return await db.prime_cycles.find_one({"library_id": lid, "flipbook_id": fid}, {"_id": 0}) or doc
+
+
+def profile_ready(m: Optional[dict], company: Optional[dict] = None) -> bool:
+    prof = {**((company or {}).get("profile") or {}), **{k: v for k, v in ((m or {}).get("profile") or {}).items() if v}}
+    return all(prof.get(k) for k in PROFILE_NEEDED) or bool((m or {}).get("files")) or bool((company or {}).get("files"))
+
+
+def prime_state(row: dict, industry_material: bool) -> str:
+    """setup: the profile is too thin to draft from; draft: ready for this month's draft; check: a draft waits
+    for a colleague; shown: approved and in their space; seen: they opened it."""
+    p = row.get("prepared") or {}
+    if p.get("status") == "published":
+        return "seen" if p.get("seen_at") else "shown"
+    if p.get("status") == "draft":
+        return "check"
+    return "draft" if profile_ready(row.get("material"), row.get("company")) or industry_material else "setup"
+
+
+class PrimeSetup(BaseModel):
+    organisation: Optional[str] = Field(None, max_length=120)
+    designation: Optional[str] = Field(None, max_length=120)
+    industries: Optional[List[str]] = None
+    describes: Optional[Literal["one", "group", "adviser"]] = None
+
+
+@api.put("/libraries/{lid}/prime/{sid}/reader")
+async def prime_reader_setup(lid: str, sid: str, body: PrimeSetup, authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, sid)
+    """The team fills in what a quick sign-up left out: company, role and industries."""
+    await owned_library(lid, ohash)
+    await personal_reader(lid, sid)
+    upd = {}
+    if body.organisation is not None:
+        upd["organisation"] = body.organisation.strip()
+    if body.designation is not None:
+        upd["designation"] = body.designation.strip()
+    if body.industries is not None:
+        inds = [i for i in dict.fromkeys(body.industries) if i in personal.INDUSTRIES][:personal.MAX_INDUSTRIES]
+        upd["industries"] = inds
+        if inds:
+            upd["industry"] = inds[0]
+    if body.describes is not None:
+        upd["describes"] = body.describes
+    if upd:
+        await db.subscribers.update_one({"library_id": lid, "id": sid}, {"$set": {**upd, "updated_at": now_iso()}})
+    sub = await db.subscribers.find_one({"library_id": lid, "id": sid}, {"_id": 0})
+    return {"reader": reader_brief(sub)}
+
+
+class DraftWaitingIn(BaseModel):
+    skip: List[str] = Field(default_factory=list, max_length=500)  # clients that already failed in this run
+
+
+@api.post("/libraries/{lid}/prepared/draft-waiting")
+async def prepared_draft_waiting(lid: str, body: Optional[DraftWaitingIn] = None, authorization: Optional[str] = Header(None)):
+    """Drafts, a few at a time, every Prime client whose profile is ready and who has nothing for this issue yet.
+    The screen calls again while some are left, passing the ones that failed so the next ones get their turn."""
+    skip = set((body.skip if body else []) or [])
+    ohash, mine = await prime_gate(lid, authorization)
+    lib = await owned_library(lid, ohash)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    have = {p["sid"] async for p in db.prepared.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0, "sid": 1})}
+    todo = []
+    async for sub in db.subscribers.find({"library_id": lid, "personal": True}, {"_id": 0}):
+        if sub["id"] not in have and sub["id"] not in skip and (mine is None or sub["id"] in mine) and (await material_for(lid, sub)).strip():
+            todo.append(sub)
+    done, failed, stop = [], [], False
+    for sub in todo[:3]:
+        try:
+            await prepared_draft(lid, sub["id"], authorization)
+            done.append(sub["id"])
+        except HTTPException as e:
+            failed.append({"sid": sub["id"], "name": sub.get("name", ""), "why": str(e.detail)})
+            if e.status_code == 429:
+                stop = True  # the AI allowance is used up: trying the rest now would fail the same way
+                break
+    return {"done": done, "failed": failed, "stop": stop, "left": max(0, len(todo) - len(done) - len(failed))}
+
+
+@api.post("/public/libraries/{slug}/prepared/seen")
+async def prepared_seen(slug: str, x_reader: Optional[str] = Header(None)):
+    """A Prime client opened their piece: the team sees it in the Prime list."""
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "items": 1})
+    rd = read_reader(x_reader)
+    if not lib or not rd or rd.get("lib") != lib["id"]:
+        return {"ok": False}
+    pub = await public_fid_of(lib)
+    where = {"library_id": lib["id"], "flipbook_id": pub, "sid": rd["sid"], "status": "published"}
+    cur = await db.prepared.find_one(where, {"_id": 0, "seen_at": 1})
+    if cur is None:
+        return {"ok": False}
+    await db.prepared.update_one(where, {"$inc": {"opens": 1}, "$set": {"last_seen": now_iso(), **({} if cur.get("seen_at") else {"seen_at": now_iso()})}})
+    return {"ok": True}
+
+
+async def check_prime(lib: dict) -> None:
+    """When an issue is out, each colleague looking after Prime clients hears it once on the bell, and again
+    if their pieces are still unapproved when they fall due."""
+    pub = await public_fid_of(lib)
+    if not pub:
+        return
+    subs = await db.subscribers.find({"library_id": lib["id"], "personal": True}, {"_id": 0, "id": 1, "name": 1}).to_list(500)
+    if not subs:
+        return
+    cycle = await prime_cycle(lib["id"], pub)
+    ws = lib["owner_hash"][3:]
+    done = {p["sid"] async for p in db.prepared.find({"library_id": lib["id"], "flipbook_id": pub, "status": "published"}, {"_id": 0, "sid": 1})}
+    owners = {m["key"]: m.get("owner_uid") async for m in db.material.find({"library_id": lib["id"], "scope": "reader"}, {"_id": 0, "key": 1, "owner_uid": 1})}
+    # only colleagues who may open Prime hear about it: a mapped colleague only once team access is on
+    viewers = [x["user_id"] async for x in db.members.find({"workspace_id": ws}, {"_id": 0}) if await sees_prime(x)]
+    by: Dict[str, list] = {}
+    for sub in subs:
+        if sub["id"] in done:
+            continue
+        mapped = owners.get(sub["id"])
+        for uid in ([mapped] if mapped and (PRIME_TEAM_ACCESS or mapped in viewers) else viewers):
+            by.setdefault(uid, []).append(sub.get("name") or "A client")
+    item = next((i for i in lib.get("items", []) if i["flipbook_id"] == pub), {})
+    issue = issue_name(item) if item else "the new issue"
+    url = f"/libraries/{lib['id']}?tab=next&part=prime"
+    late = _ago(cycle.get("started_at")) > PRIME_DUE_DAYS * 86400
+    for uid, names in by.items():
+        n = len(names)
+        who = ", ".join(names[:4]) + (f" and {n - 4} more" if n > 4 else "")
+        if late:
+            await tell(ws, [uid], "prime-late", f"{pub}:{uid}", f"{n} Prime {'piece is' if n == 1 else 'pieces are'} overdue for {issue}", who, url, lib["id"])
+        else:
+            await tell(ws, [uid], "prime", f"{pub}:{uid}", f"{issue} is out: {n} Prime {'piece' if n == 1 else 'pieces'} to prepare", who, url, lib["id"])
+
+
+def prepared_view(n: Optional[dict]) -> Optional[dict]:
+    if not n:
+        return None
+    return {k: n.get(k, "") for k in ("title", "intro", "points", "status", "by_name", "by_title", "updated_at", "published_at", "sources", "seen_at", "opens")}
+
+
+@api.post("/libraries/{lid}/prepared/{sid}/draft")
+async def prepared_draft(lid: str, sid: str, authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, sid)
+    await caller(authorization)
+    lib = await owned_library(lid, ohash)
+    sub = await personal_reader(lid, sid)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    material = await material_for(lid, sub)
+    if not material.strip():
+        raise HTTPException(status_code=400, detail="Add a few lines about their business, or upload a file, first. The piece is built from your material.")
+    if await over_limit(f"prep:{lid}", 60, 86400):
+        raise HTTPException(status_code=429, detail="That's enough drafts for today. Edit the last one, or try again tomorrow.")
+    item = next(i for i in lib["items"] if i["flipbook_id"] == pub)
+    pages = "\n\n".join([f"[PAGE {p['page'] + 1}]\n{clean_page_text(p['text'])[:5000]}"
+                          async for p in db.pagetext.find({"flipbook_id": pub}, {"_id": 0}).sort("page", 1) if len(p.get("text", "")) > 60])
+    ctx = await note_context(lib, sub, pub)
+    out = await lens_mod.write_prepared(await firm_of(lib), issue_name(item), reader_brief(sub), material, pages, ctx["asked"], ctx["read"])
+    if not out:
+        raise HTTPException(status_code=503, detail="No draft passed our checks (only your material and the issue, nothing that reads as selling). "
+                                                    "Add a line or two to the profile and try once more, or write it by hand.")
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    cur = await db.prepared.find_one(where, {"_id": 0}) or {}
+    ck = company_key(sub.get("organisation", ""))
+    ors = [{"scope": "reader", "key": sid}, {"scope": "industry", "key": {"$in": reader_keys(sub)}}] + ([{"scope": "company", "key": ck}] if ck else [])
+    mats = [m async for m in db.material.find({"library_id": lid, "$or": ors}, {"_id": 0, "files.name": 1, "about": 1, "profile": 1, "scope": 1, "key": 1})]
+    order = {"reader": 0, "company": 1, "industry": 2}
+    mats.sort(key=lambda m: order.get(m["scope"], 3))
+    sources = []
+    for m in mats:
+        prof = any(v for k, v in (m.get("profile") or {}).items() if k != "never" and v)
+        if m["scope"] == "reader":
+            sources += (["Client profile"] if prof else []) + (["Your lines"] if m.get("about") else [])
+        elif m["scope"] == "company":
+            sources += [f"Company profile ({sub.get('organisation') or ck})"] if prof or m.get("about") else []
+        elif m.get("about"):
+            sources.append(f"{m['key']} lines")
+    sources += [f["name"] for m in mats for f in m.get("files", [])]
+    upd = {"drafted": out, "updated_at": now_iso(), "sources": sources}
+    if cur.get("status") != "published":
+        upd.update({**out, "status": "draft"})
+    await db.prepared.update_one(where, {"$set": upd, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"prepared": prepared_view(await db.prepared.find_one(where, {"_id": 0})), "draft": out}
+
+
+@api.put("/libraries/{lid}/prepared/{sid}")
+async def prepared_save(lid: str, sid: str, body: PreparedIn, authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, sid, approve=body.publish)
+    user, m = await caller(authorization)
+    lib = await owned_library(lid, ohash)
+    await personal_reader(lid, sid)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    points = [{"head": p.head.strip(), "body": p.body.strip(), "page": p.page if p.page and p.page > 0 else None} for p in body.points if p.head.strip() or p.body.strip()]
+    title, intro = body.title.strip(), body.intro.strip()
+    if body.publish and (not title or not points):
+        raise HTTPException(status_code=400, detail="It needs a title and at least one point before it can be shown")
+    if body.publish and not body.nothing_confidential:
+        raise HTTPException(status_code=400, detail="Confirm that the piece reveals nothing the client told us in confidence")
+    if body.publish:
+        said = " ".join([title, intro] + [p["head"] + " " + p["body"] for p in points])
+        hit = lens_mod.SALES.search(said)
+        if hit:
+            raise HTTPException(status_code=400, detail=f"\"{hit.group(0)}\" reads as selling. Reword it before showing it.")
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    upd = {"title": title, "intro": intro, "points": points, "updated_at": now_iso(), "by_uid": user["id"], "by_name": user.get("name", ""),
+           "by_title": m.get("title", ""), "status": "published" if body.publish else "draft"}
+    if body.publish:
+        upd["published_at"] = now_iso()
+    await db.prepared.update_one(where, {"$set": upd, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"prepared": prepared_view(await db.prepared.find_one(where, {"_id": 0}))}
 
 
 # ---------------------------------------------------------------- audio briefings
@@ -4994,6 +5626,16 @@ def clean_chapters(rows: list, duration: float) -> list:
     if duration:
         out = [c for c in out if c["start"] < duration]
     return out[:24]
+
+
+async def drop_stored(paths: List[str]) -> None:
+    """Removes files from storage for good, not only from the list: used for a client's material."""
+    for path in paths:
+        try:
+            await asyncio.to_thread(store.delete_object, Bucket=S3_BUCKET, Key=path)
+        except Exception as e:
+            logger.warning("Couldn't delete %s from storage: %s", path, e)
+        await db.files.update_one({"storage_path": path}, {"$set": {"is_deleted": True}})
 
 
 async def drop_old_audio(old: str, new: str) -> None:

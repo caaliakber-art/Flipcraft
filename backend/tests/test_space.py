@@ -64,6 +64,7 @@ def test_space(monkeypatch):
     monkeypatch.setattr(lens, "write_cards", fake)
     monkeypatch.setattr(lens, "key", lambda: "k")
     server.app.dependency_overrides[server.require_manager] = lambda: "ws:1"
+    server.app.dependency_overrides[server.require_prime] = lambda: "ws:1"
     c = TestClient(server.app)
 
     def space(tok=None, **params):

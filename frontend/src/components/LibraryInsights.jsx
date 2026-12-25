@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { RemoveQuestion } from "./RemoveQuestion";
 import { api, copyText, errMsg, teamInvite } from "../lib/api";
+import { PRIME, SDUER, STANDARD } from "../lib/prime";
+import { useAuth } from "../lib/auth";
 
 const CHANNEL_NAMES = { linkedin: "LinkedIn", whatsapp: "WhatsApp", email: "Email", copy: "Copied link", share: "Phone share menu", website: "Your website", search: "Search engines", x: "X (Twitter)", facebook: "Facebook", direct: "Direct or bookmarked", other: "Other" };
 const fmtTime = (s) => (!s ? "0s" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
@@ -170,11 +172,11 @@ function PersonalMeter({ id, stamp }) {
     <div className="rounded-xl border border-white/10 p-3 space-y-2" data-testid="personal-meter">
       <div className="flex flex-wrap items-center gap-2">
         <Sparkles className="w-4 h-4 text-sky-300" />
-        <span className="text-sm font-medium">Personal edition</span>
+        <span className="text-sm font-medium">{PRIME}</span>
         <span className="text-xs text-slate-400">{st.readers} {st.readers === 1 ? "reader has" : "readers have"} it switched on</span>
         <span className="ml-auto flex items-center gap-2 text-sm text-slate-300">
           Monthly limit
-          <input value={cap} onChange={(e) => setCap(e.target.value.replace(/[^0-9]/g, ""))} className="w-16 h-8 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label="Personal editions a month" data-testid="personal-cap" />
+          <input value={cap} onChange={(e) => setCap(e.target.value.replace(/[^0-9]/g, ""))} className="w-16 h-8 rounded-md bg-black/30 border border-white/10 px-2 text-sm" aria-label={`${PRIME} spaces written a month`} data-testid="personal-cap" />
           <Button size="sm" variant="secondary" onClick={save} disabled={cap === String(st.cap)}>Save</Button>
         </span>
       </div>
@@ -232,10 +234,21 @@ function PersonalCards({ id, sid }) {
 const norm = (s) => (s || "").toLowerCase().replace(/[^a-z]/g, "");
 const lastSeen = (x) => x.reads?.[0]?.last || x.updated_at || x.created_at;
 const indsOf = (x) => (x.industries?.length ? x.industries : x.industry ? [x.industry] : []);
+// The reader's group, worked out by the server (reader_group): the same four that decide how a reader's own
+// profile looks. Shown only to the team.
+const GROUP = {
+  leader: ["Leadership", "bg-white/90 text-slate-900"],
+  prime: [PRIME, "bg-[#c79a3f]/20 text-[#f0d48c]"],
+  colleague: [SDUER, "bg-sky-400/15 text-sky-200"],
+  client: [STANDARD, "bg-white/5 text-slate-400"],
+};
 const FILTERS = [
   ["all", "Everyone", () => true],
+  ["leader", "Leadership", (x) => x.group === "leader"],
+  ["colleague", `${SDUER}s`, (x) => x.group === "colleague"],
+  ["client", STANDARD, (x) => x.group === "client"],
   ["registered", "Registered", (x) => x.has_password],
-  ["personal", "Personal edition", (x) => x.personal],
+  ["personal", PRIME, (x) => x.personal],
   ["asked", "Asked questions", (x) => (x.asked?.length || 0) + (x.transcript?.length || 0) > 0],
   ["talk", "Want a conversation", (x) => x.source === "ask" || x.wants_credentials],
   ["dupes", "Possible duplicates", (x, d) => d.has(x.id)],
@@ -305,6 +318,7 @@ function Responds({ x, can, busy, onSet }) {
 }
 
 export function Subscribers({ id, title, slug = "", start = "" }) {
+  const prime = !!useAuth()?.account?.user?.sees_prime; // only colleagues chosen on the Team page see who is Prime
   const [rows, setList] = useState(null);
   const [team, setTeam] = useState({ members: [], can_manage: false });
   const [giving, setGiving] = useState(""); // the reader whose switch is being saved
@@ -337,7 +351,7 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
   };
   const setPersonal = async (sid, on) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, personal: on } : x)));
-    try { await api.put(`/libraries/${id}/subscribers/${sid}/personal`, { on }); setStamp((n) => n + 1); toast.success(on ? "Personal edition on. Their next visit is written to them." : "Personal edition off. They'll see the standard space."); }
+    try { await api.put(`/libraries/${id}/subscribers/${sid}/personal`, { on }); setStamp((n) => n + 1); toast.success(on ? `${PRIME} on. Their next visit is written to them.` : `${PRIME} off. They'll see the standard space.`); }
     catch (e) { toast.error(errMsg(e)); load(); }
   };
   const remove = async (sid) => {
@@ -348,7 +362,7 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
     catch (e) { toast.error(errMsg(e)); }
   };
   const exportCsv = () => {
-    const cols = ["name", "email", "organisation", "industry", "industries", "describes", "personal", "phone", "interests", "follows", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
+    const cols = ["name", "email", "organisation", "industry", "industries", "describes", ...(prime ? ["personal"] : []), "phone", "interests", "follows", "wants_credentials", "source", "newsletter", "reads", "message", "transcript", "status", "created_at"];
     const flat = (v) => (Array.isArray(v) ? v.map((t) => (t && typeof t === "object" ? (t.q ? `Q: ${t.q} A: ${t.a}` : `${t.label} (${t.opens || 0} opens${t.downloads ? `, ${t.downloads} downloads` : ""})`) : t)).join("; ") : v ?? "");
     const esc = (v) => `"${String(flat(v)).replace(/"/g, '""')}"`;
     const csv = [cols.join(","), ...list.map((x) => cols.map((c) => esc(x[c])).join(","))].join("\n");
@@ -370,6 +384,8 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
     (Array.isArray(list) ? list : []).forEach((x) => { const k = norm(x.name); if (k.length > 2) (by[k] = by[k] || []).push(x.id); });
     return new Set(Object.values(by).filter((ids) => ids.length > 1).flat());
   }, [list]);
+  const cols = prime ? "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_64px_112px]" : "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_112px]";
+  const mdCols = prime ? "md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_64px_112px]" : "md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_112px]";
   const counts = useMemo(() => Object.fromEntries(FILTERS.map(([k, , f]) => [k, (Array.isArray(list) ? list : []).filter((x) => f(x, dupes)).length])), [list, dupes]);
   const shown = useMemo(() => {
     let l = (Array.isArray(list) ? list : []).filter((x) => FILTERS.find(([k]) => k === filter)[2](x, dupes));
@@ -396,7 +412,7 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
           </div>
         </div>
       )}
-      {list.length > 0 && <PersonalMeter id={id} stamp={stamp} />}
+      {prime && list.length > 0 && <PersonalMeter id={id} stamp={stamp} />}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -417,7 +433,7 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
         <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}><Download className="w-4 h-4 mr-1.5" />CSV</Button>
       </div>
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show">
-        {FILTERS.filter(([k]) => k === "all" || counts[k] > 0).map(([k, n]) => (
+        {FILTERS.filter(([k]) => (k === "all" || counts[k] > 0) && (prime || k !== "personal")).map(([k, n]) => (
           <button key={k} onClick={() => setFilter(k)} aria-pressed={filter === k} data-testid={`readers-filter-${k}`}
             className={`h-7 px-3 rounded-full text-xs ${filter === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"} ${k === "dupes" && filter !== k ? "border-amber-400/40 text-amber-200" : ""}`}>
             {n} <span className="opacity-60">{counts[k]}</span>
@@ -426,8 +442,8 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
       </div>
       {list.length === 0 ? <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">No readers yet. They'll appear here as soon as someone registers or subscribes.</p> : (
         <div className="rounded-xl border border-white/10 overflow-hidden">
-          <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_64px_112px] gap-3 px-3 py-2 text-[11px] uppercase tracking-wide text-slate-500 border-b border-white/10 bg-white/[0.02]">
-            <span>Reader</span><span>Industries</span><span>Read</span><span>Last seen</span><span>Responds for SDU</span><span>Personal</span><span>Status</span>
+          <div className={`hidden md:grid ${cols} gap-3 px-3 py-2 text-[11px] uppercase tracking-wide text-slate-500 border-b border-white/10 bg-white/[0.02]`}>
+            <span>Reader</span><span>Industries</span><span>Read</span><span>Last seen</span><span>Responds for SDU</span>{prime && <span>{PRIME}</span>}<span>Status</span>
           </div>
           {shown.length === 0 && <p className="p-4 text-sm text-slate-500">No one matches.</p>}
           {shown.map((x) => {
@@ -435,11 +451,12 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
             const inds = indsOf(x);
             return (
               <div key={x.id} className="border-b border-white/5 last:border-0" data-testid={`reader-row-${x.id}`}>
-                <div className={`grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_70px_90px_96px_64px_112px] gap-x-3 gap-y-1 items-center px-3 py-2 ${on ? "bg-white/[0.04]" : "hover:bg-white/[0.02]"}`}>
+                <div className={`grid grid-cols-[minmax(0,1fr)_auto] ${mdCols} gap-x-3 gap-y-1 items-center px-3 py-2 ${on ? "bg-white/[0.04]" : "hover:bg-white/[0.02]"}`}>
                   <button onClick={() => setOpenId(on ? "" : x.id)} className="min-w-0 text-left flex items-center gap-2" aria-expanded={on}>
                     <ChevronRight className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform ${on ? "rotate-90" : ""}`} />
                     <span className="min-w-0">
                       <span className="block truncate text-sm">
+                        {GROUP[x.group] && <span className={`mr-1.5 text-[10px] rounded px-1.5 py-px align-middle ${GROUP[x.group][1]}`} data-testid={`group-${x.id}`}>{GROUP[x.group][0]}</span>}
                         <span className="font-medium">{x.name || x.email}</span>
                         {x.organisation && <span className="text-slate-400">, {x.organisation}</span>}
                         {x.has_password && <span className="ml-1.5 text-[10px] rounded bg-emerald-400/15 text-emerald-300 px-1 py-px align-middle">Registered</span>}
@@ -452,13 +469,13 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
                   <span className="hidden md:block text-xs text-slate-400">{x.reads?.length ? `${x.reads.length} issue${x.reads.length === 1 ? "" : "s"}` : "None"}</span>
                   <span className="hidden md:block text-xs text-slate-400">{fmtDate(lastSeen(x))}</span>
                   <span className="hidden md:block"><Responds x={x} can={team.can_manage} busy={giving === x.id} onSet={setResponds} /></span>
-                  <label className="hidden md:flex items-center gap-2 text-xs text-slate-300 cursor-pointer" title="Write this reader's space to them and their company">
+                  {prime && <label className="hidden md:flex items-center gap-2 text-xs text-slate-300 cursor-pointer" title="Write this reader's space to them and their company">
                     <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)} data-testid={`personal-${x.id}`}
                       className={`relative w-8 h-[18px] rounded-full transition-colors shrink-0 ${x.personal ? "bg-sky-500" : "bg-white/15"}`}>
                       <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} />
                     </button>
                     {x.personal ? "On" : "Off"}
-                  </label>
+                  </label>}
                   <select value={x.status} onChange={(e) => setStatus(x.id, e.target.value)} className="h-8 rounded-md bg-black/30 border border-white/10 px-1.5 text-xs" aria-label="Status">
                     {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </select>
@@ -467,11 +484,11 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
                   <>
                     <div className="md:hidden px-3 pb-2 flex flex-wrap items-center gap-3 text-xs text-slate-300">
                       <span className="w-full flex items-center gap-2">Responds for SDU <Responds x={x} can={team.can_manage} busy={giving === x.id} onSet={setResponds} /></span>
-                      <label className="flex items-center gap-2">
+                      {prime && <label className="flex items-center gap-2">
                         <button type="button" role="switch" aria-checked={!!x.personal} onClick={() => setPersonal(x.id, !x.personal)}
                           className={`relative w-8 h-[18px] rounded-full ${x.personal ? "bg-sky-500" : "bg-white/15"}`}><span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${x.personal ? "left-[16px]" : "left-[2px]"}`} /></button>
-                        Personal edition
-                      </label>
+                        {PRIME}
+                      </label>}
                       {inds.length > 0 && <span className="truncate">{inds.join(", ")}</span>}
                     </div>
                     <ReaderDetail id={id} x={x} onReset={resetPw} onRemove={remove} />

@@ -5,6 +5,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { api, copyText, errMsg } from "../lib/api";
+import { PRIME } from "../lib/prime";
 
 // Access to internal comments, separate from anyone's job title.
 const LEVELS = [["comments", "Answers comments only"], ["staff", "Team member"], ["manager", "Manager"], ["partner", "Senior leadership"]];
@@ -129,6 +130,10 @@ export function Team({ account }) {
                   <input type="checkbox" checked={m.role === "owner"} onChange={(e) => { if (window.confirm(e.target.checked ? `Make ${m.name} an owner? They will be able to add and remove people and download backups.` : `Make ${m.name} a regular member again?`)) setRole(m, { owner: e.target.checked, role: e.target.checked ? "owner" : "member" }); }} data-testid={`owner-${m.email}`} />Owner
                 </label>
               )}
+              {t.can_grant_prime && (m.user_id === t.me ? <span className="text-xs text-slate-500">Sees {PRIME}</span> : (
+                <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title={`Sees which readers are ${PRIME} clients and prepares their pieces. Everyone else sees them as ordinary readers.`}>
+                  <input type="checkbox" checked={!!m.sees_prime} onChange={(e) => { if (window.confirm(e.target.checked ? `Let ${m.name} see which readers are ${PRIME} clients?` : `Stop ${m.name} seeing which readers are ${PRIME} clients?`)) setRole(m, { sees_prime: e.target.checked }); }} data-testid={`prime-${m.email}`} />Sees {PRIME}
+                </label>))}
               {t.can_manage && m.role !== "owner" && <>
                 <Button variant="secondary" size="sm" onClick={() => reset(m)} data-testid={`reset-${m.email}`}>Reset password</Button>
                 <Button variant="ghost" size="icon" onClick={() => remove(m)} aria-label={`Remove ${m.name}`}><Trash2 className="w-4 h-4" /></Button>
