@@ -7,10 +7,12 @@ import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
 import { ToolbarButton, ViewerToolbar } from "../components/viewer/ViewerToolbar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../components/ui/sheet";
-import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, setReaderToken, track, visitorId } from "../lib/api";
+import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, loginFor, setReaderToken, staffHeaders, track, visitorId } from "../lib/api";
 import { playFlip } from "../lib/flipSound";
 import { pushOff } from "../lib/push";
+import { showIn } from "../lib/scroll";
 import { ReaderNotify } from "../components/Notify";
+import { ReplyBox } from "../components/ReplyBox";
 import { TagBox, Tagged, tagKeys } from "../components/TagBox";
 
 // a tiny tap of the phone's motor for a kept Spot or a changed tab (phones that support it)
@@ -2093,7 +2095,8 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
     if (!clip) return;
     const u = new URL(window.location.href);
     if (!u.searchParams.get("talk") || u.searchParams.get("reel") !== clip.id) return;
-    u.searchParams.delete("talk"); window.history.replaceState(window.history.state, "", u); setTalk(true);
+    const focus = u.searchParams.get("c") || "";
+    ["talk", "c", "team"].forEach((x) => u.searchParams.delete(x)); window.history.replaceState(window.history.state, "", u); setTalk({ focus });
   }, [clip]);
   useEffect(() => {
     const k = (e) => {
@@ -2265,7 +2268,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         })}
       </div>
       {wide && <p className="absolute left-8 bottom-3 z-20 lib-cond text-[12.5px] text-white/35">Scroll or use ↑ ↓ to move{inline ? "" : " · Esc to close"}</p>}
-      {talk && (clip || card) && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={clip ? null : card.it} pages={clip ? [0] : [card.c.page ?? 0]} reel={clip} about={card ? spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline : ""} comments={comments} draft={null} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
+      {talk && (clip || card) && createPortal(<div className="lib fixed inset-0 z-[85] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={clip ? null : card.it} pages={clip ? [0] : [card.c.page ?? 0]} reel={clip} about={card ? spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline : ""} comments={comments} draft={null} focus={talk.focus || ""} onDraftUsed={() => {}} onClose={() => setTalk(false)} /></div>, document.body)}
     </div>
   );
   return inline ? layer : createPortal(layer, document.body);
@@ -3385,29 +3388,43 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
 /* ------------------------------------------------------------------ comments
    Conversation on a page: readers ask SDU privately or share with everyone (after review);
    the SDU team talks among itself, for managers and above, or to every reader. */
-const staffHeaders = () => { const t = getToken(); return t ? { Authorization: `Bearer ${t}` } : {}; };
 const AUD = {
-  firm: { reader: "Ask SDU privately", staff: "SDU team", badge: { reader: "Between you and SDU", staff: "SDU team" }, icon: LockIcon, hint: { reader: "Only you and the SDU team see this, and they can reply here.", staff: "Everyone at SDU can see this." } },
-  managers: { staff: "Managers and above", badge: { staff: "Managers and above" }, icon: ShieldCheck, hint: { staff: "Only managers and senior leadership at SDU can see this." } },
-  public: { reader: "Share with all readers", staff: "All readers", badge: { reader: "All readers", staff: "All readers" }, icon: Globe2, hint: { reader: "Everyone reading the Communique sees it once SDU has looked it over.", staff: "Every reader sees this." } },
-  mine: { reader: "Just for me", icon: StickyNote, hint: { reader: "A private note on your desk. Nobody else sees it." } },
+  firm: { reader: "Ask SDU privately", staff: "SDU team", icon: LockIcon, hint: { reader: "Only you and the SDU team see this, and they can reply here.", staff: "Everyone at SDU can see this." } },
+  managers: { staff: "Managers and above", icon: ShieldCheck, hint: { staff: "Only managers and senior leadership at SDU can see this." } },
+  public: { reader: "Share with all readers", staff: "All readers", icon: Globe2, hint: { reader: "Everyone reading the Communique sees it once SDU has looked it over.", staff: "Every reader sees this." } },
+  mine: { reader: "Just for me", staff: "Just for me", icon: StickyNote, hint: { reader: "A private note on your desk. Nobody else sees it.", staff: "Your own note. Nobody else at SDU sees it." } },
 };
+/* What a comment is, told apart at a glance by name, icon and colour. The server only ever
+   sends the ones this person may see. */
+const KIND = {
+  mine: { label: "Your own note", icon: StickyNote, tint: "#ffdd57" },
+  team: { label: "SDU team only", icon: Users, tint: "#8fb7ff" },
+  managers: { label: "Managers and above", icon: ShieldCheck, tint: "#8fb7ff" },
+  private: { label: "Private question to SDU", mine: "Between you and SDU", icon: LockIcon, tint: "#d0b0ff" },
+  public: { label: "All readers", icon: Globe2, tint: "#7fd6a8" },
+};
+const kindOf = (c) => KIND[c.internal ? "team" : c.audience === "firm" ? (c.author_kind === "staff" ? "team" : "private") : c.audience] || KIND.public;
+function KindTag({ c, className = "" }) {
+  const k = kindOf(c);
+  return <span className={`lib-cond text-[11px] flex items-center gap-1 ${className}`} style={{ color: k.tint }} data-testid="comment-kind"><k.icon className="w-3 h-3 shrink-0" />{c.status === "pending" ? "Waiting for SDU's review" : (c.mine && k.mine) || k.label}</span>;
+}
 
 /* The conversation on an issue, or on one Spots video: a video has its own, whichever issue it goes with. */
 function useComments(slug, item, signedIn, reel = "") {
-  const [state, setState] = useState({ viewer: null, comments: [] });
+  const [state, setState] = useState({ viewer: null, comments: [], loaded: false });
   const load = useCallback(() => {
     if (!item && !reel) return;
     publicApi.get(`/public/libraries/${slug}/comments`, { params: reel ? { reel } : { flipbook_id: item.flipbook_id }, headers: staffHeaders() })
-      .then((r) => setState(r.data)).catch(() => {});
+      .then((r) => setState({ ...r.data, loaded: true })).catch(() => {});
   }, [slug, item?.flipbook_id, reel, signedIn]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
   return { ...state, reload: load, setState };
 }
 
-function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, reply }) {
+function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, reply, replying = false, focused = false }) {
   const [busy, setBusy] = useState(false);
-  const aud = AUD[c.audience];
+  const at = useRef(null);
+  useEffect(() => { if (focused) showIn(at.current, { center: true, smooth: !reduceMotion() }); }, [focused]);
   const staff = c.author_kind === "staff";
   const endorse = async () => {
     try { await publicApi.post(`/public/libraries/${slug}/comments/${c.id}/endorse`, {}, { headers: staffHeaders() }); onChange(); } catch (e) { toast.error(errMsg(e)); }
@@ -3425,7 +3442,9 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
     try { await api.post(`/libraries/${lib.id}/comments/${c.id}/moderate`, { action }); toast.success(action === "approve" ? "Approved. Every reader can see it now." : "Declined."); onChange(); } catch (e) { toast.error(errMsg(e)); setBusy(false); }
   };
   return (
-    <div className={reply ? "pl-4 border-l border-white/10 mt-3" : "rounded-2xl bg-white/[0.05] border border-white/[0.08] p-3.5"} data-testid={reply ? "comment-reply" : "comment"}>
+    <div ref={at} className={reply ? `mt-3 ${c.internal ? "rounded-xl bg-[#8fb7ff]/[0.09] p-2.5 -ml-1" : "pl-4 border-l border-white/10"}` : `rounded-2xl border border-l-[3px] p-3.5 transition-colors ${focused ? "bg-white/[0.12] border-white/40" : "bg-white/[0.05] border-white/[0.08]"}`}
+      style={reply ? undefined : { borderLeftColor: kindOf(c).tint }} data-testid={reply ? "comment-reply" : "comment"} data-focused={focused || undefined}>
+      {(!reply || c.internal) && <KindTag c={c} className="mb-2" />}
       {c.about && !reply && <p className="mb-2 text-[12.5px] text-[color:var(--mist)] leading-snug line-clamp-2" data-testid="comment-about">On: {c.about}</p>}
       {c.quote && !reply && <p className="mb-2 text-[13px] text-white/65 leading-snug italic border-l-2 border-[#ffdd57]/70 pl-2.5 line-clamp-3">"{c.quote}"</p>}
       <div className="flex items-center gap-2 flex-wrap">
@@ -3434,15 +3453,14 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
         {staff && <span className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(157,184,212,0.2)] text-[#cfe0f0]" data-testid="sdu-badge"><ShieldCheck className="w-3 h-3" />SDU{c.author_title ? `, ${c.author_title}` : ""}</span>}
         {staff && (c.author_badges || []).map((b) => <span key={b} className="lib-cond text-[11px] px-1.5 h-[18px] inline-flex items-center gap-1 rounded bg-[rgba(255,221,87,0.14)] text-[#ffe48a]" data-testid="staff-badge"><Award className="w-3 h-3" />{b}</span>)}
         <span className="lib-cond text-[11.5px] text-white/40">{fmtDate((c.created_at || "").slice(0, 10))}</span>
-        {!reply && aud && <span className="ml-auto lib-cond text-[11px] text-white/50 flex items-center gap-1" title={aud.hint?.[viewer?.kind] || ""}><aud.icon className="w-3 h-3" />{c.status === "pending" ? "Waiting for SDU's review" : (aud.badge?.[viewer?.kind] || aud.badge?.staff)}</span>}
       </div>
       {!staff && !c.mine && [c.author_role, c.author_sector, c.author_company].some(Boolean) && <p className="mt-0.5 pl-8 text-[12px] text-white/50" data-testid="comment-identity">{[c.author_role, c.author_sector, c.author_company].filter(Boolean).join(" · ")}</p>}
       <p className="mt-1.5 text-[14.5px] text-white/85 leading-relaxed whitespace-pre-line"><Tagged text={c.body} names={c.mentions} /></p>
       {c.endorsed_by?.length > 0 && <p className="mt-1.5 text-[12px] text-[#cfe0f0]/80 flex items-center gap-1"><Repeat2 className="w-3.5 h-3.5" />Endorsed by {c.endorsed_by.join(", ")}</p>}
       <div className="mt-2 flex items-center gap-3 text-[12.5px] text-white/50">
         {c.status === "live" && (!c.mine || c.helpful > 0) && <button onClick={helpful} disabled={c.mine} className={`flex items-center gap-1 ${c.mine ? "" : "hover:text-white"} ${c.helped ? "text-[#9db8d4]" : ""}`} aria-pressed={!!c.helped} data-testid="comment-helpful"><ThumbsUp className="w-3.5 h-3.5" />Helpful{c.helpful > 0 && <span className="tabular-nums">{c.helpful}</span>}</button>}
-        {!reply && c.status === "live" && viewer?.can_post && <button onClick={() => onReply(c)} className="flex items-center gap-1 hover:text-white" data-testid="comment-reply-btn"><Reply className="w-3.5 h-3.5" />Reply</button>}
-        {viewer?.kind === "staff" && c.status === "live" && <button onClick={endorse} className={`flex items-center gap-1 hover:text-white ${c.endorsed ? "text-[#9db8d4]" : ""}`} data-testid="comment-endorse"><Repeat2 className="w-3.5 h-3.5" />{c.endorsed ? "Endorsed" : "Endorse"}</button>}
+        {!reply && c.status === "live" && c.audience !== "mine" && viewer?.can_post && <button onClick={() => onReply(replying ? null : c)} aria-expanded={replying} className="flex items-center gap-1 hover:text-white" data-testid="comment-reply-btn"><Reply className="w-3.5 h-3.5" />Reply</button>}
+        {viewer?.kind === "staff" && c.status === "live" && c.audience !== "mine" && <button onClick={endorse} title="Shows Endorsed by, with your name, to everyone who can see this comment. Click again to take it back." className={`flex items-center gap-1 hover:text-white ${c.endorsed ? "text-[#9db8d4]" : ""}`} data-testid="comment-endorse"><Repeat2 className="w-3.5 h-3.5" />{c.endorsed ? "Endorsed" : "Endorse"}</button>}
         {c.can_delete && <button onClick={del} className="flex items-center gap-1 hover:text-white ml-auto"><Trash2 className="w-3.5 h-3.5" />Delete</button>}
       </div>
       {c.status === "pending" && viewer?.moderator && !c.mine && (
@@ -3452,6 +3470,7 @@ function CommentCard({ c, replies = [], viewer, lib, onReply, onChange, slug, re
         </div>
       )}
       {replies.map((r) => <CommentCard key={r.id} c={r} viewer={viewer} lib={lib} slug={slug} onChange={onChange} reply />)}
+      {replying && <ReplyBox slug={slug} root={c} viewer={viewer} onCancel={() => onReply(null)} onDone={() => { onReply(null); onChange(); }} onError={(e) => { if (![401, 403].includes(e?.response?.status)) return false; desk.need("comment"); return true; }} />}
     </div>
   );
 }
@@ -3567,9 +3586,11 @@ function WherePicker({ slug, item, pages, onPick, onClose }) {
   );
 }
 
-function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", comments, draft, onDraftUsed, onClose }) {
+/* `docked`: beside the page on a wide screen, so comments are read along with it. `focus`: the
+   comment a notification points at. `onGo` opens another page of the issue. */
+function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", comments, draft, onDraftUsed, onClose, docked = false, focus = "", onGo = null }) {
   const desk = useDesk();
-  const { viewer, comments: list, reload } = comments;
+  const { viewer, comments: list, reload, loaded } = comments;
   // where a new comment goes: { page, about, quote }, or null until the writer has said
   const [where, setWhere] = useState(draft?.quote ? { page: draft.page, about: "", quote: draft.quote } : null);
   const [picking, setPicking] = useState(false);
@@ -3578,75 +3599,90 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
   const [body, setBody] = useState("");
   const [tags, setTags] = useState([]);
   const [replyTo, setReplyTo] = useState(null);
-  const options = viewer?.kind === "staff" ? ["firm", "managers", "public"] : reel ? ["firm", "public"] : ["firm", "public", "mine"];
+  // the form folds away while there are comments to read or a reply being written
+  const [writing, setWriting] = useState(!!draft || (!docked && !focus && !list.some((c) => !c.parent && (reel ? c.reel === reel.id : pages.includes(c.page)))));
+  // a private comment can only be shown to its people: say so, once signing in has had its chance
+  const [lost, setLost] = useState(false);
+  const hasFocus = !!focus && list.some((c) => c.id === focus);
+  useEffect(() => { setLost(false); if (!focus || !loaded || hasFocus) return undefined; const t = setTimeout(() => setLost(true), 1500); return () => clearTimeout(t); }, [focus, loaded, hasFocus]);
+  const options = viewer?.kind === "staff" ? ["firm", "managers", "public", ...(reel ? [] : ["mine"])] : reel ? ["firm", "public"] : ["firm", "public", "mine"];
   const [aud, setAud] = useState(viewer?.kind === "staff" ? "firm" : "firm");
   const [busy, setBusy] = useState(false);
   const [feature, setFeature] = useState(false);
-  useEffect(() => { if (draft) { setWhere(draft.quote ? { page: draft.page, about: "", quote: draft.quote } : null); setReplyTo(null); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const here = list.filter((c) => (reel ? c.reel === reel.id : !c.reel && (pages.includes(c.page) || elsewhere.includes(c.id))));
+  useEffect(() => { if (draft) { setWhere(draft.quote ? { page: draft.page, about: "", quote: draft.quote } : null); setReplyTo(null); setWriting(true); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (docked) return undefined; const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose, docked]);
+  const here = list.filter((c) => (reel ? c.reel === reel.id : !c.reel && (pages.includes(c.page) || elsewhere.includes(c.id) || c.id === focus)));
   const roots = here.filter((c) => !c.parent);
   const kids = (id) => list.filter((c) => c.parent === id);
+  const others = reel || !onGo ? [] : list.filter((c) => !c.parent && !here.includes(c)).sort((a, b) => a.page - b.page);
   const mineNotes = reel ? [] : desk.items.filter((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id && pages.includes(d.page));
   const send = async (e) => {
     e.preventDefault();
     if (!viewer?.can_post) return desk.need("comment");
-    if (asksWhere && !replyTo && aud !== "mine" && !where) { setPicking(true); return undefined; }
+    if (asksWhere && aud !== "mine" && !where) { setPicking(true); return undefined; }
     const page = where?.page ?? pages[0], quote = where?.quote || "", topic = about || where?.about || "";
     setBusy(true);
     try {
-      if (!replyTo && aud === "mine") {
+      if (aud === "mine" && viewer.kind === "reader") {
         await desk.add({ kind: "note", flipbook_id: item.flipbook_id, page, quote, note: body, title: headlineAt(item, page)?.title || "" }, "Saved to your desk");
       } else {
-        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item?.flipbook_id || "", page, reel: reel?.id || "", about: replyTo ? "" : topic.slice(0, 300), quote: replyTo ? "" : quote, body, audience: aud === "mine" ? "firm" : aud, parent: replyTo?.id || "", feature_ok: feature, mentions: tagKeys(body, tags) }, { headers: staffHeaders() });
+        const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item?.flipbook_id || "", page, reel: reel?.id || "", about: topic.slice(0, 300), quote, body, audience: aud, feature_ok: feature, mentions: tagKeys(body, tags) }, { headers: staffHeaders() });
         if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.");
-        if (!replyTo && !reel && !pages.includes(page)) { setElsewhere((x) => [...x, data.id]); if (data.status !== "pending") toast.success(`Added on page ${page + 1}, where that update is`); }
+        if (!reel && !pages.includes(page)) { setElsewhere((x) => [...x, data.id]); if (data.status !== "pending") toast.success(`Added on page ${page + 1}, where that update is`); }
         reload();
       }
-      setBody(""); setTags([]); setWhere(null); setPicking(false); setReplyTo(null); setFeature(false);
+      setBody(""); setTags([]); setWhere(null); setPicking(false); setFeature(false); setWriting(false);
     } catch (err) {
       if (err?.response?.status === 403 || err?.response?.status === 401) desk.need("comment"); else toast.error(errMsg(err));
     }
     setBusy(false);
   };
   // who can be tagged depends on the conversation and on who will see the comment
-  const parent = replyTo?.id || "";
-  const [people, setPeople] = useState([]);
+  const [people, setPeople] = useState(null);
   useEffect(() => {
-    setTags([]); setPeople([]);
-    if (!viewer?.can_post || (!parent && (viewer.kind !== "staff" || aud === "mine"))) return undefined;
+    setTags([]); setPeople(null);
+    if (viewer?.kind !== "staff" || aud === "mine") return undefined;
     let live = true;
-    publicApi.get(`/public/libraries/${slug}/mentions`, { params: { parent, audience: aud === "mine" ? "firm" : aud }, headers: staffHeaders() }).then((r) => { if (live) setPeople(r.data); }).catch(() => {});
+    publicApi.get(`/public/libraries/${slug}/mentions`, { params: { audience: aud }, headers: staffHeaders() }).then((r) => { if (live) setPeople(r.data); }).catch(() => {});
     return () => { live = false; };
-  }, [slug, parent, aud, viewer?.kind, viewer?.can_post]);
+  }, [slug, aud, viewer?.kind]);
   const pageLabel = pages.length > 1 ? `Pages ${pages[0] + 1} and ${pages[1] + 1}` : `Page ${pages[0] + 1}`;
-  return (
-    <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Comments" data-testid="comments-panel">
-      <button className="absolute inset-0 w-full h-full bg-[#081320]/60 cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <aside className="lib-solid lib-desk-aside relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl">
-        <div className="p-6 pb-3 flex items-start justify-between gap-3">
+  const panel = (
+      <aside className={docked ? "lib-solid h-full w-full flex flex-col rounded-3xl overflow-hidden" : "lib-solid lib-desk-aside relative h-full w-[min(440px,100%)] flex flex-col rounded-l-3xl"} aria-label="Comments" data-testid={docked ? "comments-rail" : undefined}>
+        <div className={`${docked ? "p-5" : "p-6"} pb-3 flex items-start justify-between gap-3`}>
           <div>
             <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><MessageSquare className="w-3.5 h-3.5 shrink-0" />{reel ? reel.title : `${issueName(item)}, ${pageLabel.toLowerCase()}`}</p>
-            <h2 className="mt-1 text-[24px] font-light leading-tight">{viewer?.kind === "staff" ? "Team conversation" : "Conversation"}</h2>
+            <h2 className={`mt-1 font-light leading-tight ${docked ? "text-[20px]" : "text-[24px]"}`}>{docked ? "Comments" : viewer?.kind === "staff" ? "Team conversation" : "Conversation"}</h2>
             {viewer?.kind === "staff" && <p className="text-[12.5px] text-white/50 mt-1">Signed in as {viewer.name}{viewer.moderator ? ", moderator" : ""}</p>}
           </div>
-          <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
+          <button onClick={onClose} className="w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close" data-testid="comments-close"><X className="w-4 h-4" /></button>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto lib-scroll px-6 pb-4 space-y-2.5">
+        <div className={`flex-1 min-h-0 overflow-y-auto lib-scroll ${docked ? "px-4" : "px-6"} pb-4 space-y-2.5`}>
+          {lost && <p className="rounded-xl bg-white/[0.06] px-3.5 py-3 text-[13px] text-white/75 leading-relaxed" data-testid="comment-lost">This comment can't be shown here. It may have been removed, or it is private and you need to be signed in. {viewer?.kind !== "staff" && <a href={loginFor(`/library/${slug}?${reel ? `view=spots&reel=${reel.id}` : `issue=${item.flipbook_id}&page=${pages[0] + 1}`}&talk=1&c=${focus}&team=1`)} className="underline underline-offset-2 text-[color:var(--mist)]">SDU team sign-in</a>}</p>}
           {roots.length === 0 && mineNotes.length === 0 && <p className="text-[14px] text-white/55 leading-relaxed pt-2">{viewer?.kind === "staff" ? `No comments on this ${reel ? "video" : "page"} yet. Start the conversation for your colleagues, or speak to every reader.` : `Nothing here yet. Ask SDU about this ${reel ? "video" : "page"}, or share a thought with other readers.`}</p>}
           {mineNotes.map((d) => (
-            <div key={d.id} className="rounded-2xl bg-[rgba(157,184,212,0.08)] border border-[rgba(157,184,212,0.2)] p-3.5" data-testid="comment-mine">
+            <div key={d.id} className="rounded-2xl bg-white/[0.05] border border-white/[0.08] border-l-[3px] p-3.5" style={{ borderLeftColor: KIND.mine.tint }} data-testid="comment-mine">
               {d.quote && <p className="mb-2 text-[13px] text-white/65 italic border-l-2 border-[#ffdd57]/70 pl-2.5 line-clamp-3">"{d.quote}"</p>}
-              <p className="lib-cond text-[11px] text-white/50 flex items-center gap-1 mb-1"><StickyNote className="w-3 h-3" />Your private note</p>
+              <KindTag c={{ audience: "mine" }} className="mb-1.5" />
               <p className="text-[14.5px] text-white/85 whitespace-pre-line">{d.note}</p>
             </div>
           ))}
-          {roots.map((c) => <CommentCard key={c.id} c={c} replies={kids(c.id)} viewer={viewer} lib={lib} slug={slug} onChange={reload} onReply={(x) => { setReplyTo(x); setPicking(false); }} />)}
+          {roots.map((c) => <CommentCard key={c.id} c={c} replies={kids(c.id)} viewer={viewer} lib={lib} slug={slug} onChange={reload} focused={c.id === focus} replying={replyTo === c.id} onReply={(x) => { setReplyTo(x?.id || null); if (x && !body.trim()) setWriting(false); }} />)}
+          {others.length > 0 && (
+            <div className="pt-2" data-testid="comments-elsewhere">
+              <p className="px-1 pb-1 text-[12px] text-white/45">On other pages of this issue</p>
+              {others.map((c) => (
+                <button type="button" key={c.id} onClick={() => onGo(c.page, c.id)} className="block w-full text-left rounded-lg px-2.5 py-2 hover:bg-white/[0.07]" data-testid="comment-elsewhere">
+                  <span className="flex items-center gap-2"><KindTag c={c} /><span className="ml-auto lib-cond text-[11px] text-white/45">Page {c.page + 1}</span></span>
+                  <span className="block mt-0.5 text-[13px] text-white/80 leading-snug line-clamp-2">{c.mine ? "You" : c.author_name}: {c.body}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-        <form onSubmit={send} className="p-5 pt-3 border-t border-white/[0.07] space-y-2.5" data-testid="comment-form">
-          {replyTo ? (
-            <p className="text-[12.5px] text-white/60 flex items-center gap-2"><Reply className="w-3.5 h-3.5" />Replying to {replyTo.mine ? "your comment" : replyTo.author_name}<button type="button" onClick={() => setReplyTo(null)} className="ml-auto text-white/50 hover:text-white">Cancel</button></p>
-          ) : picking ? <WherePicker key={pages.join()} slug={slug} item={item} pages={pages} onPick={(w) => { setWhere(w); setPicking(false); }} onClose={() => setPicking(false)} />
+        {!writing ? <div className="p-4 pt-3 border-t border-white/[0.07]"><button type="button" onClick={() => setWriting(true)} className="w-full h-10 rounded-full border border-white/20 text-[14px] text-white/90 hover:bg-white/10 flex items-center justify-center gap-2" data-testid="comment-start"><MessageSquarePlus className="w-4 h-4" />Add a comment</button></div> : (
+        <form onSubmit={send} className={`${docked ? "p-4 max-h-[62%] overflow-y-auto lib-scroll" : "p-5"} pt-3 border-t border-white/[0.07] space-y-2.5 shrink-0`} data-testid="comment-form">
+          {picking ? <WherePicker key={pages.join()} slug={slug} item={item} pages={pages} onPick={(w) => { setWhere(w); setPicking(false); }} onClose={() => setPicking(false)} />
             : where ? (
               <div className="flex items-start gap-2 text-[13px] border-l-2 border-[#ffdd57]/70 pl-2.5" data-testid="where-chosen">
                 <button type="button" onClick={() => setPicking(true)} className="min-w-0 flex-1 text-left" title="Change what this is about">
@@ -3660,9 +3696,9 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
                 <Highlighter className="w-4 h-4 text-[#ffdd57] shrink-0" /><span className="text-[13.5px] text-white/85 leading-snug">Point to the part you mean<span className="block text-[12px] text-white/50">A paragraph, a few words, or an update</span></span>
               </button>
             ) : null}
-          <TagBox value={body} onChange={setBody} tags={tags} onTags={setTags} people={people} rows={3} placeholder={replyTo ? "Your reply" : viewer?.kind === "staff" ? "Add a comment for the team, or for readers" : `Your question or thought on this ${reel ? "video" : "page"}`}
+          <TagBox value={body} onChange={setBody} tags={tags} onTags={setTags} people={people} canAdd={!!viewer?.owner} rows={3} placeholder={viewer?.kind === "staff" ? "Add a comment for the team, or for readers" : `Your question or thought on this ${reel ? "video" : "page"}`}
             className="w-full rounded-xl bg-black/25 border border-white/15 px-3 py-2.5 text-[14.5px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)] resize-none" testid="comment-body" />
-          {!replyTo && viewer && (
+          {viewer && (
             <div>
               <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Who can see this">
                 {options.map((k) => { const A = AUD[k]; return (
@@ -3672,15 +3708,39 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
               <p className="mt-1.5 text-[12px] text-white/45">{AUD[aud].hint?.[viewer.kind] || ""}{aud === "public" && viewer.kind === "staff" && !viewer.moderator ? " A moderator approves it first." : ""}</p>
             </div>
           )}
-          {!replyTo && viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && <ShownAs slug={slug} lib={lib} publicView={aud === "public"} />}
-          {!replyTo && viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && (
+          {viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && <ShownAs slug={slug} lib={lib} publicView={aud === "public"} />}
+          {viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && (
             <label className="flex items-start gap-2 text-[12px] text-white/55 cursor-pointer"><input type="checkbox" checked={feature} onChange={(e) => setFeature(e.target.checked)} className="mt-0.5" data-testid="comment-feature" />SDU may feature this question in a future issue, with my name and company.</label>
           )}
-          <button disabled={busy || !body.trim()} className="w-full h-11 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium disabled:opacity-50 flex items-center justify-center gap-2" data-testid="comment-send">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{replyTo ? "Reply" : aud === "mine" ? "Save to my desk" : aud === "public" && viewer?.kind !== "staff" ? "Send for review" : "Post"}</button>
+          <button disabled={busy || !body.trim()} className="w-full h-11 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium disabled:opacity-50 flex items-center justify-center gap-2" data-testid="comment-send">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{aud === "mine" ? (viewer?.kind === "staff" ? "Save my note" : "Save to my desk") : aud === "public" && viewer?.kind !== "staff" ? "Send for review" : "Post"}</button>
           {viewer?.kind === "reader" && viewer.can_post && list.some((c) => c.mine) && <ReaderNotify slug={slug} />}
-        </form>
+        </form>)}
       </aside>
+  );
+  if (docked) return panel;
+  return (
+    <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Comments" data-testid="comments-panel">
+      <button className="absolute inset-0 w-full h-full bg-[#081320]/60 cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
+      {panel}
     </div>
+  );
+}
+
+/* Below the page on phones and narrow windows: the latest comment in words, not just a count.
+   It keeps its place on every page of an issue that has comments, so the page doesn't jump. */
+function CommentStrip({ list, pages, onOpen, onGo }) {
+  const roots = list.filter((c) => !c.parent && !c.reel);
+  if (!roots.length) return null;
+  const here = roots.filter((c) => pages.includes(c.page));
+  const c = here[here.length - 1] || [...roots].sort((a, b) => a.page - b.page).find((x) => x.page > pages[0]) || roots[0];
+  const k = kindOf(c);
+  return (
+    <button type="button" onClick={() => (here.length ? onOpen(c.id) : onGo(c.page))} className="shrink-0 mx-3 mb-1.5 h-11 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border-l-[3px] px-3 flex items-center gap-2.5 text-left min-w-0 sm:self-center sm:w-[min(560px,calc(100%-24px))]" style={{ borderLeftColor: k.tint }} data-testid="comment-strip">
+      <k.icon className="w-3.5 h-3.5 shrink-0" style={{ color: k.tint }} />
+      <span className="min-w-0 flex-1 text-[13px] text-white/90 truncate">{here.length ? <><span className="text-white/60">{c.mine ? "You" : c.author_name}: </span>{c.body}</> : `Comments on page ${c.page + 1}`}</span>
+      {here.length > 1 && <span className="shrink-0 text-[12px] text-white/60">+{here.length - 1} more</span>}
+      <ChevronRight className="w-4 h-4 shrink-0 text-white/50" />
+    </button>
   );
 }
 
@@ -3910,15 +3970,15 @@ function BrandBars({ className = "" }) {
   return <div className={`lib-brandbars pointer-events-none ${className}`} aria-hidden="true" />;
 }
 
-function useIsMobile() {
-  const q = "(max-width: 767px)";
+function useIsMobile() { return useMatch("(max-width: 767px)"); }
+function useMatch(q) {
   const [m, setM] = useState(() => typeof window !== "undefined" && window.matchMedia(q).matches);
   useEffect(() => {
     const mq = window.matchMedia(q);
     const f = () => setM(mq.matches);
     mq.addEventListener?.("change", f);
     return () => mq.removeEventListener?.("change", f);
-  }, []);
+  }, [q]);
   return m;
 }
 
@@ -3949,16 +4009,22 @@ const readWord = (it, shelf) => (shelf === "articles" ? "Read article" : shelf =
 /* The reader's bell: a new issue, and the firm's replies to their comments. Checked when the
    page opens and every few minutes while it stays open; nothing is sent by email or push. */
 const ago = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
-function ReaderBell({ slug, items, onOpen }) {
+const TEAM_STATE = { approve: "to approve", waiting: "waiting for a reply" };
+function ReaderBell({ slug, items, onOpen, reader = true }) {
   const [d, setD] = useState({ items: [], unread: 0 });
   const [open, setOpen] = useState(false);
   const box = useRef(null);
   useEffect(() => {
     let live = true;
-    const load = () => publicApi.get(`/public/libraries/${slug}/notices`).then((r) => { if (live) setD(r.data); }).catch(() => {});
+    const none = { items: [], unread: 0 };
+    // a colleague signed in to the dashboard also sees, right here, what waits for SDU
+    const load = () => Promise.all([
+      reader ? publicApi.get(`/public/libraries/${slug}/notices`).then((r) => r.data).catch(() => none) : none,
+      getToken() ? publicApi.get("/team/alerts", { headers: staffHeaders() }).then((r) => r.data.items.filter((x) => x.slug === slug).map((x) => ({ ...x, kind: "team", c: x.id }))).catch(() => []) : [],
+    ]).then(([a, team]) => { if (live) setD({ items: [...team, ...a.items].sort((x, y) => (x.at < y.at ? 1 : -1)), unread: a.unread + team.filter((x) => x.new).length }); });
     load(); const t = setInterval(load, 5 * 60 * 1000);
     return () => { live = false; clearInterval(t); };
-  }, [slug]);
+  }, [slug, reader]);
   useEffect(() => {
     if (!open) return undefined;
     const off = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
@@ -3967,7 +4033,7 @@ function ReaderBell({ slug, items, onOpen }) {
   }, [open]);
   const toggle = () => {
     setOpen((o) => !o);
-    if (!open && d.unread) { publicApi.post(`/public/libraries/${slug}/notices/seen`).catch(() => {}); setTimeout(() => setD((x) => ({ ...x, unread: 0 })), 1200); }
+    if (!open && d.unread) { if (reader) publicApi.post(`/public/libraries/${slug}/notices/seen`).catch(() => {}); if (getToken()) publicApi.post("/team/alerts/seen", {}, { headers: staffHeaders() }).catch(() => {}); setTimeout(() => setD((x) => ({ ...x, unread: 0 })), 1200); }
   };
   return (
     <div ref={box} className="relative">
@@ -3982,10 +4048,10 @@ function ReaderBell({ slug, items, onOpen }) {
           {d.items.map((n, i) => {
             const it = items.find((x) => x.flipbook_id === n.flipbook_id);
             return (
-              <button key={i} onClick={() => { setOpen(false); if (n.reel) window.location.assign(`/library/${slug}?view=spots&reel=${n.reel}&talk=1`); else if (it) onOpen(it, n.page || 0, n.kind !== "issue"); }} className="w-full text-left rounded-xl px-2.5 py-2 hover:bg-white/[0.07] flex gap-2.5">
+              <button key={i} onClick={() => { setOpen(false); if (n.reel) window.location.assign(`/library/${slug}?view=spots&reel=${n.reel}&talk=1&c=${n.c || ""}`); else if (it) onOpen(it, n.page || 0, n.kind !== "issue" && (n.c || true)); else if (n.kind === "team") window.location.assign(`/libraries/${n.library_id}?tab=conversations&c=${n.c}`); }} data-testid="bell-item" className="w-full text-left rounded-xl px-2.5 py-2 hover:bg-white/[0.07] flex gap-2.5">
                 <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${n.new ? "bg-[color:var(--mist)]" : "bg-transparent"}`} />
                 <span className="min-w-0">
-                  <span className="block text-[14px] text-white leading-snug">{n.kind === "issue" ? n.text : n.kind === "mention" ? `${n.who} mentioned you` : `${n.who || "A member of our team"} has responded to your comment`}</span>
+                  <span className="block text-[14px] text-white leading-snug">{n.kind === "issue" ? n.text : n.kind === "team" ? [n.who, n.for_me ? "for you" : n.team ? "team comment" : n.audience === "public" ? "for all readers" : "private question", TEAM_STATE[n.state]].filter(Boolean).join(", ") : n.kind === "mention" ? `${n.who} mentioned you` : `${n.who || "A member of our team"} has responded to your comment`}</span>
                   {n.kind === "issue" && n.detail && <span className="block text-[13px] text-white/65 leading-snug mt-0.5">{n.detail}</span>}
                   {n.kind !== "issue" && <span className="block text-[13px] text-white/65 leading-snug line-clamp-2 mt-0.5">“{n.text}”</span>}
                   <span className="block text-[11.5px] text-white/45 mt-0.5">{ago(n.at)}</span>
@@ -3993,7 +4059,7 @@ function ReaderBell({ slug, items, onOpen }) {
               </button>
             );
           })}
-          <div className="px-2.5 pb-2"><ReaderNotify slug={slug} /></div>
+          {reader && <div className="px-2.5 pb-2"><ReaderNotify slug={slug} /></div>}
         </div>
       )}
     </div>
@@ -4615,7 +4681,8 @@ function paintQuotes(root, page, data, quotes) {
   const words = data.words.map(norm);
   const box = document.createElement("div");
   box.className = "fc-mine";
-  quotes.forEach((q) => {
+  quotes.forEach((x) => {
+    const said = x.startsWith("\u0003"), q = said ? x.slice(1) : x; // a passage someone commented on
     const want = q.split(/\s+/).map(norm).filter(Boolean);
     if (!want.length) return;
     for (let i = 0; i + want.length <= words.length; i++) {
@@ -4625,6 +4692,7 @@ function paintQuotes(root, page, data, quotes) {
       for (let j = 0; j < want.length; j++) {
         const [x0, y0, x1, y1] = data.boxes[i + j];
         const m = document.createElement("span");
+        if (said) m.className = "fc-said";
         m.style.cssText = `left:${x0 / 10 - 0.2}%;top:${y0 / 10 - 0.2}%;width:${(x1 - x0) / 10 + 0.4}%;height:${(y1 - y0) / 10 + 0.4}%`;
         box.appendChild(m);
       }
@@ -4793,11 +4861,10 @@ function FoldDeck({ gap, label, n, name, canPrev, canNext, onPrev, onNext, onBac
   );
 }
 
-function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPage, onShown, onSubscribe, subscribed, onShare, channel, sharedHead, onClearShared, highlight = null, reader = null, onNeedReader, onListen, talkAt = null }) {
+function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPage, onShown, onSubscribe, subscribed, onShare, channel, sharedHead, onClearShared, highlight = null, reader = null, onNeedReader, onListen, talkAt = null, askOpen = false, onCloseAsk = () => {} }) {
   const desk = useDesk();
   const [noteOpen, setNoteOpen] = useState(false);
-  const [talk, setTalk] = useState(null); // null | { draft }
-  useEffect(() => { if (talkAt && talkAt.fid === item.flipbook_id) setTalk({ draft: { page: talkAt.page, quote: "" } }); }, [talkAt, item.flipbook_id]);
+  const [talk, setTalk] = useState(null); // null | { draft, focus }: the comments were asked for
   const comments = useComments(slug, embed ? null : item, desk.ok);
   const [book, setBook] = useState(null);
   const [page, setPage] = useState(0);
@@ -4819,6 +4886,17 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const fold = useFold();
   const book2 = fold?.kind === "book" && !embed; // Fold held like a book: the spread, spine on the hinge
   const desk2 = fold?.kind === "laptop" && !embed; // Flip half open: the page above, the controls below
+  // On a wide screen comments sit beside the page: by themselves when the issue has any, unless
+  // the reader closed them. Asking a question takes that place while it is open.
+  const canDock = useMatch(`(min-width: ${WIDE}px)`) && !embed && !book2 && !desk2;
+  const [railOff, setRailOff] = useState(() => { try { return sessionStorage.getItem("fc_rail") === "0"; } catch { return false; } });
+  const hasTalk = comments.comments.some((c) => !c.parent) || desk.items.some((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id);
+  const docked = canDock && !askOpen && (talk ? true : hasTalk && !railOff);
+  const keepRail = (off) => { setRailOff(off); try { sessionStorage.setItem("fc_rail", off ? "0" : "1"); } catch { /* private mode */ } };
+  const openTalk = (t) => { onCloseAsk(); keepRail(false); setTalk(t); };
+  const closeTalk = useCallback(() => setTalk(null), []);
+  useEffect(() => { if (talkAt && talkAt.fid === item.flipbook_id) { onCloseAsk(); setTalk({ draft: null, focus: talkAt.c || "" }); } }, [talkAt, item.flipbook_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const t = [0, 60, 300].map((ms) => setTimeout(() => window.dispatchEvent(new Event("lib-relayout")), ms)); return () => t.forEach(clearTimeout); }, [docked]);
   useEffect(() => { const t = setTimeout(() => { flipRef.current?.update(); measure(); }, 80); return () => clearTimeout(t); }, [fold?.kind, fold?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const fine = typeof window !== "undefined" && window.matchMedia?.("(hover: hover) and (pointer: fine)").matches;
   const wrapRef = useRef(null);
@@ -4904,7 +4982,8 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   }, [book, highlight, startPage, slug, item.flipbook_id]);
   useEffect(() => () => rootRef.current?.querySelectorAll(".fc-hl").forEach((x) => x.remove()), [item.flipbook_id, highlight]);
   // the reader's own highlights drawn on the pages in view
-  const quoteKey = desk.items.filter((d) => d.flipbook_id === item.flipbook_id && d.quote).map((d) => `${d.page}\u0001${d.quote}`).join("\u0002");
+  const quoteKey = desk.items.filter((d) => d.flipbook_id === item.flipbook_id && d.quote).map((d) => `${d.page}\u0001${d.quote}`)
+    .concat(comments.comments.filter((c) => c.quote && !c.reel && !c.parent).map((c) => `${c.page}\u0001\u0003${c.quote}`)).join("\u0002");
   useEffect(() => {
     if (!book) return undefined;
     let live = true;
@@ -4971,6 +5050,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   // The cover's own contents list repeats the linked index beside it, so it is painted over.
   const mask = item.cover_mask;
   const coverMask = !portrait && rect && page === 0 && zoom === 1 && mask?.cut > 0;
+  const inView = portrait || page === 0 ? [page] : [page, page + 1].filter((p) => p < n);
   const atEnd = n > 1 && (portrait ? page >= n - 1 : page >= n - 2);
   const share = () => onShare(item, page);
   const shareHead = (h) => onShare(item, h.page ?? page, h);
@@ -4989,7 +5069,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
         </>
       )}
       {noteOpen && <NoteBox key={`${item.flipbook_id}-${page}`} item={item} page={page} onClose={() => setNoteOpen(false)} />}
-      {talk && createPortal(<div className="lib fixed inset-0 z-[80] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={item} pages={portrait || page === 0 ? [page] : [page, page + 1]} comments={comments} draft={talk.draft} onDraftUsed={() => {}} onClose={() => setTalk(null)} /></div>, document.body)}
+      {talk && !canDock && createPortal(<div className="lib fixed inset-0 z-[80] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={item} pages={inView} comments={comments} draft={talk.draft} focus={talk.focus} onGo={(p, c) => { goTo(p); setTalk({ draft: null, focus: c }); }} onDraftUsed={() => {}} onClose={closeTalk} /></div>, document.body)}
       {sharedHead && (
         <div className="absolute z-20 inset-x-0 mx-auto top-2 w-[min(640px,calc(100%-24px))] lib-swap" data-testid="shared-banner">
           <div className="lib-glass bg-[#0f1f33]/90 rounded-2xl pl-4 pr-2 py-2.5 flex items-center gap-3 shadow-2xl">
@@ -5045,9 +5125,10 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
         <FoldDeck gap={fold.gap} label={label} n={n} name={issueName(item)} canPrev={page > 0} canNext={page < n - (portrait ? 1 : 2) || (page === 0 && n > 1)}
           onPrev={() => flipRef.current?.prev()} onNext={() => flipRef.current?.next()} onBack={onBack}
           onContents={item.toc?.length > 0 ? () => setContents(true) : null} onListen={item.audio ? () => onListen?.(item) : null}
-          onComment={embed ? null : () => setTalk({ draft: null })} />
+          onComment={embed ? null : () => openTalk({ draft: null })} />
       )}
       {!desk2 && <>
+      {!embed && !docked && !(canDock && askOpen) && <CommentStrip list={comments.comments} pages={inView} onOpen={(c) => openTalk({ draft: null, focus: c })} onGo={goTo} />}
       <div className="shrink-0 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 pb-2 px-3">
         {returnTo != null && (
           <button onClick={() => { goTo(returnTo); setReturnTo(null); }} className="h-8 pl-2.5 pr-3.5 rounded-full lib-glass text-[13px] shrink-0 flex items-center gap-1.5 lib-swap" data-testid="reader-return"><ArrowLeft className="w-3.5 h-3.5" />Back to page {returnTo + 1}</button>
@@ -5073,7 +5154,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
               const vis = page === 0 ? [0] : [page, page + 1];
               const count = comments.comments.filter((c) => !c.parent && !c.reel && vis.includes(c.page)).length;
               return <>
-                <ToolbarButton testid="reader-comments-btn" title={count ? `${count} comment${count === 1 ? "" : "s"} on this page` : "Comment on this page"} onClick={() => setTalk({ draft: null })}>
+                <ToolbarButton testid="reader-comments-btn" title={count ? `${count} comment${count === 1 ? "" : "s"} on this page` : "Comment on this page"} onClick={() => { if (docked) { setTalk(null); keepRail(true); } else openTalk({ draft: null }); }}>
                   <span className="relative"><MessageSquare className="w-4 h-4" />{count > 0 && <span className="absolute -top-2 -right-2.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-[#9db8d4] text-[color:var(--ink)] text-[9.5px] font-semibold grid place-items-center">{count}</span>}</span>
                 </ToolbarButton>
                 <ToolbarButton testid="reader-save-btn" title={saved ? "Saved to your desk. Click to remove" : "Save this page to your desk"} onClick={() => {
@@ -5104,7 +5185,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
       {readText && (() => {
         const vis = portrait ? [page] : page === 0 ? [0] : [page, page + 1].filter((p) => p < n);
         return <ReadText slug={slug} item={item} pages={vis} side={portrait ? "bottom" : "right"} onClose={() => setReadText(false)}
-          onComment={(p, quote) => { setReadText(false); setTalk({ draft: { page: p, quote } }); }}
+          onComment={(p, quote) => { setReadText(false); openTalk({ draft: { page: p, quote } }); }}
           canPrev={page > 0} canNext={vis[vis.length - 1] < n - 1}
           onPrev={() => { flipRef.current?.prev(); }} onNext={() => { flipRef.current?.next(); }} />;
       })()}
@@ -5123,7 +5204,16 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
     </div>
   );
   // in a fold pose the reader takes the whole screen, above the library's own header
-  return book2 || desk2 ? createPortal(view, document.body) : view;
+  if (book2 || desk2) return createPortal(view, document.body);
+  return (
+    <div className="h-full min-h-0 flex">
+      <div className="flex-1 min-w-0 h-full">{view}</div>
+      {docked && <div className="shrink-0 w-[372px] pt-5 pb-9 pr-5 min-h-0 lib-swap" data-testid="comments-docked">
+        <CommentsPanel key={item.flipbook_id} docked slug={slug} lib={lib} item={item} pages={inView} comments={comments} draft={talk?.draft || null} focus={talk?.focus || ""} onDraftUsed={() => {}}
+          onGo={(p, c) => { goTo(p); setTalk({ draft: null, focus: c }); }} onClose={() => { setTalk(null); keepRail(true); }} />
+      </div>}
+    </div>
+  );
 }
 
 /* Left rail while reading: every issue, labelled, magnifying under the pointer
@@ -5427,6 +5517,8 @@ export default function Library({ embed = false }) {
     // The free server sleeps when idle; the first visitor can wait up to a minute while it
     // wakes. Keep trying, and tell them what's happening, instead of showing an error.
     let live = true, tries = 0;
+    // a colleague's notification: the comment may be SDU's own, so they sign in first
+    if (params.get("team") && !getToken()) { window.location.replace(loginFor()); return undefined; }
     const slow = setTimeout(() => live && setWaking(true), 2500);
     const get = () => publicApi.get(`/public/libraries/${slug}`, { timeout: 70000 });
     // The firm's issue email can carry the reader's address (?e=). If the mailing tool filled
@@ -5454,9 +5546,10 @@ export default function Library({ embed = false }) {
       const want = params.get("issue");
       const it = r.data.items.find((i) => i.flipbook_id === want);
       if (it && r.data.archive_gate && it.flipbook_id !== r.data.public_fid && !getReaderToken()) {
+        if (params.get("team") && getToken()) { window.location.replace(`/libraries/${r.data.id}?tab=conversations&c=${encodeURIComponent(params.get("c") || "")}`); return; }
         setGate({ it, page: Math.max(0, (parseInt(params.get("page"), 10) || 1) - 1) });
       } else if (it) { if (params.get("listen") && it.audio) setListen({ it, autoplay: false }); setOpen(it); setShelf(it.shelf || "monthly"); setStartPage(Math.max(0, (parseInt(params.get("page"), 10) || 1) - 1));
-        if (params.get("talk")) { setTalkAt({ fid: it.flipbook_id, page: Math.max(0, (parseInt(params.get("page"), 10) || 1) - 1) }); setParams((p) => { p.delete("talk"); return p; }, { replace: true }); } }
+        if (params.get("talk")) { setTalkAt({ fid: it.flipbook_id, page: Math.max(0, (parseInt(params.get("page"), 10) || 1) - 1), c: params.get("c") || "" }); setParams((p) => { p.delete("talk"); p.delete("c"); p.delete("team"); return p; }, { replace: true }); } }
     }).catch((e) => live && setError(e?.response?.status === 404 ? "This library isn't available. Check the link, or ask the publisher for a new one." : "The library couldn't be reached. Please check your connection and try again."));
     return () => { live = false; clearTimeout(slow); };
   }, [slug]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -5566,12 +5659,12 @@ export default function Library({ embed = false }) {
     setHl(Array.isArray(terms) && terms.length ? { fid: it.flipbook_id, page, terms, at: Date.now() } : null);
     if (it.shelf && it.shelf !== curShelf) setShelf(it.shelf);
     setOpen(it); setStartPage(page); setSearchSheet(false); setReadPage(page); setLeaving(false);
-    if (spot) { setSpot(null); }
-    if (isWide()) setAskOpen(true);
+    // Ask stays beside the page only for someone who was already asking
+    if (spot) { setSpot(null); if (isWide()) setAskOpen(true); }
     setParams((p) => { p.set("issue", it.flipbook_id); if (page) p.set("page", String(page + 1)); else p.delete("page"); return p; }, { replace: true });
   };
 
-  /* Opening an issue: the page behind dims, the side panel (if any) slides in, and the
+  /* Opening an issue: the page behind dims and the
      cover lifts out and grows to where the open book will sit. The reader mounts under
      it, and the cover only fades once the real page has painted in the same spot. */
   const fly = (it, el, page = 0) => {
@@ -5582,11 +5675,10 @@ export default function Library({ embed = false }) {
     const vw = window.innerWidth, vh = window.innerHeight;
     const phone = vw < 768;
     const aspect = it.aspect || 0.707;
-    const panel = vw >= WIDE ? 384 : 0;
     let H = vh - 64 - 150, W = H * aspect;
     if (phone && W > vw - 32) { W = vw - 32; H = W / aspect; }
     const railL = phone ? 0 : 84;
-    const mid = railL + (vw - railL - panel) / 2;
+    const mid = railL + (vw - railL) / 2;
     const left = phone ? (vw - W) / 2 : mid;
     const top = 64 + (vh - 64 - 110 - H) / 2;
     const g = document.createElement("div");
@@ -5595,7 +5687,6 @@ export default function Library({ embed = false }) {
     document.body.appendChild(g);
     const s = H / r.height;
     setLeaving(true);
-    if (panel) setAskOpen(true);
     const anim = g.animate([
       { transform: "translate(0px, 0px) scale(1)", offset: 0 },
       { transform: `translate(${(left - r.left) * 0.5}px, ${(top - r.top) * 0.5 - 24}px) scale(${1 + (s - 1) * 0.55})`, offset: 0.5 },
@@ -5719,7 +5810,7 @@ export default function Library({ embed = false }) {
                 <UserPlus className="w-4 h-4" /><span className={mobile && !open ? "" : "hidden sm:inline"}>{mobile ? "Register" : "Register free"}</span>
               </button>
             )}
-            {items.length > 0 && !embed && reader && <ReaderBell slug={slug} items={items} onOpen={(it, p, talk) => { openIssue(it, p); if (talk) setTalkAt({ fid: it.flipbook_id, page: p }); }} />}
+            {items.length > 0 && !embed && (reader || getToken()) && <ReaderBell slug={slug} items={all} reader={!!reader} onOpen={(it, p, c) => { if (c && isLocked(it) && getToken()) { window.location.assign(`/libraries/${lib.id}?tab=conversations&c=${c}`); return; } openIssue(it, p); if (c) setTalkAt({ fid: it.flipbook_id, page: p, c: c === true ? "" : c }); }} />}
             {items.length > 0 && !embed && reader && (
               <button onClick={() => setProfileOpen(true)} className={`h-9 rounded-full flex items-center gap-2 text-[14px] pl-1 pr-1 sm:pr-3.5 hover:bg-white/10 ${profileOpen ? "bg-white/10" : ""}`} title="Your profile: topics, industries and account" data-testid="profile-open">
                 <span className="w-7 h-7 rounded-full bg-[rgba(157,184,212,0.25)] grid place-items-center text-[12px]">{((profile?.name || reader?.name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("")) || "?"}</span>
@@ -5869,7 +5960,7 @@ export default function Library({ embed = false }) {
           ) : (
             <main className="min-h-0 grid grid-cols-1 md:grid-cols-[84px_minmax(0,1fr)]" data-testid="library-reading">
               <div className="hidden md:block min-h-0 border-r border-white/[0.06]"><DockRail items={items} current={open.flipbook_id} onOpen={openIssue} switcher={switcher("down", "")} /></div>
-              <Reader slug={slug} talkAt={talkAt} item={open} items={items} startPage={startPage} embed={embed} onOpen={openIssue} onBack={back} onPage={setReadPage}
+              <Reader slug={slug} talkAt={talkAt} askOpen={askOpen} onCloseAsk={() => setAskOpen(false)} item={open} items={items} startPage={startPage} embed={embed} onOpen={openIssue} onBack={back} onPage={setReadPage}
                 onShown={land} onSubscribe={() => setSubOpen("subscribe")} subscribed={subscribed} onShare={(it, p, head) => setShareOf({ item: it, page: p, head: head || null })}
                 lib={lib} channel={channel} onListen={(it) => listenTo(it)} reader={reader} onNeedReader={(then) => setGate({ it: open, page: readPage || 0, then, why: "pdf" })} highlight={hl && hl.fid === open.flipbook_id ? hl : null} sharedHead={sharedH != null && open ? flatHeads(open)[sharedH] || null : null}
                 onClearShared={() => { setSharedH(null); setParams((p) => { p.delete("h"); p.delete("via"); return p; }, { replace: true }); }} />
@@ -5904,7 +5995,7 @@ export default function Library({ embed = false }) {
       {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} topics={topics} name={profile?.name || ""} onClose={() => setGate(null)} onDone={(r, news, joined) => {
         remember(r); if (news) setSubscribed(true); if (joined && !toured(slug)) setTourWant(true);
         const g = gate; setGate(null);
-        if (g.then) g.then(r); else if (g.it) setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); if (isWide()) setAskOpen(true); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
+        if (g.then) g.then(r); else if (g.it) setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
       }} />}
       {subOpen && <SubscribeDialog slug={slug} lib={lib} topics={topics} issue={open} credentials={subOpen === "credentials"} onClose={() => setSubOpen(false)} onDone={(r) => { setSubscribed(true); if (r && !reader) remember(r); }} />}
       <InstallPrompt slug={slug} lib={lib} embed={embed} ready={readOnce} lift={mobile && !open} />

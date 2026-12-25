@@ -41,14 +41,14 @@ export function Login() {
   const nav = useNavigate();
   const [form, setForm] = useState({ email: "", password: "" });
   const [busy, setBusy] = useState(false);
-  if (account) return <Navigate to="/" replace />;
+  if (account) return <Navigate to={afterLogin()} replace />;
 
   const submit = async (e) => {
     e.preventDefault();
     try {
       setBusy(true);
       await login(form.email, form.password);
-      nav("/", { replace: true });
+      nav(afterLogin(), { replace: true });
     } catch (err) {
       toast.error(errMsg(err, "Could not sign in"));
     } finally {

@@ -10,11 +10,12 @@ import LibraryEditor from "./pages/LibraryEditor";
 import { Forgot, Login, RequestAccess, Reset } from "./pages/Auth";
 import { Terms, Privacy } from "./pages/Legal";
 import { AuthProvider, useAuth } from "./lib/auth";
+import { loginFor } from "./lib/api";
 
 function RequireAuth({ children }) {
   const { account } = useAuth();
   if (account === undefined) return <div className="min-h-screen bg-[#0B0F17] grid place-items-center"><Loader2 className="w-6 h-6 text-slate-500 animate-spin" /></div>;
-  if (!account) return <Navigate to="/login" replace />;
+  if (!account) return <Navigate to={loginFor()} replace />;
   return children;
 }
 
