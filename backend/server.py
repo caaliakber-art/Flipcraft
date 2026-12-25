@@ -2910,7 +2910,7 @@ async def has_private(lid: str, sid: str) -> bool:
 
 
 @api.post("/public/libraries/{slug}/register")
-async def reader_register(slug: str, body: RegisterIn, request: Request, authorization: Optional[str] = Header(None)):
+async def reader_register(slug: str, body: RegisterIn, request: Request, authorization: Optional[str] = Header(None), x_reader: Optional[str] = Header(None)):
     """Registration in one step: name, email and a password the reader chooses. The password,
     not the inbox, is what opens their desk and lets them comment, on any device."""
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1, "invite_only": 1, "invite_since": 1, "invites": 1})
@@ -2939,7 +2939,9 @@ async def reader_register(slug: str, body: RegisterIn, request: Request, authori
         raise HTTPException(status_code=409, detail="You're already registered with this email. Sign in with your password.")
     if await lead_waiting(lib, email):
         raise HTTPException(status_code=409, detail="Your place is ready. Please open the personal link you were sent and choose your password there.")
-    if prev and await has_private(lib["id"], prev["id"]):
+    rd = read_reader(x_reader)
+    mine = bool(prev and rd and rd.get("lib") == lib["id"] and rd.get("sid") == prev["id"] and rd.get("own", True) is not False)
+    if prev and not mine and await has_private(lib["id"], prev["id"]):
         # someone already keeps notes under this email on another device: only they can add a password
         raise HTTPException(status_code=409, detail="This email already has a desk. Open it on the device you used before, then add a password there.")
     if not lib.get("invite_only") and await over_limit(f"join:{ip}", 60, 3600):
