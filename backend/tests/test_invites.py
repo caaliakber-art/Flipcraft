@@ -103,7 +103,9 @@ def test_people_already_in_stay_in():
 def test_a_code_works_once_for_a_colleague_and_passes_codes_on():
     server, run, c, O = start("inv-code")
     lead = spare(c, O, leader=True)
-    assert join(c, lead, "x@client.com").status_code == 403           # colleagues only
+    out = join(c, lead, "x@client.com")                               # colleagues only, and the code isn't used up
+    assert out.status_code == 403 and "colleagues only" in out.json()["detail"]
+    assert c.get(U).json()["domain"] == "sdu.works"
     assert c.get(f"{U}/invite/{lead}").json()["guest"] is False       # looking doesn't use it up
     tok = join(c, lead.lower().replace("-", " ")).json()["token"]     # typed any way
     assert c.get(U, headers=R(tok)).json()["items"]

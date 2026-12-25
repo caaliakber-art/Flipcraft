@@ -2578,7 +2578,7 @@ async def public_library(slug: str, x_reader: Optional[str] = Header(None), auth
         # the welcome page: the name and the look, and nothing of what is inside
         brand = await get_brand(lib["owner_hash"])
         return {"id": lib["id"], "slug": slug, "title": lib["title"], "subtitle": lib.get("subtitle", ""), "pitch_title": lib.get("pitch_title", ""),
-                "invite_only": True, "locked": True, "items": [], "shelves": [], "colleagues_only": invites.settings(lib)["colleagues_only"],
+                "invite_only": True, "locked": True, "items": [], "shelves": [], "colleagues_only": invites.settings(lib)["colleagues_only"], "domain": TEAM_DOMAINS[0] if TEAM_DOMAINS else "",
                 "brand": Brand(**brand).model_dump() if brand else Brand().model_dump(), "desk_email": mail_ready()}
     if hit and time.monotonic() - hit[0] < LIBRARY_TTL:
         return hit[1]
@@ -5500,6 +5500,11 @@ async def invite_text(lib: dict) -> str:
     return INVITE_TEXT.format(firm=firm_short((await get_brand(lib["owner_hash"]) or {}).get("name", "")) or "the firm")
 
 
+async def colleagues_text(lib: dict) -> str:
+    firm = firm_short((await get_brand(lib["owner_hash"]) or {}).get("name", "")) or "our"
+    return f"This invitation is for {firm} colleagues only and works with an email at {TEAM_DOMAINS[0] if TEAM_DOMAINS else 'the firm'}. If you're not a colleague, please ask for an invitation of your own below."
+
+
 async def find_invite(lib: dict, code: str, email: str, ip: str, sub: Optional[dict] = None) -> dict:
     """The open invitation behind a code, for this address, or a clear reason why not."""
     if not code.strip():
@@ -5512,7 +5517,7 @@ async def find_invite(lib: dict, code: str, email: str, ip: str, sub: Optional[d
         await failed_try(key)
         raise HTTPException(status_code=403, detail=await invite_text(lib))
     if inv["kind"] != "guest" and invites.settings(lib)["colleagues_only"] and not is_ours(email):
-        raise HTTPException(status_code=403, detail=f"This code is for colleagues. Please use your {TEAM_DOMAINS[0] if TEAM_DOMAINS else 'work'} email.")
+        raise HTTPException(status_code=403, detail=await colleagues_text(lib))
     if (sub or {}).get("access_off") and inv["kind"] == "member":  # only the firm lets back in someone it stopped
         raise HTTPException(status_code=403, detail=await invite_text(lib))
     return inv
@@ -5738,7 +5743,7 @@ async def my_invites(slug: str, x_reader: Optional[str] = Header(None)):
             continue  # gone back to the owner
         out.append({"code": invites.pretty(r["code"]), "state": st, "until": end.isoformat() if end and st == "open" else "",
                     "who": who.get(r["used_by"], {}).get("name", "A colleague") if st == "used" else ""})
-    return {"codes": out, "colleagues_only": invites.settings(lib)["colleagues_only"]}
+    return {"codes": out, "colleagues_only": invites.settings(lib)["colleagues_only"], "domain": TEAM_DOMAINS[0] if TEAM_DOMAINS else ""}
 
 
 @api.get("/public/libraries/{slug}/shared/{code}")
