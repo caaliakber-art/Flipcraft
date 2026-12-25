@@ -14,6 +14,7 @@ import { Insights } from "../components/Insights";
 import { Invites } from "../components/Invites";
 import { NextIssue } from "../components/NextIssue";
 import { SpotVideos } from "../components/SpotVideos";
+import { RemoveLibrary } from "../components/RemoveLibrary";
 import EmailLink from "../components/EmailLink";
 import { AudioDialog, AudioQueueDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
 
@@ -304,6 +305,7 @@ export default function LibraryEditor() {
             <textarea readOnly value={embed} rows={5} className="w-full rounded-md bg-black/30 border border-white/10 p-2 font-mono text-[11px] text-slate-300" onFocus={(e) => e.target.select()} data-testid="library-embed-code" />
             <Button variant="secondary" className="w-full" onClick={async () => { await copyText(embed); toast.success("Embed code copied"); }}>Copy embed code</Button>
           </div>
+          <RemoveLibrary id={id} onRemoved={() => nav("/")} />
           </aside>
         </div>
         )}

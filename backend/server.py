@@ -1437,14 +1437,75 @@ async def add_library_item(lid: str, body: AddItem, ohash: str = Depends(require
     return await library_view(lib, public=False)
 
 
-@api.delete("/libraries/{lid}")
-async def delete_library(lid: str, ohash: str = Depends(require_manager)):
-    lib = await owned_library(lid, ohash)
-    library_cache.clear()
+class LibraryRemove(BaseModel):
+    name: str = Field(max_length=200)
 
-    await db.libraries.update_one({"id": lid}, {"$set": {"is_deleted": True}})
-    search_cache.pop(lib["slug"], None)
+
+async def library_issues(lib: dict) -> int:
+    """Issues still on the library's shelves, those whose upload never finished included."""
+    return await db.flipbooks.count_documents({"id": {"$in": [i["flipbook_id"] for i in lib.get("items", [])]}, "is_deleted": False})
+
+
+@api.get("/libraries/{lid}/remove")
+async def library_remove_check(lid: str, authorization: Optional[str] = Header(None)):
+    """What an owner is shown before deleting a library."""
+    lib, _, _ = await invite_admin(lid, authorization, owner=True)
+    return {"title": lib["title"], "issues": await library_issues(lib), "readers": await db.subscribers.count_documents({"library_id": lid}),
+            "comments": await db.comments.count_documents({"library_id": lid}), "questions": await db.asks.count_documents({"library_id": lid}),
+            "videos": await db.reels.count_documents({"lid": lid, "deleted": {"$ne": True}})}
+
+
+@api.post("/libraries/{lid}/remove")
+async def remove_library(lid: str, body: LibraryRemove, authorization: Optional[str] = Header(None)):
+    """An owner deletes a library for good, with its readers and everything kept about them. The
+    owner types its name, and a library that still holds issues is refused whoever asks: the issues
+    are taken out first, which no slip of the hand does to a full library."""
+    lib, uid, _ = await invite_admin(lid, authorization, owner=True)
+    n = await library_issues(lib)
+    if n:
+        raise HTTPException(status_code=409, detail=f"This library still holds {n} {'issue' if n == 1 else 'issues'}. Take them out before deleting it.")
+    if " ".join(body.name.split()) != " ".join(lib["title"].split()):
+        raise HTTPException(status_code=400, detail="That isn't the name of this library.")
+    # closed first, so nothing new arrives; only if no issue was added in the meantime
+    shut = await db.libraries.update_one({"id": lid, "is_deleted": False, "items": lib.get("items")}, {"$set": {"is_deleted": True, "removing": True}})
+    if not shut.modified_count:
+        raise HTTPException(status_code=409, detail="This library was changed just now. Reload the page and check it again.")
+    logger.info("Library %s deleted by %s", lid, uid)
+    await erase_library(lib)
     return {"ok": True}
+
+
+# Everything kept per library, under its library_id. Issues belong to the workspace, not to a library.
+LIBRARY_COLLECTIONS = ("subscribers", "desk", "comments", "readlog", "asks", "asks_removed", "pulse", "lens", "lens_personal", "material", "prepared", "prime_cycles", "prime_input",
+                       "team_notes", "briefs", "audio", "campaigns", "milestones", "notices", "invites", "invite_requests", "push_subs")
+
+
+async def erase_library(lib: dict) -> None:
+    """Clears a closed library: stored files, then records, and the library itself last, so that
+    a restart half way can carry on from the start (see startup)."""
+    lid, slug = lib["id"], lib["slug"]
+    paths = {f.get("path") for c in (db.material, db.prime_input) for m in await c.find({"library_id": lid}, {"_id": 0, "files": 1}).to_list(None) for f in m.get("files", [])}
+    paths |= {a.get("path") async for a in db.audio.find({"library_id": lid}, {"_id": 0, "path": 1})}
+    async for r in db.reels.find({"lid": lid}, {"_id": 0, "video": 1, "poster": 1}):
+        for p in (r.get("video"), r.get("poster")):
+            if p and not await db.reels.find_one({"lid": {"$ne": lid}, "$or": [{"video": p}, {"poster": p}]}, {"_id": 1}):
+                paths.add(p)
+    await drop_stored([p for p in paths if p])
+    sids = [s["id"] async for s in db.subscribers.find({"library_id": lid}, {"_id": 0, "id": 1})]
+    await db.readlog.delete_many({"sid": {"$in": sids}})  # older reading history doesn't name the library
+    for name in LIBRARY_COLLECTIONS:
+        await db[name].delete_many({"library_id": lid})
+    await db.reels.delete_many({"lid": lid})
+    await db.shortlinks.delete_many({"target.slug": slug})
+    await db.libraries.delete_one({"id": lid, "is_deleted": True})
+    for cache in (library_cache, search_cache, door_cache, reels_cache, signals_cache):
+        cache.clear()
+
+
+async def finish_removals() -> None:
+    """A library whose deletion a restart cut short."""
+    async for lib in db.libraries.find({"removing": True, "is_deleted": True}, {"_id": 0}):
+        await erase_library(lib)
 
 
 @api.get("/libraries/{lid}/stats")
@@ -6962,6 +7023,7 @@ async def startup():
     # audio cut short by a restart carries on from its last finished part
     await db.audio.update_many({"status": "generating"}, {"$set": {"status": "waiting", "resume_at": now_iso()}})
     await db.audio_parts.create_index([("flipbook_id", 1), ("i", 1)], unique=True)
+    asyncio.create_task(finish_removals())
     asyncio.create_task(audio_queue_loop())
     asyncio.create_task(milestone_loop())
     await db.milestones.create_index([("library_id", 1), ("key", 1)], unique=True)
