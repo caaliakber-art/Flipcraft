@@ -27,6 +27,18 @@ export const FlipBook = forwardRef(({ book, accent, onFlip, onReady, onTurnStart
       update: () => pfRef.current?.update(),
       // book geometry inside the stage, used to fill the empty half next to a closed cover
       rect: () => { try { return pfRef.current?.getRender().getRect(); } catch { return null; } },
+      // a click on the page turns it, as if the book had taken the press itself
+      tap: (clientX, clientY) => {
+        const b = elRef.current?.querySelector(".stf__block")?.getBoundingClientRect() || elRef.current?.getBoundingClientRect();
+        if (b) pfRef.current?.getFlipController().flip({ x: clientX - b.left, y: clientY - b.top });
+      },
+      // drops a touch the book has begun to follow, when it turns out to be selecting text
+      letGo: () => {
+        const pf = pfRef.current;
+        if (!pf) return;
+        pf.getUI().touchPoint = null;
+        if (pf.isUserTouch) { pf.isUserTouch = false; pf.isUserMove = false; pf.getFlipController().stopMove(); }
+      },
       orientation: () => pfRef.current?.getOrientation(),
       // the sheet shown while uncovering an inside cover (see blankEdges)
       blank: () => { try { return pfRef.current?.getPageCollection()?.__blankEl || null; } catch { return null; } },

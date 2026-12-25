@@ -28,7 +28,7 @@ export function AddColleague({ start, person = null, onDone, onClose }) {
     setBusy(true);
     const { name, email } = who || { name: f.name.trim(), email: f.email.trim() };
     try {
-      const { data } = await api.post("/team", { name, email });
+      const { data } = await api.post("/team", { name, email, comments_only: true });
       setMade({ name, email: data.email, pw: data.password });
       onDone({ key: `s:${data.user_id}`, name, title: "", team: true });
     } catch (e) { toast.error(errMsg(e)); }
@@ -41,7 +41,7 @@ export function AddColleague({ start, person = null, onDone, onClose }) {
     <div ref={box} className="mt-2 rounded-xl border border-white/15 bg-black/20 p-3 space-y-2 text-white" data-testid="add-colleague">
       <div className="flex items-start gap-2">
         <p className="flex-1 text-[13px] leading-snug">{made ? `${made.name} can now respond for SDU and is tagged` : who ? `Let ${who.name} respond for SDU?` : "Let a colleague respond for SDU"}
-          <span className="block text-[12px] text-white/55">{made ? "No email goes out, so please send them this. The password is shown only once." : "They will see readers' questions to SDU and the team's notes."}</span></p>
+          <span className="block text-[12px] text-white/55">{made ? "No email goes out, so please send them this. The password is shown only once." : "They will see readers' questions and the team's notes, and answer as SDU. They can't change any issue."}</span></p>
         <button type="button" onClick={onClose} className="text-white/45 hover:text-white" aria-label="Close"><X className="w-3.5 h-3.5" /></button>
       </div>
       {made ? <>
