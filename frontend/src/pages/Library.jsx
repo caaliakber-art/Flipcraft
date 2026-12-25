@@ -2899,7 +2899,7 @@ function joinPerks(reason, lib) {
    Everything else (industries, topics, company, issue emails) waits for the profile. A reader
    we already know on this device (from the issue email or an earlier visit) only adds a password. */
 function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: knownEmail = "", item = null, onClose, onDone }) {
-  const [mode, setMode] = useState("join");
+  const [mode, setMode] = useState(reason === "again" ? "signin" : "join");
   const [f, setF] = useState({ name: knownName, email: knownEmail, password: "", website: "" });
   const [step, setStep] = useState(knownName && knownEmail ? "secret" : "who"); // who | secret
   const edition = reason === "edition";
@@ -2951,7 +2951,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
   const field = "w-full h-12 rounded-xl bg-black/25 border border-white/15 px-4 text-[16px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
   const copy = JOIN_COPY[reason] || JOIN_COPY.desk;
   const [title, line] = mode === "forgot" ? ["Choose a new password", "Enter the email you registered with and we'll send you a link to set a new password."]
-    : mode === "signin" ? ["Welcome back", "Sign in and pick up where you left off, on any device."]
+    : mode === "signin" ? ["Welcome back", reason === "again" ? "Your sign-in on this device has ended. Sign in again to open your profile." : "Sign in and pick up where you left off, on any device."]
     : step === "secret" ? [first ? `Nice to meet you, ${first}` : "One last step", "Choose a password and you're in. It keeps your space yours on any device."]
     : [fill(copy[0], lib), fill(copy[1], lib)];
   const perks = joinPerks(reason, lib);
@@ -5618,12 +5618,41 @@ export default function Library({ embed = false }) {
     try { localStorage.setItem(READER_KEY(slug), JSON.stringify(r)); } catch { /* private mode */ }
     setReaderToken(r.token); setReader(r);
   }, [slug]);
+  // Their profile, asked for again by itself after a short failure (the server restarting, a weak signal).
+  // meState: loading | ready | failed | ended (this device's sign-in no longer matches a reader).
+  const [meState, setMeState] = useState("loading");
+  const [meTry, setMeTry] = useState(0);
+  const profileTap = useRef(false); // they tapped their initials before the profile was here
   useEffect(() => {
     if (!reader?.token) { setProfile(null); return; }
-    let live = true;
-    publicApi.get(`/public/libraries/${slug}/me`, { timeout: 70000 }).then((r) => live && setProfile(r.data)).catch(() => live && setProfile(null));
-    return () => { live = false; };
-  }, [reader?.token, slug]);
+    let live = true, timer = 0;
+    const load = (waits) => {
+      setMeState("loading");
+      publicApi.get(`/public/libraries/${slug}/me`, { timeout: 70000 }).then((r) => {
+        if (!live) return;
+        setProfile(r.data); setMeState("ready");
+        if (profileTap.current) { profileTap.current = false; toast.dismiss("profile"); setProfileOpen(true); }
+      }).catch((e) => {
+        if (!live) return;
+        setProfile(null);
+        const ended = e?.response?.status === 401;
+        if (!ended && waits.length) { timer = setTimeout(() => load(waits.slice(1)), waits[0]); return; }
+        setMeState(ended ? "ended" : "failed");
+        if (!profileTap.current) return;
+        profileTap.current = false; toast.dismiss("profile");
+        if (ended) setGate({ why: "again" }); else toast.error("Your profile couldn't be opened. Please check your connection and tap again.");
+      });
+    };
+    load([3000, 8000]);
+    return () => { live = false; clearTimeout(timer); };
+  }, [reader?.token, slug, meTry]);
+  const openProfile = () => {
+    if (profile) { setProfileOpen(true); return; }
+    if (meState === "ended") { setGate({ why: "again" }); return; }
+    profileTap.current = true;
+    toast.loading("Opening your profile…", { id: "profile" });
+    if (meState === "failed") setMeTry((n) => n + 1);
+  };
   const mine = useMemo(() => ({ industry: profile?.industry || "", words: profile?.words || [], topics: profile ? [...new Set([...(profile.interests || []), ...(profile.also || [])])] : [] }), [profile]);
   // my desk: theirs once this device has their own sign-in
   const [deskItems, setDeskItems] = useState([]);
@@ -5976,7 +6005,7 @@ export default function Library({ embed = false }) {
             )}
             {items.length > 0 && !embed && (reader || getToken()) && <ReaderBell slug={slug} items={all} reader={!!reader} onOpen={(it, p, c) => { if (c && isLocked(it) && getToken()) { window.location.assign(`/libraries/${lib.id}?tab=conversations&c=${c}`); return; } openIssue(it, p); if (c) setTalkAt({ fid: it.flipbook_id, page: p, c: c === true ? "" : c }); }} />}
             {items.length > 0 && !embed && reader && (
-              <button onClick={() => setProfileOpen(true)} className={`h-9 rounded-full flex items-center gap-2 text-[14px] pl-1 pr-1 sm:pr-3.5 hover:bg-white/10 ${profileOpen ? "bg-white/10" : ""}`} title="Your profile: topics, industries and account" data-testid="profile-open">
+              <button onClick={openProfile} className={`h-9 rounded-full flex items-center gap-2 text-[14px] pl-1 pr-1 sm:pr-3.5 hover:bg-white/10 ${profileOpen ? "bg-white/10" : ""}`} title="Your profile: topics, industries and account" data-testid="profile-open">
                 <ReaderMark name={profile?.name || reader?.name} look={profile?.look} size={30} />
                 <span className="hidden sm:inline max-w-[110px] truncate">{(profile?.name || reader?.name || "Profile").split(" ")[0]}</span>
               </button>
@@ -6159,6 +6188,7 @@ export default function Library({ embed = false }) {
       {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} name={profile?.name || ""} email={profile?.own && !profile?.has_password ? profile?.email || "" : ""} onClose={() => setGate(null)} onDone={(r, news, joined) => {
         remember(r); if (news) setSubscribed(true); if (joined && !toured(slug)) setTourWant(true);
         const g = gate; setGate(null);
+        if (g.why === "again" && !joined) setProfileWant(true);
         if (g.then) g.then(r); else if (g.it) setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
       }} />}
       {subOpen && <SubscribeDialog slug={slug} lib={lib} topics={topics} issue={open} credentials={subOpen === "credentials"} onClose={() => setSubOpen(false)} onDone={(r) => { setSubscribed(true); if (r && !reader) remember(r); }} />}
