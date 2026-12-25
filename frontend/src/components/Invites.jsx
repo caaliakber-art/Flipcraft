@@ -41,6 +41,7 @@ function SwitchOn({ d, onClose, onDone }) {
         </div>
         <ul className="text-sm text-slate-300 list-disc pl-5 space-y-1">
           <li>Someone who only ever opened the link, without giving an email, sees the welcome page and can ask for an invitation.</li>
+          {d.settings.colleagues_only && <li>Colleagues' codes work only with an email at {d.domain || "the firm"}. Clients come in only when you invite them personally.</li>}
           <li>Shared videos and cards still open, that one item only. A shared issue shows its cover and headings.</li>
           <li>Ask SDU: {d.settings.ask} questions a month for each reader, {d.settings.ask_personal} in a Personal edition, no monthly limit for the leadership group.</li>
           <li>Your team, signed in to the dashboard, reads as before.</li>
@@ -64,7 +65,7 @@ function Numbers({ d, onSave }) {
         {num("ask", "Ask SDU questions a month, each reader", 0, 1000)}{num("ask_personal", "The same, for Personal edition readers", 0, 1000)}
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-3 text-sm flex-1 min-w-[260px]"><Switch checked={f.colleagues_only} onCheckedChange={(v) => setF({ ...f, colleagues_only: v })} />Codes work only with an email at {d.domain || "the firm"}</label>
+        <label className="flex items-center gap-3 text-sm flex-1 min-w-[260px]"><Switch checked={f.colleagues_only} onCheckedChange={(v) => setF({ ...f, colleagues_only: v })} />SDU colleagues only: codes work only with an email at {d.domain || "the firm"}</label>
         <Button size="sm" disabled={!dirty} onClick={() => onSave({ leader: f.leader || 0, joiner: f.joiner || 0, days: f.days || 1, spare: f.spare || 0, ask: f.ask || 0, ask_personal: f.ask_personal || 0, colleagues_only: f.colleagues_only })} data-testid="invites-save">Save</Button>
       </div>
     </Card>
@@ -182,7 +183,7 @@ export function Invites({ id, lib }) {
   if (!d) return <Loader2 className="w-5 h-5 animate-spin text-slate-500" />;
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast.success(ok); await load(); return r?.data || true; } catch (e) { toast.error(errMsg(e)); return null; } };
   const save = async (body) => { try { const { data } = await api.put(`/libraries/${id}/invites`, body); setD(data); toast.success(body.on === true ? "Invitations are on" : body.on === false ? "Open to everyone again" : "Saved"); return true; } catch (e) { toast.error(errMsg(e)); return false; } };
-  const codeMsg = (c) => `You're invited to the SDU ${lib.title}. One place, one person.\nCode: ${c.code}\n${c.link}`;
+  const codeMsg = (c) => `You're invited to the SDU ${lib.title}. One place, one person.${d.settings.colleagues_only ? ` For SDU colleagues only: use your ${d.domain || "SDU"} email and please don't forward it.` : ""}\nCode: ${c.code}\n${c.link}`;
   const guestMsg = (c) => `Dear ${c.name},\nWe'd like you to have the SDU ${lib.title}. This link is yours, it opens straight away:\n${c.link}`;
   const guest = async (name, email) => { const r = await act(() => api.post(`/libraries/${id}/invites/guest`, { name, email })); if (r) { await copyMsg(guestMsg(r)); return true; } return false; };
   const spare = async (body) => { const r = await act(() => api.post(`/libraries/${id}/invites/spare`, body)); if (r) await copyMsg(r.codes.map(codeMsg).join("\n\n")); return r; };
@@ -235,7 +236,7 @@ export function Invites({ id, lib }) {
             {list("spare")}
           </Card>
         )}
-        <Card title="Invite a client personally" note="A link that opens for them in one tap: no code, nothing to fill in. It waits 30 days.">
+        <Card title="Invite a client personally" note="The only way in for clients: colleagues' codes don't work for them. A link opens for them in one tap, and waits 30 days.">
           <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); if (await guest(g.name, g.email)) setG({ name: "", email: "" }); }}>
             <div className="grid sm:grid-cols-2 gap-2"><Input required value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="Name" aria-label="Client's name" data-testid="guest-name" /><Input required type="email" value={g.email} onChange={(e) => setG({ ...g, email: e.target.value })} placeholder="Email" aria-label="Client's email" data-testid="guest-email" /></div>
             <Button type="submit" size="sm" data-testid="guest-make"><UserPlus className="w-4 h-4 mr-1.5" />Make and copy the message</Button>

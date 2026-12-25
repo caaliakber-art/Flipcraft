@@ -105,7 +105,7 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
 
   const guest = look?.guest;
   const [title, line] = mode === "join" && guest ? [`${first(look.name)}, this is for you`, `${look.by || firm} would like you to have the ${firm} ${lib.title}: what changed this month, and what it means for you.`]
-    : mode === "join" ? [look?.by ? `${first(look.by)} has invited you in` : "You're invited", "Tell us who you are and choose a password. It opens your space on any device."]
+    : mode === "join" ? [look?.by ? `${first(look.by)} has invited you in` : "You're invited", `${lib.colleagues_only ? `This invitation is for ${firm} colleagues only. Use your ${lib.domain || firm} email` : "Tell us who you are"} and choose a password. It opens your space on any device.`]
     : mode === "lead" ? [`Welcome, ${first(look.name)}`, "Your place is ready. Choose a password and start reading. It opens your space on any device."]
     : mode === "signin" ? ["Welcome back", "Sign in and pick up where you left off."]
     : mode === "forgot" ? ["Choose a new password", "Enter the email you registered with."]
@@ -166,6 +166,7 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
               {!["code", "asked", "lead"].includes(mode) && !look?.lead && !(mode === "join" && guest) && <p><button onClick={() => go("code")} className={link}>Enter an invitation code</button></p>}
               {mode === "asked" && <p><button onClick={() => go("code")} className={link}>Back</button></p>}
               {!["signin", "asked", "lead"].includes(mode) && !known && <p>Already reading with us? <button onClick={() => go("signin")} className={link} data-testid="door-signin">Sign in</button></p>}
+              {mode === "join" && !guest && lib.colleagues_only && <p>Not at {firm}? <button onClick={() => go("ask")} className={link} data-testid="door-outsider">Ask for an invitation of your own</button></p>}
               {["code", "signin"].includes(mode) && !look?.lead && <p>No code? <button onClick={() => go("ask")} className={link} data-testid="door-ask">Ask {firm} for an invitation</button></p>}
               {["join", "ask", "lead"].includes(mode) && <p className="text-[12.5px] text-white/50 leading-relaxed">{lib.brand?.name || firm} uses your details only to run your reading space and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white">Privacy note</a></p>}
             </div>
@@ -184,7 +185,7 @@ export function InvitePanel({ slug, lib, firm, data, onClose }) {
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const left = data.codes.filter((c) => c.state === "open");
   const used = data.codes.filter((c) => c.state === "used");
-  const text = (c) => `I have an invitation to the ${firm} ${lib.title} and I'd like you to have it.\nCode: ${c.code}\n${inviteLink(slug, c.code)}`;
+  const text = (c) => `I have an invitation to the ${firm} ${lib.title} and I'd like you to have it.${data.colleagues_only ? ` It is for ${firm} colleagues only, so use your ${data.domain || firm} email and please don't forward it.` : ""}\nCode: ${c.code}\n${inviteLink(slug, c.code)}`;
   const send = async (c) => {
     if (navigator.share) { try { await navigator.share({ text: text(c) }); } catch { /* closed the share sheet */ } return; }
     window.open(`https://wa.me/?text=${encodeURIComponent(text(c))}`, "_blank", "noopener,noreferrer");
@@ -197,7 +198,8 @@ export function InvitePanel({ slug, lib, firm, data, onClose }) {
           <h2 className="flex-1 text-[26px] font-light leading-tight">{left.length ? `You have ${left.length} invitation${left.length === 1 ? "" : "s"} to give` : "Your invitations are all given"}</h2>
           <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full hover:bg-white/10 shrink-0" aria-label="Close"><X className="w-4 h-4" /></button>
         </div>
-        {left.length > 0 && <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">Each one opens the {lib.title} for one {data.colleagues_only ? "colleague" : "person"}. Pass them to people who will enjoy it.</p>}
+        {left.length > 0 && <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">{data.colleagues_only ? `For ${firm} colleagues only. Each one opens the ${lib.title} for one colleague, with their ${data.domain || firm} email.` : `Each one opens the ${lib.title} for one person. Pass them to people who will enjoy it.`}</p>}
+        {data.colleagues_only && <p className="mt-3 rounded-2xl bg-white/[0.06] p-3.5 text-[14px] text-white/80 leading-relaxed" data-testid="invite-not-clients">Please don't send these to clients. {firm} invites clients personally, and anyone outside the firm can ask for an invitation on the welcome page.</p>}
         <ul className="mt-5 space-y-3">
           {left.map((c) => (
             <li key={c.code} className="rounded-2xl lib-glass p-4" data-testid="invite-code">
