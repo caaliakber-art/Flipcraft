@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Check } from "lucide-react";
+import { Bell, Check, Flag, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { api, errMsg } from "../lib/api";
 import { TeamNotify } from "./Notify";
@@ -7,6 +7,26 @@ import { TeamNotify } from "./Notify";
 const ago = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 
 const STATE = { approve: "to approve", waiting: "waiting for a reply" };
+
+/* For owners: a milestone, or someone asking for credentials, a conversation or a login. */
+function News({ rows }) {
+  return (
+    <ul className="max-h-[30vh] overflow-y-auto divide-y divide-white/5 border-b border-white/10 pb-1" data-testid="team-news">
+      {rows.map((x) => {
+        const Icon = x.kind === "milestone" ? Flag : UserPlus;
+        return (
+          <li key={x.id}>
+            <a href={x.url} className="flex gap-2.5 py-2 px-1 rounded hover:bg-white/5">
+              <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${x.new ? "text-blue-400" : "text-slate-500"}`} />
+              <span className="min-w-0 flex-1"><span className="block text-sm text-slate-100">{x.title}</span><span className="block text-xs text-slate-500 truncate">{x.body}</span></span>
+              <span className="text-xs text-slate-500 shrink-0">{ago(x.at)}</span>
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /* A colleague's bell: comments on pages in the areas they look after until someone replies,
    anything given to them or tagging them, and new team comments. Each person picks their own
@@ -43,12 +63,13 @@ export function TeamAlerts({ me, onWaiting }) {
   };
   return (
     <div ref={box} className="relative">
-      <button onClick={toggle} aria-expanded={open} aria-label={d.unread ? `Reader comments, ${d.unread} new` : "Reader comments"} className={`relative w-10 h-10 rounded-md grid place-items-center hover:bg-white/10 ${open ? "bg-white/10" : ""}`} data-testid="team-bell">
+      <button onClick={toggle} aria-expanded={open} aria-label={d.unread ? `Notifications, ${d.unread} new` : "Notifications"} className={`relative w-10 h-10 rounded-md grid place-items-center hover:bg-white/10 ${open ? "bg-white/10" : ""}`} data-testid="team-bell">
         <Bell className="w-4 h-4" />
         {d.unread > 0 && <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-500 text-white text-[10px] grid place-items-center">{d.unread}</span>}
       </button>
       {open && (
-        <div className="absolute right-0 top-12 w-[min(400px,calc(100vw-24px))] rounded-xl border border-white/10 bg-[#111827] shadow-2xl p-3 z-50 space-y-2" data-testid="team-bell-panel">
+        <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-12 sm:w-[400px] rounded-xl border border-white/10 bg-[#111827] shadow-2xl p-3 z-50 space-y-2" data-testid="team-bell-panel">
+          {!pick && d.news?.length > 0 && <News rows={d.news} />}
           <div className="flex items-center gap-2">
             <p className="text-sm font-medium">Comments for you</p>
             <span className="text-xs text-slate-500 truncate">{d.areas?.length ? d.areas.join(", ") : "All areas"}</span>
@@ -83,7 +104,7 @@ export function TeamAlerts({ me, onWaiting }) {
               ))}
             </ul>
           )}
-          <TeamNotify />
+          <TeamNotify owner={d.owner} />
         </div>
       )}
     </div>

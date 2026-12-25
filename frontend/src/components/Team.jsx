@@ -73,6 +73,8 @@ export function Team({ account }) {
   const load = useCallback(() => api.get("/team").then((r) => setT(r.data)).catch(() => setT(false)), []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (account?.user?.is_admin) api.get("/admin/requests").then((r) => setRequests(r.data)).catch(() => {}); }, [account]);
+  // a notification about a login request opens the dashboard on it
+  useEffect(() => { if (requests?.length && window.location.hash === "#access-requests") document.getElementById("access-requests")?.scrollIntoView({ block: "center" }); }, [requests, t]);
   const add = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -144,7 +146,7 @@ export function Team({ account }) {
       )}
       {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate and only decides which team comments they see: comments for "Managers and above" are hidden from team members. Moderators approve reader comments before every reader sees them. Keep at least two owners, so the workspace never depends on one login.</p>}
       {requests && requests.length > 0 && (
-        <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" data-testid="access-requests">
+        <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" id="access-requests" data-testid="access-requests">
           <p className="text-sm font-medium text-amber-200">Access requests</p>
           {requests.map((r) => (
             <div key={r.id} className="text-sm flex items-start gap-3">

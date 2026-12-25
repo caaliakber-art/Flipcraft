@@ -144,10 +144,10 @@ export default function LibraryEditor() {
       </header>
 
       <nav className="border-b border-white/10 bg-[#0B0F17]">
-        <div className="max-w-6xl mx-auto px-6 flex gap-6" role="tablist" aria-label="Library sections">
+        <div className="max-w-6xl mx-auto px-6 flex gap-6 overflow-x-auto" role="tablist" aria-label="Library sections">
           {TABS.map(([k, n]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`editor-tab-${k}`}
-              className={`relative h-11 text-sm transition-colors ${tab === k ? "text-white font-medium" : "text-slate-400 hover:text-slate-200"}`}>
+              className={`relative h-11 text-sm whitespace-nowrap shrink-0 transition-colors ${tab === k ? "text-white font-medium" : "text-slate-400 hover:text-slate-200"}`}>
               {n}{k === "issues" && <span className="ml-1.5 text-xs text-slate-500">{items.length}</span>}
               {k === "conversations" && waiting > 0 && <span className="ml-1.5 inline-grid place-items-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400/20 text-amber-300 text-[11px]" title="Waiting for a reply" data-testid="tab-waiting">{waiting}</span>}
               <span className={`absolute inset-x-0 bottom-0 h-0.5 rounded-full ${tab === k ? "bg-white" : "bg-transparent"}`} />
@@ -244,7 +244,7 @@ export default function LibraryEditor() {
         )}
 
         {tab === "readers" && (
-        <Subscribers id={id} title={lib.title} slug={lib.slug} />
+        <Subscribers id={id} title={lib.title} slug={lib.slug} start={params.get("who")} />
         )}
 
         {tab === "stats" && <Insights id={id} onOpenReaders={() => setTab("readers")} />}

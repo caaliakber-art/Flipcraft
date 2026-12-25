@@ -23,6 +23,7 @@ import pymupdf as fitz
 from toc import parse_toc
 import ask as ask_mod
 import lens as lens_mod
+import milestones
 import personal
 import push
 from covermask import cover_mask
@@ -658,14 +659,17 @@ class AccessRequestIn(BaseModel):
 
 
 @api.post("/auth/request-access")
-async def request_access(body: AccessRequestIn, request: Request):
+async def request_access(body: AccessRequestIn, request: Request, background: BackgroundTasks):
     if body.website:
         return {"ok": True}
     if await over_limit(f"access:{client_ip(request)}", 5, 3600):
         raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
-    await db.access_requests.update_one({"email": body.email.strip().lower()}, {"$set": {
+    email = body.email.strip().lower()
+    await db.access_requests.update_one({"email": email}, {"$set": {
         "name": body.name.strip(), "organisation": body.organisation.strip(), "message": body.message.strip(), "updated_at": now_iso()},
         "$setOnInsert": {"id": uuid.uuid4().hex[:12], "created_at": now_iso()}}, upsert=True)
+    req = await db.access_requests.find_one({"email": email}, {"_id": 0, "id": 1})
+    background.add_task(tell_access, req["id"], body.name.strip(), " · ".join(x for x in (body.organisation.strip(), email, body.message.strip()) if x))
     return {"ok": True}
 
 
@@ -841,6 +845,7 @@ async def access_request_delete(rid: str, authorization: Optional[str] = Header(
     if user["email"] not in DEMO_ACCOUNTS:
         raise HTTPException(status_code=403, detail="Not allowed")
     await db.access_requests.delete_one({"id": rid})
+    await db.notices.delete_many({"kind": "access", "ref": rid})
     return {"ok": True}
 
 
@@ -1452,11 +1457,12 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
         x["opens"] += r.get("opens", 0); x["pages"] += len(r.get("pages", [])); x["issues"] += 1
         x["last"] = max(x["last"], r.get("last") or "")
     asked: Dict[str, int] = {}
-    q30 = q_prev = 0
+    q_all = q30 = q_prev = 0
     uncovered: Dict[str, dict] = {}
     async for a in db.asks.find({"library_id": lid}, {"_id": 0, "sid": 1, "question": 1, "covered": 1, "created_at": 1, "follow_up": 1}):
         if a.get("sid"):
             asked[a["sid"]] = asked.get(a["sid"], 0) + 1
+        q_all += 1
         at = a.get("created_at", "")
         if at >= ago(30):
             q30 += 1
@@ -1495,8 +1501,11 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
                 ind[name] = ind.get(name, 0) + 1
         i["known"] = len(issue_sids.get(i["flipbook_id"], ()))
         i["industries"] = sorted(({"name": k, "n": n} for k, n in ind.items()), key=lambda r: -r["n"])[:8]
+    facts = milestones.facts(vis, len(registered), q_all, monthly)
+    done = await db.milestones.find({"library_id": lid}, {"_id": 0, "title": 1, "at": 1}).sort("at", -1).to_list(3)
     return {
-        "latest": latest, "prev": prev,
+        "latest": latest, "prev": prev, "people": people,
+        "milestones": {"recent": done, "next": milestones.coming(facts)},
         "kpis": {
             "readers_latest": latest["readers"] if latest else 0, "readers_prev": prev["readers"] if prev else None,
             "readthrough_latest": latest["readthrough"] if latest else 0, "readthrough_prev": prev["readthrough"] if prev else None,
@@ -1672,7 +1681,9 @@ async def team_alerts(authorization: Optional[str] = Header(None)):
                         "audience": r.get("audience"), "status": last.get("status"), "state": t["state"], "for_me": t["for_me"],
                         "assigned": (t["assigned"] or {}).get("name", ""), "team": r["author_kind"] == "staff", "at": t["last_at"], "new": new})
     out.sort(key=lambda x: x["at"], reverse=True)
-    return {"items": out[:50], "unread": sum(1 for x in out if x["new"]), "waiting": waiting, "areas": m.get("areas", [])}
+    news = await notices_for(user, m, seen)
+    return {"items": out[:50], "news": news, "unread": sum(1 for x in out + news if x["new"]), "waiting": waiting, "areas": m.get("areas", []),
+            "owner": m.get("role") == "owner"}
 
 
 @api.post("/team/alerts/seen")
@@ -1689,7 +1700,7 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "milestones", "notices")
 
 
 @api.get("/backup")
@@ -2327,7 +2338,7 @@ def keep_known(prev: Optional[dict], doc: dict, keys: tuple) -> None:
 
 
 @api.post("/public/libraries/{slug}/subscribe")
-async def subscribe(slug: str, body: SubscribeIn, request: Request):
+async def subscribe(slug: str, body: SubscribeIn, request: Request, background: BackgroundTasks):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
@@ -2354,6 +2365,9 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
     upd = {"$set": doc, "$setOnInsert": insert}
     if body.wants_credentials:
         doc["wants_credentials"] = True
+    if (body.wants_credentials or body.source == "ask") and prev and prev.get("status") in ("contacted", "added"):
+        doc["status"] = "new"  # a fresh request should be seen again
+        insert.pop("status", None)
     if body.source == "ask":
         # "Discuss with us" from an Ask answer: a conversation request, not a newsletter sign-up
         # unless they ticked the box.
@@ -2364,9 +2378,6 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
             doc["newsletter"] = True
         elif not prev:
             insert["newsletter"] = False
-        if prev and prev.get("status") in ("contacted", "added"):
-            doc["status"] = "new"  # a fresh request should be seen again
-            insert.pop("status", None)
     elif body.newsletter:
         doc["newsletter"] = True
     interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
@@ -2374,6 +2385,8 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
         upd["$addToSet"] = {"interests": {"$each": interests}}
     await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
+    if body.wants_credentials or body.source == "ask":
+        background.add_task(tell_request, lib, sub["id"], "talk" if body.source == "ask" else "credentials")
     # A subscriber is remembered on this device like an archive reader, so the library can
     # put their topics first from the next visit.
     return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": (prev or {}).get("name") or body.name.strip()}
@@ -2447,6 +2460,7 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.asks.delete_many({"library_id": lid, "sid": sid})
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
     await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
+    await db.notices.delete_many({"library_id": lid, "ref": sid})
 
 
 # The library page is the same for every reader, and on an issue day hundreds open it within
@@ -3357,7 +3371,7 @@ async def team_push_on(body: PushIn, background: BackgroundTasks, authorization:
     user, m = await caller(authorization)
     await push_save(body, {"kind": "team"}, {"ws": m["workspace_id"], "uid": user["id"]})
     background.add_task(push_to, {"kind": "team", "uid": user["id"], "endpoint": body.endpoint}, "Notifications are on",
-                        "You'll hear on this device when someone comments.", "/", "welcome")
+                        "You'll hear on this device when someone comments" + (", asks for something, or the Communique reaches a milestone." if m.get("role") == "owner" else "."), "/", "welcome")
     return {"on": True}
 
 
@@ -3453,6 +3467,93 @@ async def notify_comment(lib: dict, c: dict, approved: bool = False) -> None:
     for sid, did in sids.items():
         if sid != c.get("sid"):
             await push_to({"kind": "reader", "library_id": lib["id"], "sid": sid}, f"{name} {did}", text, page, c["id"])
+
+
+# ---- what owners hear about besides comments: a reader asking for the firm's credentials or a
+# conversation, someone asking for a login, and milestones. Kept for the bell, sent to devices.
+async def tell(ws: str, to: List[str], kind: str, ref: str, title: str, body: str, url: str, library_id: str = "") -> bool:
+    """The same request sent again within a day is not announced twice."""
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    if not to or await db.notices.find_one({"ws": ws, "kind": kind, "ref": ref, "at": {"$gte": since}}, {"_id": 1}):
+        return False
+    n = {"id": uuid.uuid4().hex[:12], "ws": ws, "to": to, "kind": kind, "ref": ref, "library_id": library_id, "title": title[:200], "body": body[:300], "url": url, "at": now_iso()}
+    await db.notices.insert_one(dict(n))
+    await push_to({"kind": "team", "ws": ws, "uid": {"$in": to}}, n["title"], n["body"][:180], url, n["id"])
+    return True
+
+
+async def owners_of(ws: str) -> List[str]:
+    return [x["user_id"] async for x in db.members.find({"workspace_id": ws, "role": "owner"}, {"_id": 0, "user_id": 1})]
+
+
+async def tell_request(lib: dict, sid: str, kind: str) -> None:
+    sub = await db.subscribers.find_one({"id": sid}, {"_id": 0, "name": 1, "organisation": 1, "email": 1, "message": 1})
+    if not sub:
+        return
+    firm = firm_short((await get_brand(lib["owner_hash"]) or {}).get("name", ""))
+    title = f"{sub['name']} asked for {firm + chr(39) + 's' if firm else 'your'} credentials" if kind == "credentials" else f"{sub['name']} asked to talk to {firm or 'you'}"
+    facts = " · ".join(x for x in (sub.get("organisation"), sub.get("email"), sub.get("message") if kind == "talk" else "") if x)
+    ws = lib["owner_hash"][3:]
+    await tell(ws, await owners_of(ws), kind, sid, title, f"{facts}. Nothing has been sent to them yet.", f"/libraries/{lib['id']}?tab=readers&who=talk", lib["id"])
+
+
+async def tell_access(rid: str, name: str, body: str) -> None:
+    """Requests for a login are for the whole site, so they go to the accounts that can open them."""
+    uids = [u["id"] async for u in db.users.find({"email": {"$in": list(DEMO_ACCOUNTS)}}, {"_id": 0, "id": 1})]
+    async for m in db.members.find({"user_id": {"$in": uids}}, {"_id": 0, "workspace_id": 1, "user_id": 1}):
+        await tell(m["workspace_id"], [m["user_id"]], "access", rid, f"{name} asked for a login", body, "/#access-requests")
+
+
+async def notices_for(user: dict, m: dict, seen: str) -> List[dict]:
+    kinds = (["credentials", "talk", "milestone"] if m.get("role") == "owner" else []) + (["access"] if user["email"] in DEMO_ACCOUNTS else [])
+    if not kinds:
+        return []
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    rows = await db.notices.find({"ws": m["workspace_id"], "to": user["id"], "kind": {"$in": kinds}, "at": {"$gte": since}},
+                                 {"_id": 0, "id": 1, "kind": 1, "title": 1, "body": 1, "url": 1, "at": 1}).sort("at", -1).to_list(10)
+    return [{**x, "new": x["at"] > seen} for x in rows]
+
+
+async def check_milestones(lib: dict) -> List[str]:
+    """Records what the library has newly reached and tells its owners once, in one message.
+    The first look at a library only takes note of where it already stands."""
+    lid = lib["id"]
+    meta = {i["flipbook_id"]: i for i in lib.get("items", [])}
+    books = {b["id"]: max(1, int(b.get("page_count") or 1)) async for b in db.flipbooks.find({"id": {"$in": list(meta)}}, {"_id": 0, "id": 1, "page_count": 1})}
+    vis: Dict[str, list] = {}
+    async for v in db.visitors.find({"flipbook_id": {"$in": list(meta)}}, {"_id": 0, "flipbook_id": 1, "visitor": 1, "pages": 1}):
+        vis.setdefault(v["flipbook_id"], []).append(v)
+    monthly = [{"flipbook_id": f, "label": issue_name(i), "readers": len(vis.get(f, [])),
+                "finished": sum(1 for v in vis.get(f, []) if len(v.get("pages", [])) / books.get(f, 1) >= 0.8)}
+               for f, i in sorted(meta.items(), key=lambda x: x[1].get("date", ""), reverse=True) if shelf_of(i) == "monthly"]
+    facts = milestones.facts(vis, await db.subscribers.count_documents({"library_id": lid, "password_hash": {"$exists": True}}),
+                             await db.asks.count_documents({"library_id": lid}), monthly)
+    known = {x["key"] async for x in db.milestones.find({"library_id": lid}, {"_id": 0, "key": 1})}
+    fresh = [x for x in milestones.reached(facts) if x["key"] not in known]
+    for x in fresh:
+        await db.milestones.update_one({"library_id": lid, "key": x["key"]}, {"$set": {"title": x["title"], "at": now_iso()}}, upsert=True)
+    first = not lib.get("milestones_from")
+    if first:
+        await db.libraries.update_one({"id": lid}, {"$set": {"milestones_from": now_iso()}})
+    news = [x["title"] for x in fresh if x["top"]]
+    if first or not news:
+        return []
+    ws = lib["owner_hash"][3:]
+    await tell(ws, await owners_of(ws), "milestone", fresh[-1]["key"], news[0], " · ".join(news[1:]) or f"See how {lib['title']} is doing.", f"/libraries/{lid}?tab=stats", lid)
+    return news
+
+
+async def milestone_loop() -> None:
+    """Looks once an hour, between 9 in the morning and 8 in the evening in India."""
+    await asyncio.sleep(120)
+    while True:
+        if 9 <= (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).hour < 20:
+            async for lib in db.libraries.find({"is_deleted": False}, {"_id": 0, "id": 1, "title": 1, "items": 1, "owner_hash": 1, "milestones_from": 1}):
+                try:
+                    await check_milestones(lib)
+                except Exception as e:
+                    logger.warning("Milestones of %s not checked: %s", lib["id"], e)
+        await asyncio.sleep(3600)
 
 
 async def comment_for(slug: str, cid: str, x_reader, authorization) -> tuple:
@@ -5165,6 +5266,9 @@ async def startup():
     await db.audio.update_many({"status": "generating"}, {"$set": {"status": "waiting", "resume_at": now_iso()}})
     await db.audio_parts.create_index([("flipbook_id", 1), ("i", 1)], unique=True)
     asyncio.create_task(audio_queue_loop())
+    asyncio.create_task(milestone_loop())
+    await db.milestones.create_index([("library_id", 1), ("key", 1)], unique=True)
+    await db.notices.create_index([("ws", 1), ("at", -1)])
     await db.resets.create_index("exp", expireAfterSeconds=86400)
     await db.readlog.create_index([("sid", 1), ("flipbook_id", 1)], unique=True)
     await db.readlog.create_index("library_id")
