@@ -3588,7 +3588,7 @@ function WherePicker({ slug, item, pages, onPick, onClose }) {
 
 /* `docked`: beside the page on a wide screen, so comments are read along with it. `focus`: the
    comment a notification points at. `onGo` opens another page of the issue. */
-function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", comments, draft, onDraftUsed, onClose, docked = false, focus = "", onGo = null }) {
+function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", comments, draft, onDraftUsed, onClose, docked = false, focus = "", onGo = null, onDirty = null }) {
   const desk = useDesk();
   const { viewer, comments: list, reload, loaded } = comments;
   // where a new comment goes: { page, about, quote }, or null until the writer has said
@@ -3600,7 +3600,11 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
   const [tags, setTags] = useState([]);
   const [replyTo, setReplyTo] = useState(null);
   // the form folds away while there are comments to read or a reply being written
-  const [writing, setWriting] = useState(!!draft || (!docked && !focus && !list.some((c) => !c.parent && (reel ? c.reel === reel.id : pages.includes(c.page)))));
+  const [writing, setWriting] = useState(!!draft || (!focus && !list.some((c) => !c.parent && (reel ? c.reel === reel.id : pages.includes(c.page)))));
+  const dirty = !!body.trim() || !!replyTo;
+  useEffect(() => { onDirty?.(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  // on another page the form starts as it would there, unless something is being written
+  useEffect(() => { if (docked && !dirty && !draft) setWriting(!focus && !list.some((c) => !c.parent && pages.includes(c.page))); }, [pages.join()]); // eslint-disable-line react-hooks/exhaustive-deps
   // a private comment can only be shown to its people: say so, once signing in has had its chance
   const [lost, setLost] = useState(false);
   const hasFocus = !!focus && list.some((c) => c.id === focus);
@@ -3611,7 +3615,7 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
   const [feature, setFeature] = useState(false);
   useEffect(() => { if (draft) { setWhere(draft.quote ? { page: draft.page, about: "", quote: draft.quote } : null); setReplyTo(null); setWriting(true); onDraftUsed?.(); } }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (docked) return undefined; const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose, docked]);
-  const here = list.filter((c) => (reel ? c.reel === reel.id : !c.reel && (pages.includes(c.page) || elsewhere.includes(c.id) || c.id === focus)));
+  const here = list.filter((c) => (reel ? c.reel === reel.id : !c.reel && (pages.includes(c.page) || elsewhere.includes(c.id) || c.id === focus || c.id === replyTo)));
   const roots = here.filter((c) => !c.parent);
   const kids = (id) => list.filter((c) => c.parent === id);
   const others = reel || !onGo ? [] : list.filter((c) => !c.parent && !here.includes(c)).sort((a, b) => a.page - b.page);
@@ -3659,7 +3663,7 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
         </div>
         <div className={`flex-1 min-h-0 overflow-y-auto lib-scroll ${docked ? "px-4" : "px-6"} pb-4 space-y-2.5`}>
           {lost && <p className="rounded-xl bg-white/[0.06] px-3.5 py-3 text-[13px] text-white/75 leading-relaxed" data-testid="comment-lost">This comment can't be shown here. It may have been removed, or it is private and you need to be signed in. {viewer?.kind !== "staff" && <a href={loginFor(`/library/${slug}?${reel ? `view=spots&reel=${reel.id}` : `issue=${item.flipbook_id}&page=${pages[0] + 1}`}&talk=1&c=${focus}&team=1`)} className="underline underline-offset-2 text-[color:var(--mist)]">SDU team sign-in</a>}</p>}
-          {roots.length === 0 && mineNotes.length === 0 && <p className="text-[14px] text-white/55 leading-relaxed pt-2">{viewer?.kind === "staff" ? `No comments on this ${reel ? "video" : "page"} yet. Start the conversation for your colleagues, or speak to every reader.` : `Nothing here yet. Ask SDU about this ${reel ? "video" : "page"}, or share a thought with other readers.`}</p>}
+          {roots.length === 0 && mineNotes.length === 0 && <p className="text-[14px] text-white/55 leading-relaxed pt-2">{viewer?.kind === "staff" ? "Start the conversation for your colleagues, or speak to every reader." : `Ask SDU about this ${reel ? "video" : "page"}, or share a thought with other readers.`}</p>}
           {mineNotes.map((d) => (
             <div key={d.id} className="rounded-2xl bg-white/[0.05] border border-white/[0.08] border-l-[3px] p-3.5" style={{ borderLeftColor: KIND.mine.tint }} data-testid="comment-mine">
               {d.quote && <p className="mb-2 text-[13px] text-white/65 italic border-l-2 border-[#ffdd57]/70 pl-2.5 line-clamp-3">"{d.quote}"</p>}
@@ -3726,18 +3730,17 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
   );
 }
 
-/* Below the page on phones and narrow windows: the latest comment in words, not just a count.
-   It keeps its place on every page of an issue that has comments, so the page doesn't jump. */
-function CommentStrip({ list, pages, onOpen, onGo }) {
-  const roots = list.filter((c) => !c.parent && !c.reel);
-  if (!roots.length) return null;
-  const here = roots.filter((c) => pages.includes(c.page));
-  const c = here[here.length - 1] || [...roots].sort((a, b) => a.page - b.page).find((x) => x.page > pages[0]) || roots[0];
+/* Below the page on phones and narrow windows: the latest comment on it in words, not just a
+   count. Pages without comments don't show it. */
+function CommentStrip({ list, pages, onOpen }) {
+  const here = list.filter((c) => !c.parent && !c.reel && pages.includes(c.page));
+  const c = here[here.length - 1];
+  if (!c) return null;
   const k = kindOf(c);
   return (
-    <button type="button" onClick={() => (here.length ? onOpen(c.id) : onGo(c.page))} className="shrink-0 mx-3 mb-1.5 h-11 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border-l-[3px] px-3 flex items-center gap-2.5 text-left min-w-0 sm:self-center sm:w-[min(560px,calc(100%-24px))]" style={{ borderLeftColor: k.tint }} data-testid="comment-strip">
+    <button type="button" onClick={() => onOpen(c.id)} className="shrink-0 mx-3 mb-1.5 h-11 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border-l-[3px] px-3 flex items-center gap-2.5 text-left min-w-0 sm:self-center sm:w-[min(560px,calc(100%-24px))]" style={{ borderLeftColor: k.tint }} data-testid="comment-strip">
       <k.icon className="w-3.5 h-3.5 shrink-0" style={{ color: k.tint }} />
-      <span className="min-w-0 flex-1 text-[13px] text-white/90 truncate">{here.length ? <><span className="text-white/60">{c.mine ? "You" : c.author_name}: </span>{c.body}</> : `Comments on page ${c.page + 1}`}</span>
+      <span className="min-w-0 flex-1 text-[13px] text-white/90 truncate"><span className="text-white/60">{c.mine ? "You" : c.author_name}: </span>{c.body}</span>
       {here.length > 1 && <span className="shrink-0 text-[12px] text-white/60">+{here.length - 1} more</span>}
       <ChevronRight className="w-4 h-4 shrink-0 text-white/50" />
     </button>
@@ -4886,17 +4889,33 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const fold = useFold();
   const book2 = fold?.kind === "book" && !embed; // Fold held like a book: the spread, spine on the hinge
   const desk2 = fold?.kind === "laptop" && !embed; // Flip half open: the page above, the controls below
-  // On a wide screen comments sit beside the page: by themselves when the issue has any, unless
-  // the reader closed them. Asking a question takes that place while it is open.
+  // On a wide screen comments sit beside the page: by themselves on pages that have any, unless
+  // the reader closed them, and not at all on the others. Asking a question takes that place
+  // while it is open; a comment being written keeps its place when the page is turned.
   const canDock = useMatch(`(min-width: ${WIDE}px)`) && !embed && !book2 && !desk2;
   const [railOff, setRailOff] = useState(() => { try { return sessionStorage.getItem("fc_rail") === "0"; } catch { return false; } });
-  const hasTalk = comments.comments.some((c) => !c.parent) || desk.items.some((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id);
-  const docked = canDock && !askOpen && (talk ? true : hasTalk && !railOff);
+  const inView = portrait || page === 0 ? [page] : [page, page + 1];
+  const hasTalk = comments.comments.some((c) => !c.parent && !c.reel && inView.includes(c.page)) || desk.items.some((d) => d.kind === "note" && d.flipbook_id === item.flipbook_id && inView.includes(d.page));
+  const [dirty, setDirty] = useState(false);
+  const talkOn = !!talk && inView.includes(talk.page ?? page); // asked for on this page
+  const docked = canDock && !askOpen && (talkOn || dirty || (hasTalk && !railOff));
+  const [railUp, setRailUp] = useState(false); // stays a moment longer, to slide away
   const keepRail = (off) => { setRailOff(off); try { sessionStorage.setItem("fc_rail", off ? "0" : "1"); } catch { /* private mode */ } };
-  const openTalk = (t) => { onCloseAsk(); keepRail(false); setTalk(t); };
+  const openTalk = (t) => { onCloseAsk(); keepRail(false); setTalk({ page, ...t }); };
+  const closeRail = () => { setTalk(null); setDirty(false); if (hasTalk) keepRail(true); };
   const closeTalk = useCallback(() => setTalk(null), []);
-  useEffect(() => { if (talkAt && talkAt.fid === item.flipbook_id) { onCloseAsk(); setTalk({ draft: null, focus: talkAt.c || "" }); } }, [talkAt, item.flipbook_id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const t = [0, 60, 300].map((ms) => setTimeout(() => window.dispatchEvent(new Event("lib-relayout")), ms)); return () => t.forEach(clearTimeout); }, [docked]);
+  useEffect(() => { if (talkAt && talkAt.fid === item.flipbook_id) { onCloseAsk(); setTalk({ draft: null, focus: talkAt.c || "", page: talkAt.page }); } }, [talkAt, item.flipbook_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the book re-fits on every frame while the comments slide in or out
+  useEffect(() => {
+    if (docked) setRailUp(true);
+    let raf = 0;
+    const t0 = performance.now();
+    const step = (t) => { window.dispatchEvent(new Event("lib-relayout")); if (t - t0 < 560) raf = requestAnimationFrame(step); };
+    raf = requestAnimationFrame(step);
+    const gone = docked ? 0 : setTimeout(() => setRailUp(false), 520);
+    return () => { cancelAnimationFrame(raf); clearTimeout(gone); };
+  }, [docked]);
+  useEffect(() => { const t = setTimeout(() => window.dispatchEvent(new Event("lib-relayout")), 0); return () => clearTimeout(t); }, [hasTalk]); // the strip on phones comes and goes
   useEffect(() => { const t = setTimeout(() => { flipRef.current?.update(); measure(); }, 80); return () => clearTimeout(t); }, [fold?.kind, fold?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const fine = typeof window !== "undefined" && window.matchMedia?.("(hover: hover) and (pointer: fine)").matches;
   const wrapRef = useRef(null);
@@ -5050,7 +5069,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   // The cover's own contents list repeats the linked index beside it, so it is painted over.
   const mask = item.cover_mask;
   const coverMask = !portrait && rect && page === 0 && zoom === 1 && mask?.cut > 0;
-  const inView = portrait || page === 0 ? [page] : [page, page + 1].filter((p) => p < n);
+  const shownPages = inView.filter((p) => p < n);
   const atEnd = n > 1 && (portrait ? page >= n - 1 : page >= n - 2);
   const share = () => onShare(item, page);
   const shareHead = (h) => onShare(item, h.page ?? page, h);
@@ -5069,7 +5088,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
         </>
       )}
       {noteOpen && <NoteBox key={`${item.flipbook_id}-${page}`} item={item} page={page} onClose={() => setNoteOpen(false)} />}
-      {talk && !canDock && createPortal(<div className="lib fixed inset-0 z-[80] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={item} pages={inView} comments={comments} draft={talk.draft} focus={talk.focus} onGo={(p, c) => { goTo(p); setTalk({ draft: null, focus: c }); }} onDraftUsed={() => {}} onClose={closeTalk} /></div>, document.body)}
+      {talkOn && !canDock && createPortal(<div className="lib fixed inset-0 z-[80] text-white" style={{ background: "transparent" }}><CommentsPanel slug={slug} lib={lib} item={item} pages={shownPages} comments={comments} draft={talk.draft} focus={talk.focus} onGo={(p, c) => { goTo(p); setTalk({ draft: null, focus: c, page: p }); }} onDraftUsed={() => {}} onClose={closeTalk} /></div>, document.body)}
       {sharedHead && (
         <div className="absolute z-20 inset-x-0 mx-auto top-2 w-[min(640px,calc(100%-24px))] lib-swap" data-testid="shared-banner">
           <div className="lib-glass bg-[#0f1f33]/90 rounded-2xl pl-4 pr-2 py-2.5 flex items-center gap-3 shadow-2xl">
@@ -5128,7 +5147,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
           onComment={embed ? null : () => openTalk({ draft: null })} />
       )}
       {!desk2 && <>
-      {!embed && !docked && !(canDock && askOpen) && <CommentStrip list={comments.comments} pages={inView} onOpen={(c) => openTalk({ draft: null, focus: c })} onGo={goTo} />}
+      {!embed && !docked && !(canDock && askOpen) && <CommentStrip list={comments.comments} pages={shownPages} onOpen={(c) => openTalk({ draft: null, focus: c })} />}
       <div className="shrink-0 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 pb-2 px-3">
         {returnTo != null && (
           <button onClick={() => { goTo(returnTo); setReturnTo(null); }} className="h-8 pl-2.5 pr-3.5 rounded-full lib-glass text-[13px] shrink-0 flex items-center gap-1.5 lib-swap" data-testid="reader-return"><ArrowLeft className="w-3.5 h-3.5" />Back to page {returnTo + 1}</button>
@@ -5154,7 +5173,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
               const vis = page === 0 ? [0] : [page, page + 1];
               const count = comments.comments.filter((c) => !c.parent && !c.reel && vis.includes(c.page)).length;
               return <>
-                <ToolbarButton testid="reader-comments-btn" title={count ? `${count} comment${count === 1 ? "" : "s"} on this page` : "Comment on this page"} onClick={() => { if (docked) { setTalk(null); keepRail(true); } else openTalk({ draft: null }); }}>
+                <ToolbarButton testid="reader-comments-btn" title={count ? `${count} comment${count === 1 ? "" : "s"} on this page` : "Comment on this page"} onClick={() => { if (docked) closeRail(); else openTalk({ draft: null }); }}>
                   <span className="relative"><MessageSquare className="w-4 h-4" />{count > 0 && <span className="absolute -top-2 -right-2.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-[#9db8d4] text-[color:var(--ink)] text-[9.5px] font-semibold grid place-items-center">{count}</span>}</span>
                 </ToolbarButton>
                 <ToolbarButton testid="reader-save-btn" title={saved ? "Saved to your desk. Click to remove" : "Save this page to your desk"} onClick={() => {
@@ -5208,10 +5227,12 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   return (
     <div className="h-full min-h-0 flex">
       <div className="flex-1 min-w-0 h-full">{view}</div>
-      {docked && <div className="shrink-0 w-[372px] pt-5 pb-9 pr-5 min-h-0 lib-swap" data-testid="comments-docked">
-        <CommentsPanel key={item.flipbook_id} docked slug={slug} lib={lib} item={item} pages={inView} comments={comments} draft={talk?.draft || null} focus={talk?.focus || ""} onDraftUsed={() => {}}
-          onGo={(p, c) => { goTo(p); setTalk({ draft: null, focus: c }); }} onClose={() => { setTalk(null); keepRail(true); }} />
-      </div>}
+      <div className="lib-ask shrink-0 min-h-0 overflow-hidden" style={{ width: docked ? 372 : 0 }} aria-hidden={!docked}>
+        {(docked || railUp) && <div className="w-[372px] h-full pt-5 pb-9 pr-5 lib-ask-inner" data-open={docked ? "1" : "0"} data-testid={docked ? "comments-docked" : undefined}>
+          <CommentsPanel key={item.flipbook_id} docked slug={slug} lib={lib} item={item} pages={shownPages} comments={comments} draft={talkOn ? talk.draft : null} focus={(talkOn && talk.focus) || ""} onDraftUsed={() => {}} onDirty={setDirty}
+            onGo={(p, c) => { goTo(p); setTalk({ draft: null, focus: c, page: p }); }} onClose={closeRail} />
+        </div>}
+      </div>
     </div>
   );
 }
