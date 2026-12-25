@@ -6,6 +6,8 @@ const TOKEN = "flipcraft_token";
 export const getToken = () => {
   try { return localStorage.getItem(TOKEN); } catch { return null; }
 };
+/* On the reader's site a colleague signed in to the dashboard is recognised too. */
+export const staffHeaders = () => { const t = getToken(); return t ? { Authorization: `Bearer ${t}` } : {}; };
 export const setToken = (t) => {
   try { t ? localStorage.setItem(TOKEN, t) : localStorage.removeItem(TOKEN); } catch { /* storage blocked */ }
 };
@@ -16,12 +18,18 @@ api.interceptors.request.use((c) => {
   if (t) c.headers.Authorization = `Bearer ${t}`;
   return c;
 });
+/* The sign-in page, coming back afterwards to the page (and the comment) that asked for it. */
+export const loginFor = (to = window.location.pathname + window.location.search) => (to === "/" ? "/login" : `/login?next=${encodeURIComponent(to)}`);
+export const afterLogin = () => {
+  const to = new URLSearchParams(window.location.search).get("next") || "/";
+  try { const u = new URL(to, window.location.origin); return u.origin === window.location.origin && to.startsWith("/") ? u.pathname + u.search : "/"; } catch { return "/"; }
+};
 api.interceptors.response.use(
   (r) => r,
   (e) => {
     if (e?.response?.status === 401 && !/\/auth\//.test(e.config?.url || "")) {
       setToken(null);
-      if (!/^\/(login|signup)/.test(window.location.pathname)) window.location.assign("/login");
+      if (!/^\/(login|signup)/.test(window.location.pathname)) window.location.assign(loginFor());
     }
     return Promise.reject(e);
   }

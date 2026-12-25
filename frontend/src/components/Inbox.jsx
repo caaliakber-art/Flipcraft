@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
-import { TagBox, Tagged, tagKeys } from "./TagBox";
+import { ReplyBox } from "./ReplyBox";
+import { Tagged } from "./TagBox";
 import { api, errMsg } from "../lib/api";
 
 const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -12,32 +13,10 @@ const PILL = {
 const SEEN_BY = { firm: "Private to SDU", managers: "Managers and above", public: "For all readers" };
 const todo = (t) => t.state === "approve" || t.state === "waiting";
 
-function ReplyBox({ slug, root, onDone }) {
-  const [text, setText] = useState("");
-  const [tags, setTags] = useState([]);
-  const [people, setPeople] = useState([]);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { api.get(`/public/libraries/${slug}/mentions`, { params: { parent: root.id } }).then((r) => setPeople(r.data)).catch(() => {}); }, [slug, root.id]);
-  const send = async () => {
-    setBusy(true);
-    try {
-      const { data } = await api.post(`/public/libraries/${slug}/comments`, { body: text.trim(), parent: root.id, mentions: tagKeys(text, tags) });
-      toast.success(data.status === "pending" ? "Sent for approval. Readers see it once a moderator publishes it." : "Reply sent");
-      onDone();
-    } catch (err) { toast.error(errMsg(err)); setBusy(false); }
-  };
-  return (
-    <div className="mt-2 flex gap-2 items-start">
-      <div className="flex-1 min-w-0"><TagBox value={text} onChange={setText} tags={tags} onTags={setTags} people={people} rows={3} autoFocus placeholder="Your reply. Type @ to tag someone." className="block w-full rounded-md bg-black/30 border border-white/10 px-2.5 py-1.5 pr-10 text-sm resize-none" testid={`reply-${root.id}`} /></div>
-      <Button size="sm" onClick={send} disabled={busy || !text.trim()} data-testid={`send-${root.id}`}>Send</Button>
-    </div>
-  );
-}
-
 function Message({ c, reply, onModerate }) {
   return (
     <div className={reply ? "mt-2.5 pl-3 border-l border-white/10" : ""}>
-      <div className="text-xs text-slate-500"><span className="text-slate-300">{c.author_name}</span>{[c.author_kind === "staff" ? "SDU" : "", c.author_title || c.author_role, c.author_sector, c.author_company].filter(Boolean).map((x) => `, ${x}`).join("")} · {day(c.created_at)}</div>
+      <div className="text-xs text-slate-500"><span className="text-slate-300">{c.author_name}</span>{c.internal && <span className="ml-1.5 text-[11px] rounded-full px-2 py-0.5 bg-blue-400/15 text-blue-300">SDU only</span>}{[c.author_kind === "staff" ? "SDU" : "", c.author_title || c.author_role, c.author_sector, c.author_company].filter(Boolean).map((x) => `, ${x}`).join("")} · {day(c.created_at)}</div>
       {c.quote && <div className="mt-1 text-xs text-slate-400 border-l-2 border-amber-300/50 pl-2 italic">"{c.quote}"</div>}
       <div className="mt-0.5 text-sm whitespace-pre-line break-words"><Tagged text={c.body} names={c.mentions} /></div>
       {c.status === "pending" && (onModerate ? (
@@ -79,6 +58,7 @@ export function Inbox({ id, lib, focus }) {
   const empty = { waiting: "Nothing waiting. Every reader has an answer.", me: "Nothing for you right now. Comments given to you or tagging you show here.", team: "No team comments yet.", all: "No comments yet. When someone comments on a page, it appears here." }[tab];
   return (
     <div className="space-y-3" data-testid="inbox">
+      {focus && !d.threads.some((t) => t.root.id === focus) && <p className="text-sm text-amber-300">That comment isn't here any more. It may have been deleted.</p>}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {[["waiting", "Waiting"], ["me", "For me"], ["team", "Team comments"], ["all", "All"]].map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} aria-pressed={tab === k} data-testid={`inbox-${k}`} className={`h-8 px-3 rounded-full ${tab === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"}`}>{l} {d.threads.filter(has[k]).length}</button>
@@ -112,7 +92,7 @@ export function Inbox({ id, lib, focus }) {
                     </select>
                   </label>
                 </div>
-                {replying === r.id && <ReplyBox slug={lib.slug} root={r} onDone={() => { setReplying(null); load(); window.dispatchEvent(new Event("comments-changed")); }} />}
+                {replying === r.id && <ReplyBox slug={lib.slug} root={r} viewer={d.viewer} onCancel={() => setReplying(null)} onDone={() => { setReplying(null); load(); window.dispatchEvent(new Event("comments-changed")); }} />}
               </div>
             );
           })}

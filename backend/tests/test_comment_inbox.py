@@ -215,3 +215,76 @@ def test_message_is_encrypted_for_the_device_and_dead_devices_are_forgotten(monk
     assert json.loads(http_ece.decrypt(data, private_key=device, auth_secret=auth))["body"] == "₹5 lakh" and b"Asha" not in data
     assert run(server.push.keys(server.db))["public"] in headers["Authorization" if "Authorization" in headers else "authorization"]
     assert run(server.db.push_subs.distinct("endpoint")) == [FCM + "live"]
+
+
+def test_a_note_inside_sdu_never_reaches_the_reader(world):
+    w = world
+    w.on(w.gita, "g"), w.on(w.meera, "m"), w.on(w.arjun, "a", "/api/public/libraries/c/push")
+    q = w.post(w.arjun, "Accounting impact?")
+    w.told()
+    M = "/api/public/libraries/c/mentions"
+    names = [x["name"] for x in w.c.get(M, headers=w.owner, params={"parent": q["id"], "internal": True}).json()]
+    assert names == ["Gita", "Meera Rao"]  # not the reader: the note is never theirs to see
+    n = w.post(w.owner, "@Gita please answer this", parent=q["id"], internal=True, mentions=["s:u2", f"c:{q['id']}"])
+    assert n["internal"] and n["mentions"] == ["Gita"]
+    assert w.told() == {"g": "Owner tagged you"}  # nobody else, and not the reader
+    seen = lambda who: [x["id"] for x in w.c.get(U, headers=who, params={"flipbook_id": "F12"}).json()["comments"]]
+    assert seen(w.arjun) == [q["id"]] and seen(w.meera) == [q["id"], n["id"]]
+    assert not [x for x in w.c.get("/api/public/libraries/c/notices", headers=w.arjun).json()["items"] if x["kind"] != "issue"]
+    assert w.threads(w.owner)[q["id"]]["state"] == "waiting"  # the reader still has no answer
+    bell = lambda who: {x["id"]: x["new"] for x in w.c.get("/api/team/alerts", headers=who).json()["items"]}
+    assert bell(w.gita) == {q["id"]: True} and bell(w.meera) == {q["id"]: False}
+    assert w.c.post(f"{U}/{n['id']}/helpful", headers=w.arjun).status_code == 404
+    # a reader can't write one, and under a public comment it skips approval and stays inside
+    assert not w.post(w.arjun, "x", parent=q["id"], internal=True)["internal"]
+    p = w.post(w.owner, "For everyone", audience="public")
+    i = w.post(w.gita, "Is this right?", parent=p["id"], internal=True)
+    assert i["status"] == "live" and i["id"] not in seen(w.arjun) + seen({}) and i["id"] in seen(w.owner)
+    pub = [x["name"] for x in w.c.get(M, headers=w.arjun, params={"parent": p["id"]}).json()]
+    assert pub == ["Owner"]  # Gita's note doesn't show her as part of the conversation
+
+
+def test_my_own_note_is_seen_by_nobody_else(world):
+    w = world
+    w.on(w.owner, "o"), w.on(w.gita, "g"), w.told()
+    n = w.post(w.gita, "Check this before the call", audience="mine")
+    seen = lambda who: [x["id"] for x in w.c.get(U, headers=who, params={"flipbook_id": "F12"}).json()["comments"]]
+    assert seen(w.gita) == [n["id"]] and not seen(w.owner) and not seen(w.arjun) and not seen({})
+    assert w.told() == {} and not w.threads(w.gita) and not w.threads(w.owner)
+    assert w.c.post(U, headers=w.owner, json={"flipbook_id": "F12", "body": "x", "parent": n["id"]}).status_code == 404
+    assert w.c.post(U, headers=w.arjun, json={"flipbook_id": "F12", "body": "x", "audience": "mine"}).status_code == 400
+
+
+def test_a_tag_tells_only_the_person_tagged(world):
+    w = world
+    w.on(w.owner, "o"), w.on(w.gita, "g"), w.on(w.meera, "m"), w.told()
+    t = w.post(w.gita, "@Owner is this ready?", mentions=["s:u1"])
+    assert w.told() == {"o": "Gita tagged you"}
+    w.post(w.owner, "@Meera Rao can you look?", parent=t["id"], mentions=["s:u3"])
+    assert w.told() == {"m": "Owner tagged you"}
+    w.post(w.meera, "Looks fine", parent=t["id"])
+    assert w.told() == {"o": "Meera Rao replied", "g": "Meera Rao replied"}
+
+
+def test_notifications_open_the_exact_comment(world):
+    w = world
+    w.on(w.owner, "o"), w.on(w.arjun, "a", "/api/public/libraries/c/push"), w.sent.clear()
+    q = w.post(w.arjun, "Rent TDS?")
+    assert w.sent[-1][1]["url"] == f"/library/c?issue=F12&page=4&talk=1&c={q['id']}&team=1"
+    r = w.post(w.owner, "Yes", parent=q["id"])
+    assert w.sent[-1][1]["url"] == f"/library/c?issue=F12&page=4&talk=1&c={q['id']}"
+    n = [x for x in w.c.get("/api/public/libraries/c/notices", headers=w.arjun).json()["items"] if x["kind"] == "reply"]
+    assert n[0]["c"] == q["id"] != r["id"]
+
+
+def test_owner_finds_a_colleague_who_already_reads(world):
+    w = world
+    T = "/api/team/candidates"
+    assert [x["email"] for x in w.c.get(T, headers=w.owner, params={"q": "bel"}).json()] == ["b@example.com"]
+    assert w.c.get(T, headers=w.owner, params={"q": "b"}).json() == [] and w.c.get(T, headers=w.owner, params={"q": ".*"}).json() == []
+    assert w.c.get(T, headers=w.gita, params={"q": "bel"}).status_code == 403 and w.c.get(T, headers=w.bela, params={"q": "bel"}).status_code == 401
+    uid = w.c.post("/api/team", headers=w.owner, json={"name": "Bela Nair", "email": "b@example.com"}).json()["user_id"]
+    assert w.c.get(T, headers=w.owner, params={"q": "bel"}).json() == []
+    q = w.post(w.arjun, "Who can help?")
+    r = w.post(w.owner, "@Bela Nair please", parent=q["id"], internal=True, mentions=[f"s:{uid}"])
+    assert r["mentions"] == ["Bela Nair"]
