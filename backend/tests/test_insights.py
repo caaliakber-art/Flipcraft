@@ -8,7 +8,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-TOC = [{"section": "GST", "items": [{"title": "E-way bills", "page": 0}, {"title": "Refunds", "page": 2}]},
+TOC = [{"section": "GST", "items": [{"title": "E-way bills", "page": 0}, {"title": "Refunds", "page": 2},
+                                    {"title": "Listed, but its page was never found", "page": None}]},
        {"section": "Income tax", "items": [{"title": "TDS on rent", "page": 4}]}]
 
 
