@@ -72,3 +72,38 @@ def test_shared_video_link_previews_the_reel(tmp_path, monkeypatch):
     assert img.status_code == 200 and Image.open(__import__("io").BytesIO(img.content)).size == (800, 800)
     run(server.db.reels.update_one({"id": "R1"}, {"$set": {"hidden": True}}))
     assert "og/reel" not in c.get("/api/share/c?reel=R1").text  # a hidden video falls back to the library card
+
+
+def test_short_links_open_the_same_thing():
+    server, run = setup("short")
+    from fastapi.testclient import TestClient
+    run(server.db.flipbooks.update_one({"id": "F12"}, {"$set": {"title": "December 2026"}}))
+    run(server.db.reels.insert_one({"id": "R1", "lid": "L1", "slug": "c", "video": "v.mp4", "poster": "", "title": "E-way bills in 60 seconds",
+                                    "caption": "From the podcast", "hidden": False, "created_at": server.now_iso()}))
+    c = TestClient(server.app)
+    a = c.post("/api/public/libraries/c/short", json={"reel": "R1"}).json()
+    assert len(a["code"]) == 6 and a["url"].endswith(f"/s/{a['code']}")
+    assert c.post("/api/public/libraries/c/short", json={"reel": "R1"}).json()["code"] == a["code"]  # one code per thing
+    b = c.post("/api/public/libraries/c/short", json={"issue": "F12", "h": 0}).json()
+    assert b["code"] != a["code"]
+    assert c.post("/api/public/libraries/c/short", json={"reel": "NOPE"}).status_code == 404
+    assert c.post("/api/public/libraries/c/short", json={"issue": "NOPE"}).status_code == 404
+    bot = c.get(f"/s/{a['code']}/w", headers={"User-Agent": "WhatsApp/2.24"}).text
+    assert "E-way bills in 60 seconds" in bot and "refresh" not in bot and "location.replace" not in bot and f'og:url" content="http://testserver/s/{a["code"]}/w"' in bot
+    person = c.get(f"/s/{a['code']}/w").text
+    assert "location.replace" in person and "reel=R1" in person and "via=whatsapp" in person
+    assert "issue=F12" in c.get(f"/s/{b['code']}").text
+    assert c.get("/s/zzzzzz", follow_redirects=False).status_code == 302
+
+
+def test_short_links_on_a_links_only_site(monkeypatch):
+    server, run = setup("short2")
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(server, "SHORT_BASE", "https://sdu-spots.onrender.com")
+    run(server.db.flipbooks.update_one({"id": "F12"}, {"$set": {"title": "December 2026"}}))
+    c = TestClient(server.app)
+    a = c.post("/api/public/libraries/c/short", json={}).json()
+    assert a["url"] == f"https://sdu-spots.onrender.com/{a['code']}"
+    # a preview reader that doesn't name itself still stays on the page: the refresh is only for no-script browsers
+    html = c.get(f"/s/{a['code']}").text
+    assert "<noscript><meta http-equiv=\"refresh\"" in html and "og:image" in html

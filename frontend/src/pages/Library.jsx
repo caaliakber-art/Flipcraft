@@ -2170,9 +2170,11 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
     </>
   );
   const vid = x?.kind === "video" ? x.v : null;
+  const reelTarget = vid ? { issue: "", h: -1, page: 0, reel: vid.id } : null;
+  useShort(slug, reelTarget); // ready before the Share tap, so the phone's share sheet opens at once
   const shareVideo = async () => {
     // the share link carries the reel's own still and title into WhatsApp, and opens this video
-    const url = `${API}/share/${slug}?reel=${encodeURIComponent(vid.id)}&p=2`; // p: a fresh link, so WhatsApp reads the new preview
+    const url = shortNow(slug, reelTarget) ? `${shortNow(slug, reelTarget)}/s` : `${API}/share/${slug}?reel=${encodeURIComponent(vid.id)}&p=2`;
     try { if (navigator.share) await navigator.share({ title: vid.title, text: vid.title, url }); else { await navigator.clipboard.writeText(url); toast.success("Link copied"); } }
     catch { /* closed the share sheet */ }
   };
@@ -3648,6 +3650,33 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
 /* ------------------------------------------------------------------ share
    Links go through the server's share page so LinkedIn and WhatsApp show the
    issue's cover and title in the post, then land on the library. */
+/* Short share links (/s/Ab3xK9): asked for once per thing shared and kept for the visit, so a
+   share button can use one at once. The long link stays the fallback. */
+const shortCache = new Map();
+const VIA_LETTER = { whatsapp: "w", linkedin: "l", email: "e", copy: "c", share: "s" };
+function getShort(slug, target) {
+  const key = JSON.stringify([slug, target]);
+  if (!shortCache.has(key)) {
+    const p = publicApi.post(`/public/libraries/${slug}/short`, target).then((r) => { shortCache.set(key, r.data.url); return r.data.url; }).catch(() => { shortCache.delete(key); return null; });
+    shortCache.set(key, p);
+  }
+  const v = shortCache.get(key);
+  return typeof v === "string" ? Promise.resolve(v) : v;
+}
+const shortNow = (slug, target) => { const v = shortCache.get(JSON.stringify([slug, target])); return typeof v === "string" ? v : null; };
+function useShort(slug, target) {
+  const key = JSON.stringify(target);
+  const [url, setUrl] = useState(() => (target ? shortNow(slug, target) : null));
+  useEffect(() => {
+    if (!target) { setUrl(null); return undefined; }
+    let live = true;
+    setUrl(shortNow(slug, target));
+    getShort(slug, target).then((u) => { if (live) setUrl(u); });
+    return () => { live = false; };
+  }, [slug, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return url;
+}
+
 function ShareSheet({ slug, lib, item, page = 0, head = null, onClose }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "";
   // updates on the page being read, so "this update" can be offered from the reader too
@@ -3663,7 +3692,9 @@ function ShareSheet({ slug, lib, item, page = 0, head = null, onClose }) {
   const choose = (h) => { setPick(h); setText(h ? headText(h) : issueText); };
   const [copied, setCopied] = useState(false);
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const short = useShort(slug, { issue: item?.flipbook_id || "", h: item && pick ? pick.idx : -1, page: item && !pick && page > 0 ? page + 1 : 0, reel: "" });
   const link = (via) => {
+    if (short) return `${short}/${VIA_LETTER[via] || "s"}`;
     const q = new URLSearchParams();
     if (item) q.set("issue", item.flipbook_id);
     if (pick) q.set("h", String(pick.idx));
