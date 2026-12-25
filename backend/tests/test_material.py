@@ -42,7 +42,7 @@ def test_material_leads_the_prepared_piece(monkeypatch):
     assert c.put("/api/libraries/L1/material/industry/Nonsense", headers=G, json={"confirmed": True, "about": "x"}).status_code == 404
     seen = {}
 
-    async def prep(firm, issue, reader, material, pages, asked, read):
+    async def prep(firm, issue, reader, material, pages, asked, read, month=""):
         seen["m"] = material
         return {"title": "December for Northfield's mines and haulage", "intro": "We read this issue against your two mines.",
                 "points": [{"head": "E-way bills on ore trucks", "body": "Every e-way bill carries a 14-digit number from 1 January. Ask your haulage contractor to check their software.", "page": 2}]}

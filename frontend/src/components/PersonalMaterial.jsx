@@ -35,6 +35,9 @@ export function ConfidentialRules({ rules }) {
   );
 }
 
+// shown where the team types about a client, company or industry; a tick is asked only for files and approvals
+export const REMINDER = "Public facts and general lines only. Nothing confidential.";
+
 export function Confirm({ on, set, children, testid }) {
   return (
     <label className="flex items-start gap-2 text-[11.5px] text-slate-300 cursor-pointer select-none">
@@ -54,7 +57,7 @@ export function MaterialBox({ id, scope, k, material, onChange, placeholder, tes
   const dirty = about.trim() !== (material?.about || "").trim();
   const save = async () => {
     setBusy("save");
-    try { const { data } = await api.put(base, { about, confirmed: ok }); onChange(data.material); toast.success("Saved. Their next drafts will use it."); } catch (e) { toast.error(errMsg(e)); }
+    try { const { data } = await api.put(base, { about }); onChange(data.material); toast.success("Saved. Their next drafts will use it."); } catch (e) { toast.error(errMsg(e)); }
     setBusy("");
   };
   const upload = async (f) => {
@@ -87,9 +90,10 @@ export function MaterialBox({ id, scope, k, material, onChange, placeholder, tes
           ))}
         </ul>
       )}
-      <Confirm on={ok} set={setOk} testid={`${testid}-ok`}>Nothing here is confidential: no working papers, unpublished figures, notices, disputes or deals.</Confirm>
+      <p className="text-[11px] text-slate-500" data-testid={`${testid}-reminder`}>{REMINDER}</p>
+      <Confirm on={ok} set={setOk} testid={`${testid}-ok`}>Before uploading a file: nothing in it is confidential, no working papers, unpublished figures, notices, disputes or deals.</Confirm>
       <div className="flex flex-wrap items-center gap-2">
-        <button onClick={save} disabled={!!busy || !dirty || !ok} className={ghost} data-testid={`${testid}-save`}>
+        <button onClick={save} disabled={!!busy || !dirty} className={ghost} data-testid={`${testid}-save`}>
           {busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Save lines</button>
         <button onClick={() => pick.current?.click()} disabled={!!busy || files.length >= 6 || !ok} className={ghost} data-testid={`${testid}-upload`}>
           {busy === "up" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}Upload a file</button>
@@ -210,7 +214,6 @@ export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
     setProf((p) => Object.fromEntries(Object.keys(now).map((k) => [k, dirty.has(k) ? p[k] : now[k]])));
   }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState("");
-  const [ok, setOk] = useState(false);
   const inds = d.all_industries_for_setup || [];
   const toggle = (i) => setWho((w) => ({ ...w, industries: w.industries.includes(i) ? w.industries.filter((x) => x !== i) : w.industries.length < 3 ? [...w.industries, i] : w.industries }));
   const saveWho = async () => {
@@ -232,9 +235,9 @@ export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
       const isShared = (k) => r.company_key && COMPANY_KEYS.includes(k);
       const shared = Object.fromEntries(Object.entries(typed).filter(([k]) => isShared(k)));
       const own = Object.fromEntries(Object.entries(typed).filter(([k]) => !isShared(k)));
-      if (Object.keys(shared).length) await api.put(`/libraries/${id}/material/company/${encodeURIComponent(r.company_key)}`, { profile: shared, confirmed: ok });
+      if (Object.keys(shared).length) await api.put(`/libraries/${id}/material/company/${encodeURIComponent(r.company_key)}`, { profile: shared });
       if (Object.keys(own).length || !Object.keys(shared).length) {
-        const { data } = await api.put(`/libraries/${id}/material/reader/${r.sid}`, { profile: own, confirmed: ok });
+        const { data } = await api.put(`/libraries/${id}/material/reader/${r.sid}`, { profile: own });
         onMaterial(r.sid, data.material);
       }
       setDirty(new Set());
@@ -276,9 +279,9 @@ export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
             <textarea value={prof[q.key] || ""} onChange={(e) => { setProf({ ...prof, [q.key]: e.target.value }); setDirty((x) => new Set(x).add(q.key)); }} rows={2} maxLength={600} placeholder={q.hint} className={field} data-testid={`prof-${q.key}-${r.sid}`} />
           </label>
         ))}
-        <Confirm on={ok} set={setOk} testid={`prof-ok-${r.sid}`}>Nothing here is confidential: public facts and general lines only.</Confirm>
+        <p className="text-[11px] text-slate-500" data-testid={`prof-reminder-${r.sid}`}>{REMINDER}</p>
         <div className="flex flex-wrap items-center gap-2">
-          <button onClick={saveProf} disabled={!!busy || !ok} className={solid} data-testid={`prof-save-${r.sid}`}>{busy === "prof" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Save profile</button>
+          <button onClick={saveProf} disabled={!!busy} className={solid} data-testid={`prof-save-${r.sid}`}>{busy === "prof" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Save profile</button>
           {!!need.length && <span className="text-[11px] text-slate-500">Drafts can start once the first and third questions are answered, or a file is added.</span>}
         </div>
       </div>
@@ -306,6 +309,66 @@ export function ClientPreview({ p, name, by, onClose }) {
         <p className="mt-6 pt-4 border-t border-[#1b2f45]/10 text-[12.5px] text-[#44546a]">{by || "Your name"} · signed when approved</p>
         <button onClick={onClose} className="mt-5 h-9 px-4 rounded-full bg-[#1b2f45] text-white text-sm">Close preview</button>
       </article>
+    </div>
+  );
+}
+
+/* What the colleague who knows the client wants to tell them this month. Optional, kept with the issue,
+   and the first thing the draft builds on. Typed lines need no tick; a file does. */
+export function MonthBox({ id, r, onChange }) {
+  const [text, setText] = useState(r.month?.text || "");
+  const [busy, setBusy] = useState("");
+  const [ok, setOk] = useState(false);
+  const pick = useRef(null);
+  const first = (r.name || "").split(" ")[0] || "them";
+  const base = `/libraries/${id}/prime/${r.sid}/month`;
+  const dirty = text.trim() !== (r.month?.text || "").trim();
+  const files = r.month?.files || [];
+  const save = async () => {
+    setBusy("save");
+    try { const { data } = await api.put(base, { text }); onChange(data.month); toast.success("Saved. The next draft starts from it."); } catch (e) { toast.error(errMsg(e)); }
+    setBusy("");
+  };
+  const upload = async (f) => {
+    if (!f) return;
+    setBusy("up");
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("confirmed", ok ? "1" : "");
+    try { const { data } = await api.post(`${base}/files`, fd); onChange(data.month); toast.success("Added"); } catch (e) { toast.error(errMsg(e)); }
+    if (pick.current) pick.current.value = "";
+    setBusy("");
+  };
+  const drop = async (fid) => {
+    setBusy(fid);
+    try { const { data } = await api.delete(`${base}/files/${fid}`); onChange(data.month); } catch (e) { toast.error(errMsg(e)); }
+    setBusy("");
+  };
+  return (
+    <div className="rounded-xl border border-[#c79a3f]/25 bg-[#c79a3f]/[0.04] p-3 space-y-2" data-testid={`month-${r.sid}`}>
+      <div>
+        <p className="text-sm text-slate-100">What do we want to tell {first} this month?</p>
+        <p className="text-[11px] text-slate-500">Two or three lines from whoever knows them best: which updates matter to them and why. The draft leads with this. Optional, but a piece without it reads more general.</p>
+      </div>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={3000} className={field} data-testid={`month-text-${r.sid}`}
+        placeholder="For example: lead with the export refund change, they file in January; skip the TDS item, their team has it covered." />
+      {r.last_month?.text && !text && <p className="text-[11px] text-slate-500">Last time{r.last_month.issue ? ` (${r.last_month.issue})` : ""}: {r.last_month.text}</p>}
+      {!!files.length && (
+        <ul className="space-y-1">{files.map((f) => (
+          <li key={f.id} className="flex items-center gap-2 text-xs text-slate-300"><FileText className="w-3.5 h-3.5 text-slate-500" />{f.name}
+            <button onClick={() => drop(f.id)} disabled={!!busy} aria-label={`Remove ${f.name}`} className="ml-auto p-1 rounded text-slate-500 hover:text-rose-300">
+              {busy === f.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}</button></li>))}</ul>
+      )}
+      <p className="text-[11px] text-slate-500">{REMINDER}</p>
+      <Confirm on={ok} set={setOk} testid={`month-ok-${r.sid}`}>Before uploading a file: nothing in it is confidential.</Confirm>
+      <div className="flex flex-wrap items-center gap-2">
+        <button onClick={save} disabled={!!busy || !dirty} className={ghost} data-testid={`month-save-${r.sid}`}>
+          {busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Save</button>
+        <button onClick={() => pick.current?.click()} disabled={!!busy || files.length >= 2 || !ok} className={ghost}>
+          {busy === "up" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}Upload a short note</button>
+        {r.month?.by_name && <span className="text-[11px] text-slate-500">By {r.month.by_name}</span>}
+        <input ref={pick} type="file" hidden accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={(e) => upload(e.target.files?.[0])} />
+      </div>
     </div>
   );
 }

@@ -9,7 +9,7 @@ from test_share_notices import setup  # noqa: E402
 
 
 def prep_fake(server):
-    async def prep(firm, issue, reader, material, pages, asked, read):
+    async def prep(firm, issue, reader, material, pages, asked, read, month=""):
         assert "NEVER MENTION" in material and "the Pune dispute" in material
         return {"title": "December for Harbour Lane's exports", "intro": "We read the issue against your export lines.",
                 "points": [{"head": "Export refunds use a new form", "body": "Claims for exported tea now go on a shorter form linked to shipping bills.", "page": 2}]}
@@ -121,7 +121,9 @@ def test_confidentiality_guards(monkeypatch):
     c = TestClient(server.app)
     O = {"Authorization": "Bearer " + server.make_token("u1", "1")}
     # nothing is saved or uploaded without the colleague's confirmation
-    assert c.put("/api/libraries/L1/material/reader/s1", headers=O, json={"profile": {"earns": "Tea"}}).status_code == 400
+    # typed lines save without a tick (the screen shows a reminder); a file still needs one
+    assert c.put("/api/libraries/L1/material/reader/s1", headers=O, json={"profile": {"earns": "Tea"}}).status_code == 200
+    assert c.put("/api/libraries/L1/material/industry/Mining and metals", headers=O, json={"about": "How mines sell ore."}).status_code == 200
     doc = test_material.docx("A public note on the tea business and its export markets.")
     ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     assert c.post("/api/libraries/L1/material/reader/s1/files", headers=O, files={"file": ("n.docx", doc, ct)}).status_code == 400
@@ -186,7 +188,7 @@ def test_release_fixes_from_the_sample_run(monkeypatch):
     full, cards = run(server.material_for("L1", sub)), run(server.material_for("L1", sub, private=False))
     assert "Pune" in full and "transfer pricing" in full and "Pune" not in cards and "transfer pricing" not in cards and "Tax" in cards
     # sources name the profile when nothing else was given
-    async def prep(*a):
+    async def prep(*a, **kw):
         return {"title": "December", "intro": "", "points": [{"head": "A", "body": "B", "page": 1}]}
     monkeypatch.setattr(server.lens_mod, "write_prepared", prep)
     src = c.post("/api/libraries/L1/prepared/s1/draft", headers=O).json()["prepared"]["sources"]
@@ -213,7 +215,7 @@ def test_draft_all_moves_past_failures(monkeypatch):
     O = {"Authorization": "Bearer " + server.make_token("u1", "1")}
     for i in range(1, 6):
         c.put(f"/api/libraries/L1/material/reader/s{i}", headers=O, json={"confirmed": True, "profile": {"earns": f"Business {i}", "decides": "Tax"}})
-    async def prep(firm, issue, reader, material, pages, asked, read):
+    async def prep(firm, issue, reader, material, pages, asked, read, month=""):
         return None if "Business 5" not in material else {"title": "T", "intro": "", "points": [{"head": "A", "body": "B"}]}
     monkeypatch.setattr(server.lens_mod, "write_prepared", prep)
     skip, done = [], []
@@ -236,3 +238,47 @@ def test_approved_piece_shows_when_cards_are_off():
     R = {"X-Reader": server.make_reader_token("s1", "L1")}
     sp = c.get("/api/public/libraries/c/space", headers=R).json()
     assert sp["status"] == "off" and sp["prepared"]["title"] == "December for you"
+
+
+def test_this_month_from_the_team(monkeypatch):
+    server, run = setup("prime9")
+    from fastapi.testclient import TestClient
+    import test_material
+    monkeypatch.setattr(server, "put_object", lambda path, data, ct: {"path": path, "size": len(data)})
+    gone = []
+    monkeypatch.setattr(server.store, "delete_object", lambda Bucket, Key: gone.append(Key), raising=False)
+    run(server.db.subscribers.update_one({"id": "s1"}, {"$set": {"personal": True}}))
+    c = TestClient(server.app)
+    O = {"Authorization": "Bearer " + server.make_token("u1", "1")}
+    c.put("/api/libraries/L1/material/reader/s1", headers=O, json={"profile": {"earns": "Tea", "decides": "Tax", "discussed": "a private query"}})
+    seen = {}
+    async def prep(firm, issue, reader, material, pages, asked, read, month=""):
+        seen["month"] = month
+        return {"title": "December", "intro": "", "points": [{"head": "A", "body": "B", "page": 1}]}
+    monkeypatch.setattr(server.lens_mod, "write_prepared", prep)
+    # optional: a draft goes ahead without it, and says so
+    w = c.post("/api/libraries/L1/prepared/draft-waiting", headers=O).json()
+    assert w["done"] == ["s1"] and w["no_input"] == ["s1"] and seen["month"] == ""
+    r = c.get("/api/libraries/L1/notes", headers=O).json()["readers"][0]
+    assert r["month"] is None
+    # the colleague's words lead the next draft and are named as a source; no tick for typed lines
+    m = c.put("/api/libraries/L1/prime/s1/month", headers=O, json={"text": "Lead with the GST change on exports; they asked about it."}).json()["month"]
+    assert m["text"].startswith("Lead with") and m["by_name"]
+    doc = test_material.docx("A short note on what the team wants them to read first this month.")
+    ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    assert c.post("/api/libraries/L1/prime/s1/month/files", headers=O, files={"file": ("m.docx", doc, ct)}).status_code == 400
+    f = c.post("/api/libraries/L1/prime/s1/month/files", headers=O, data={"confirmed": "1"}, files={"file": ("m.docx", doc, ct)}).json()["month"]["files"][0]
+    src = c.post("/api/libraries/L1/prepared/s1/draft", headers=O).json()["prepared"]["sources"]
+    assert src[0] == "This month from the team" and "GST change" in seen["month"] and "read first" in seen["month"]
+    assert c.get("/api/libraries/L1/notes", headers=O).json()["readers"][0]["month"]["files"][0]["name"] == "m.docx"
+    # never in the personal cards
+    sub = run(server.db.subscribers.find_one({"id": "s1"}, {"_id": 0}))
+    assert "GST change" not in run(server.material_for("L1", sub, private=False))
+    # stored with the issue: a new issue starts empty and shows last month's words
+    run(server.db.prime_input.update_many({}, {"$set": {"flipbook_id": "OLD"}}))
+    r = c.get("/api/libraries/L1/notes", headers=O).json()["readers"][0]
+    assert r["month"] is None and r["last_month"]["text"].startswith("Lead with")
+    # removing the client removes the file too
+    run(server.erase_reader("L1", "s1"))
+    assert len(gone) == 1 and run(server.db.prime_input.count_documents({})) == 0
+    assert f["name"] == "m.docx"

@@ -1831,10 +1831,10 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "material", "prepared", "prime_cycles", "pulse", "milestones", "notices", "invites", "invite_requests")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "material", "prepared", "prime_cycles", "prime_input", "pulse", "milestones", "notices", "invites", "invite_requests")
 
 
-PRIME_COLLECTIONS = {"material", "prepared", "prime_cycles", "lens_personal", "team_notes"}
+PRIME_COLLECTIONS = {"material", "prepared", "prime_cycles", "prime_input", "lens_personal", "team_notes"}
 
 
 @api.get("/backup")
@@ -2614,6 +2614,9 @@ async def erase_reader(lid: str, sid: str) -> None:
     gone = await db.material.find_one({"library_id": lid, "scope": "reader", "key": sid}, {"_id": 0, "files": 1}) or {}
     await drop_stored([f["path"] for f in gone.get("files", []) if f.get("path")])
     await db.material.delete_many({"library_id": lid, "scope": "reader", "key": sid})
+    async for d in db.prime_input.find({"library_id": lid, "sid": sid}, {"_id": 0, "files": 1}):
+        await drop_stored([f["path"] for f in d.get("files", []) if f.get("path")])
+    await db.prime_input.delete_many({"library_id": lid, "sid": sid})
     await db.prepared.delete_many({"library_id": lid, "sid": sid})
     await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
     await db.notices.delete_many({"library_id": lid, "ref": sid})
@@ -4669,10 +4672,16 @@ async def team_notes(lid: str, authorization: Optional[str] = Header(None)):
     notes = {n["sid"]: n async for n in db.team_notes.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0})} if pub else {}
     preps = {n["sid"]: n async for n in db.prepared.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0})} if pub else {}
     mats = {(m["scope"], m["key"]): material_view(m) async for m in db.material.find({"library_id": lid}, {"_id": 0, "texts": 0})}
+    months = {d["sid"]: month_view(d) async for d in db.prime_input.find({"library_id": lid, "flipbook_id": pub}, {"_id": 0, "texts": 0})} if pub else {}
+    earlier: Dict[str, dict] = {}  # last month's words, for reference
+    async for d in db.prime_input.find({"library_id": lid, "flipbook_id": {"$ne": pub}}, {"_id": 0, "texts": 0}).sort("updated_at", -1):
+        if d["sid"] not in earlier and month_view(d):
+            earlier[d["sid"]] = {**month_view(d), "issue": issue_name(next((i for i in lib.get("items", []) if i["flipbook_id"] == d["flipbook_id"]), {"label": ""}))}
     out = []
     for s in sorted(subs, key=lambda s: s.get("name", "").lower()):
         out.append({"sid": s["id"], **reader_brief(s), "context": await note_context(lib, s, pub), "note": note_view(notes.get(s["id"])),
-                    "material": mats.get(("reader", s["id"])), "prepared": prepared_view(preps.get(s["id"]))})
+                    "material": mats.get(("reader", s["id"])), "prepared": prepared_view(preps.get(s["id"])),
+                    "month": months.get(s["id"]), "last_month": earlier.get(s["id"])})
     used = sorted({i for s in subs for i in reader_keys(s)} | {k for (sc, k) in mats if sc == "industry"})
     cycle = await prime_cycle(lid, pub) if pub else {}
     team = await prime_colleagues(ohash)
@@ -4920,9 +4929,8 @@ async def material_put(lid: str, scope: str, key: str, body: MaterialIn, authori
     await owned_library(lid, ohash)
     await material_scope(lid, scope, key)
     upd = {}
-    if (body.about is not None or body.profile is not None) and not body.confirmed:
-        raise HTTPException(status_code=400, detail="Confirm that nothing confidential is in it before saving")
-    if body.about is not None or body.profile is not None:
+    # typed lines need no tick (Ali, 25 Dec): the screen shows a reminder beside them. Files and approvals still ask.
+    if (body.about is not None or body.profile is not None) and body.confirmed:
         upd.update({"confirmed_by": user.get("name", ""), "confirmed_at": now_iso()})
     if body.about is not None:
         upd["about"] = body.about.strip()
@@ -4936,21 +4944,12 @@ async def material_put(lid: str, scope: str, key: str, body: MaterialIn, authori
     return {"material": await material_save(lid, scope, key, user, {"$set": upd})}
 
 
-@api.post("/libraries/{lid}/material/{scope}/{key}/files")
-async def material_upload(lid: str, scope: str, key: str, file: UploadFile = File(...), confirmed: str = Form(""), authorization: Optional[str] = Header(None)):
-    ohash, _ = await prime_gate(lid, authorization, **prime_gate_for(scope, key))
-    if confirmed != "1":
-        raise HTTPException(status_code=400, detail="Confirm that nothing confidential is in the file before uploading")
-    user, _ = await caller(authorization)
-    await owned_library(lid, ohash)
-    await material_scope(lid, scope, key)
+async def read_material_file(file: UploadFile) -> tuple:
+    """(data, ext, text, name) of an uploaded PDF, Word or text file, or a plain reason it can't be used."""
     name = (file.filename or "").strip()[:120]
     ext = MATERIAL_TYPES.get((file.content_type or "").lower()) or {"pdf": "pdf", "docx": "docx", "txt": "txt", "md": "md"}.get(name.rsplit(".", 1)[-1].lower())
     if not ext:
         raise HTTPException(status_code=400, detail="Upload a PDF, a Word file (.docx) or a text file")
-    cur = await db.material.find_one({"library_id": lid, "scope": scope, "key": key}, {"_id": 0, "files": 1}) or {}
-    if len(cur.get("files", [])) >= MATERIAL_FILES:
-        raise HTTPException(status_code=400, detail=f"Up to {MATERIAL_FILES} files each. Remove one first.")
     data = await file.read()
     if len(data) > MAX_MATERIAL:
         raise HTTPException(status_code=413, detail="File too large (max 10 MB)")
@@ -4962,6 +4961,21 @@ async def material_upload(lid: str, scope: str, key: str, file: UploadFile = Fil
         raise HTTPException(status_code=400, detail="Couldn't read that file. Try saving it as PDF.")
     if len(text) < 40:
         raise HTTPException(status_code=400, detail="There's no readable text in that file. A scanned PDF needs to be typed text first.")
+    return data, ext, text, name
+
+
+@api.post("/libraries/{lid}/material/{scope}/{key}/files")
+async def material_upload(lid: str, scope: str, key: str, file: UploadFile = File(...), confirmed: str = Form(""), authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, **prime_gate_for(scope, key))
+    if confirmed != "1":
+        raise HTTPException(status_code=400, detail="Confirm that nothing confidential is in the file before uploading")
+    user, _ = await caller(authorization)
+    await owned_library(lid, ohash)
+    await material_scope(lid, scope, key)
+    cur = await db.material.find_one({"library_id": lid, "scope": scope, "key": key}, {"_id": 0, "files": 1}) or {}
+    if len(cur.get("files", [])) >= MATERIAL_FILES:
+        raise HTTPException(status_code=400, detail=f"Up to {MATERIAL_FILES} files each. Remove one first.")
+    data, ext, text, name = await read_material_file(file)
     ctype = {"pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}.get(ext, "text/plain")
     path = await store_file(data, ctype, ext, "material", ohash, name, private=True)
     fid = uuid.uuid4().hex[:12]
@@ -5117,7 +5131,9 @@ async def prepared_draft_waiting(lid: str, body: Optional[DraftWaitingIn] = None
             if e.status_code == 429:
                 stop = True  # the AI allowance is used up: trying the rest now would fail the same way
                 break
-    return {"done": done, "failed": failed, "stop": stop, "left": max(0, len(todo) - len(done) - len(failed))}
+    # drafted without a word from the team this month: the list marks them, and the screen says how many
+    quiet = [x for x in done if not (await month_input_text(lid, pub, x)).strip()]
+    return {"done": done, "failed": failed, "stop": stop, "no_input": quiet, "left": max(0, len(todo) - len(done) - len(failed))}
 
 
 @api.post("/public/libraries/{slug}/prepared/seen")
@@ -5171,6 +5187,84 @@ async def check_prime(lib: dict) -> None:
             await tell(ws, [uid], "prime", f"{pub}:{uid}", f"{issue} is out: {n} Prime {'piece' if n == 1 else 'pieces'} to prepare", who, url, lib["id"])
 
 
+# What the colleague who knows a Prime client wants to tell them this month: a few lines, or a short note
+# uploaded as a file. Kept per issue, so each month starts empty. Optional: a draft can go ahead without it,
+# and the Prime list marks who has none. Never sent to the personal cards, which show without approval.
+MONTH_FILES = 2
+
+
+async def month_input_text(lid: str, fid: str, sid: str) -> str:
+    d = await db.prime_input.find_one({"library_id": lid, "flipbook_id": fid, "sid": sid}, {"_id": 0}) or {}
+    parts = [d.get("text", "").strip()] + [f"(from {f['name']})\n{(d.get('texts') or {}).get(f['id'], '')}" for f in d.get("files", [])]
+    return "\n\n".join(p for p in parts if p.strip())
+
+
+def month_view(d: Optional[dict]) -> Optional[dict]:
+    if not d or not (d.get("text") or d.get("files")):
+        return None
+    return {"text": d.get("text", ""), "files": [{k: f.get(k) for k in ("id", "name", "size", "at")} for f in d.get("files", [])],
+            "by_name": d.get("by_name", ""), "updated_at": d.get("updated_at", "")}
+
+
+class MonthIn(BaseModel):
+    text: str = Field("", max_length=3000)
+
+
+@api.put("/libraries/{lid}/prime/{sid}/month")
+async def month_put(lid: str, sid: str, body: MonthIn, authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, sid)
+    user, _ = await caller(authorization)
+    lib = await owned_library(lid, ohash)
+    await personal_reader(lid, sid)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    await db.prime_input.update_one(where, {"$set": {"text": body.text.strip(), "by_name": user.get("name", ""), "updated_at": now_iso()},
+                                            "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"month": month_view(await db.prime_input.find_one(where, {"_id": 0}))}
+
+
+@api.post("/libraries/{lid}/prime/{sid}/month/files")
+async def month_upload(lid: str, sid: str, file: UploadFile = File(...), confirmed: str = Form(""), authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, sid)
+    if confirmed != "1":
+        raise HTTPException(status_code=400, detail="Confirm that nothing confidential is in the file before uploading")
+    user, _ = await caller(authorization)
+    lib = await owned_library(lid, ohash)
+    await personal_reader(lid, sid)
+    pub = await public_fid_of(lib)
+    if not pub:
+        raise HTTPException(status_code=404, detail="No issue is out yet")
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    cur = await db.prime_input.find_one(where, {"_id": 0, "files": 1}) or {}
+    if len(cur.get("files", [])) >= MONTH_FILES:
+        raise HTTPException(status_code=400, detail=f"Up to {MONTH_FILES} files a month. Remove one first.")
+    data, ext, text, name = await read_material_file(file)
+    ctype = {"pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}.get(ext, "text/plain")
+    path = await store_file(data, ctype, ext, "material", ohash, name, private=True)
+    fid = uuid.uuid4().hex[:12]
+    entry = {"id": fid, "name": name or f"file.{ext}", "size": len(data), "path": path, "at": now_iso()}
+    await db.prime_input.update_one(where, {"$push": {"files": entry}, "$set": {f"texts.{fid}": text, "by_name": user.get("name", ""), "updated_at": now_iso()},
+                                            "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"month": month_view(await db.prime_input.find_one(where, {"_id": 0}))}
+
+
+@api.delete("/libraries/{lid}/prime/{sid}/month/files/{fid}")
+async def month_unfile(lid: str, sid: str, fid: str, authorization: Optional[str] = Header(None)):
+    ohash, _ = await prime_gate(lid, authorization, sid)
+    lib = await owned_library(lid, ohash)
+    pub = await public_fid_of(lib)
+    where = {"library_id": lid, "flipbook_id": pub, "sid": sid}
+    cur = await db.prime_input.find_one(where, {"_id": 0, "files": 1}) or {}
+    gone = next((f for f in cur.get("files", []) if f["id"] == fid), None)
+    if not gone:
+        raise HTTPException(status_code=404, detail="File not found")
+    await drop_stored([gone["path"]])
+    await db.prime_input.update_one(where, {"$pull": {"files": {"id": fid}}, "$unset": {f"texts.{fid}": ""}})
+    return {"month": month_view(await db.prime_input.find_one(where, {"_id": 0}))}
+
+
 def prepared_view(n: Optional[dict]) -> Optional[dict]:
     if not n:
         return None
@@ -5195,7 +5289,8 @@ async def prepared_draft(lid: str, sid: str, authorization: Optional[str] = Head
     pages = "\n\n".join([f"[PAGE {p['page'] + 1}]\n{clean_page_text(p['text'])[:5000]}"
                           async for p in db.pagetext.find({"flipbook_id": pub}, {"_id": 0}).sort("page", 1) if len(p.get("text", "")) > 60])
     ctx = await note_context(lib, sub, pub)
-    out = await lens_mod.write_prepared(await firm_of(lib), issue_name(item), reader_brief(sub), material, pages, ctx["asked"], ctx["read"])
+    month = await month_input_text(lid, pub, sid)
+    out = await lens_mod.write_prepared(await firm_of(lib), issue_name(item), reader_brief(sub), material, pages, ctx["asked"], ctx["read"], month=month)
     if not out:
         raise HTTPException(status_code=503, detail="No draft passed our checks (only your material and the issue, nothing that reads as selling). "
                                                     "Add a line or two to the profile and try once more, or write it by hand.")
@@ -5206,7 +5301,7 @@ async def prepared_draft(lid: str, sid: str, authorization: Optional[str] = Head
     mats = [m async for m in db.material.find({"library_id": lid, "$or": ors}, {"_id": 0, "files.name": 1, "about": 1, "profile": 1, "scope": 1, "key": 1})]
     order = {"reader": 0, "company": 1, "industry": 2}
     mats.sort(key=lambda m: order.get(m["scope"], 3))
-    sources = []
+    sources = ["This month from the team"] if month.strip() else []
     for m in mats:
         prof = any(v for k, v in (m.get("profile") or {}).items() if k != "never" and v)
         if m["scope"] == "reader":

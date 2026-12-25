@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Check, Loader2, MessageSquare, PenLine, Send, Sparkles } from "lucide-react";
 import { api, errMsg } from "../lib/api";
-import { ClientSetup, FreePlanWarning, IndustryMaterial, MaterialBox, PreparedEditor } from "./PersonalMaterial";
+import { ClientSetup, FreePlanWarning, IndustryMaterial, MaterialBox, MonthBox, PreparedEditor } from "./PersonalMaterial";
 import { PRIME } from "../lib/prime";
 import { useAuth } from "../lib/auth";
 import { RemoveQuestion } from "./RemoveQuestion";
@@ -175,6 +175,7 @@ function ClientRow({ id, r, d, open, onOpen, patch, industries, reload }) {
           <span className="block text-xs text-slate-500 truncate">{[who, (r.industries || []).join(", ")].filter(Boolean).join(" · ") || "Company, role and industry not set yet"}</span>
         </span>
         <span className="text-xs text-slate-400">{r.owner_name ? r.owner_name : <span className="text-amber-200/80">Nobody assigned</span>}</span>
+        {!r.month && ["draft", "check"].includes(r.state) && <span className="text-[11px] rounded-full px-2 py-0.5 bg-white/5 text-slate-400" data-testid={`no-input-${r.sid}`}>No word from the team yet</span>}
         {r.overdue && <span className="text-[11px] rounded-full px-2 py-0.5 bg-rose-400/10 text-rose-200">Overdue</span>}
         <span className={`text-[11px] rounded-full px-2 py-0.5 ${cls}`} data-testid={`state-${r.sid}`}>{label}</span>
       </button>
@@ -195,6 +196,7 @@ function ClientRow({ id, r, d, open, onOpen, patch, industries, reload }) {
               </div>
             </div>
           )}
+          {step === "piece" && <div className="mb-4"><MonthBox id={id} r={r} onChange={(m) => patch(r.sid, { month: m })} /></div>}
           {step === "piece" && <PreparedEditor id={id} r={r} canDraft={d.can_draft} hasMaterial={r.state !== "setup"} onSaved={(sid, p) => { patch(sid, { prepared: p }); reload(); }} />}
           {step === "note" && <NoteBox id={id} r={r} canDraft={d.can_draft} onSaved={(sid, note) => patch(sid, { note })} />}
         </div>
@@ -212,7 +214,7 @@ function Notes({ id }) {
   const load = () => api.get(`/libraries/${id}/notes`).then((r) => setD(r.data)).catch((e) => setD(e?.response?.status === 403 ? "denied" : false));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (d === null) return null;
-  if (d === "denied") return <p className="text-sm text-slate-400">{PRIME} work is done by the workspace owner and colleagues at Manager or Senior leadership access.</p>;
+  if (d === "denied") return <p className="text-sm text-slate-400">{PRIME} work is open only to the colleagues chosen on the Team page.</p>;
   if (!d) return <p className="text-sm text-slate-400">Couldn't load the list. Try again in a minute.</p>;
   const patch = (sid, v) => setD((x) => ({ ...x, readers: x.readers.map((r) => (r.sid === sid ? { ...r, ...v } : r)) }));
   const indMat = (key, m) => setD((x) => ({ ...x, industries: x.industries.some((i) => i.key === key) ? x.industries.map((i) => (i.key === key ? { ...i, material: m } : i)) : [...x.industries, { key, material: m }] }));
@@ -225,16 +227,16 @@ function Notes({ id }) {
   const waiting = count("draft");
   const draftAll = async () => {
     setRunning(true); setBulk({ done: 0, failed: [] });
-    let done = 0; const failed = [];
+    let done = 0, quiet = 0; const failed = [];
     try {
       for (let k = 0; k < 20; k++) {
         // the ones that failed are passed back so the next clients get their turn
         const { data } = await api.post(`/libraries/${id}/prepared/draft-waiting`, { skip: failed.map((f) => f.sid) });
-        done += data.done.length; failed.push(...data.failed); setBulk({ done, failed: [...failed] });
+        done += data.done.length; quiet += (data.no_input || []).length; failed.push(...data.failed); setBulk({ done, failed: [...failed] });
         if (!data.left || data.stop || (!data.done.length && !data.failed.length)) break;
       }
     } catch (e) { toast.error(errMsg(e)); }
-    toast.success(`${done} ${done === 1 ? "draft" : "drafts"} ready to check${failed.length ? `, ${failed.length} need a hand` : ""}`);
+    toast.success(`${done} ${done === 1 ? "draft" : "drafts"} ready to check${quiet ? `, ${quiet} without a word from the team this month` : ""}${failed.length ? `, ${failed.length} need a hand` : ""}`);
     await load();
     setRunning(false);
   };
