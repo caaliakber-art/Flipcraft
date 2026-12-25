@@ -140,3 +140,25 @@ def test_someone_elses_link_cannot_change_their_details(api):
     assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"name": "Someone else"}).status_code == 403
     assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"newsletter": False}).status_code == 403
     assert api.put(f"/api/public/libraries/{SLUG}/me", headers=h, json={"interests": ["GST"]}).status_code == 403
+
+
+def test_a_known_reader_on_their_own_device_just_adds_a_password(api):
+    """Someone we already know on this device (with a desk) registers by adding a password;
+    a stranger who only types their email still can't take that space."""
+    import asyncio as _a
+    db = server.db
+
+    async def known():
+        await db.subscribers.insert_one({"id": "k1", "library_id": "lib1", "email": "kiran@example.com", "name": "Kiran", "status": "new", "owner_hash": "ws:w1"})
+        await db.desk.insert_one({"library_id": "lib1", "sid": "k1", "kind": "page", "flipbook_id": "dec", "page": 1})
+    _a.run(known())
+    body = {"mode": "join", "name": "Kiran", "email": "kiran@example.com", "password": "longpassword"}
+    stranger = api.post(f"/api/public/libraries/{SLUG}/register", json=body)
+    assert stranger.status_code == 409
+    other = server.make_reader_token("k1", "lib1", own=False)  # from the issue email: knowing the address isn't proof
+    assert api.post(f"/api/public/libraries/{SLUG}/register", json=body, headers={"X-Reader": other}).status_code == 409
+    mine = server.make_reader_token("k1", "lib1", own=True)
+    r = api.post(f"/api/public/libraries/{SLUG}/register", json=body, headers={"X-Reader": mine})
+    assert r.status_code == 200
+    ok = api.post(f"/api/public/libraries/{SLUG}/register", json={"mode": "signin", "email": "kiran@example.com", "password": "longpassword"})
+    assert ok.status_code == 200 and ok.json()["name"] == "Kiran"

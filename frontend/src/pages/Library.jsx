@@ -2842,62 +2842,89 @@ function joinPerks(reason, lib) {
   return (PERK_ORDER[reason] || ["desk", "archive", "ask", "lens"]).filter((k) => has[k]).slice(0, 4).map((k) => fill(PERK[k], lib));
 }
 
-function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = null, topics = [], onClose, onDone }) {
+/* Registration as quick as it can be: name and email, then a password, and they're in.
+   Everything else (industries, topics, company, issue emails) waits for the profile. A reader
+   we already know on this device (from the issue email or an earlier visit) only adds a password. */
+function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: knownEmail = "", item = null, onClose, onDone }) {
   const [mode, setMode] = useState("join");
-  const [f, setF] = useState({ name: knownName, email: "", password: "", organisation: "", website: "" });
+  const [f, setF] = useState({ name: knownName, email: knownEmail, password: "", website: "" });
+  const [step, setStep] = useState(knownName && knownEmail ? "secret" : "who"); // who | secret
   const edition = reason === "edition";
-  // an industry already picked on the "in short" cards carries over
-  const [industries, setIndustries] = useState(() => { try { const x = localStorage.getItem(LENS_KEY(slug)); return x && lib.industries?.includes(x) ? [x] : []; } catch { return []; } });
-  const [interests, setInterests] = useState([]);
-  const [describes, setDescribes] = useState("one");
-  const [news, setNews] = useState(false);
+  // an industry already picked on the "in short" cards carries over, so their briefs are ready
+  const industries = useMemo(() => { try { const x = localStorage.getItem(LENS_KEY(slug)); return x && lib.industries?.includes(x) ? [x] : []; } catch { return []; } }, [slug, lib.industries]);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const pwRef = useRef(null);
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  useEffect(() => { if (step === "secret" && mode === "join") setTimeout(() => pwRef.current?.focus(), 60); }, [step, mode]);
   const [sent, setSent] = useState(false);
+  const first = (f.name || "").trim().split(/\s+/)[0];
+  const go = (m) => { setMode(m); setErr(""); setSent(false); };
+  const welcome = (data, joined) => {
+    const n = (data.name || "").split(" ")[0];
+    toast.success(joined ? `Welcome${n ? `, ${n}` : ""}. You're in.` : `Welcome back${n ? `, ${n}` : ""}.`);
+    onDone({ token: data.token, name: data.name }, false, joined);
+  };
+  const post = (body) => publicApi.post(`/public/libraries/${slug}/register`, { website: f.website, ...body }, { headers: staffHeaders() });
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true); setErr("");
+    e.preventDefault(); setErr("");
+    if (mode === "join" && step === "who") {
+      const email = f.email.trim();
+      if (!f.name.trim()) { setErr("Please tell us your name."); return; }
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setErr("That email doesn't look complete. Please check it."); return; }
+      setF((x) => ({ ...x, email })); setStep("secret"); return;
+    }
+    setBusy(true);
     if (mode === "forgot") {
       try { await publicApi.post(`/public/libraries/${slug}/desk/email`, { email: f.email, website: f.website, reset: true }); setSent(true); }
       catch (x) { setErr(x?.response?.status === 503 ? `Please write to ${lib.brand?.contact || lib.brand?.name || "the firm"} and we'll set up a new password for you straight away.` : errMsg(x)); }
       setBusy(false); return;
     }
     try {
-      const extra = mode === "join" ? { organisation: f.organisation, industries: describes === "adviser" ? [] : industries, interests, newsletter: news, ...(edition ? { describes } : {}) } : {};
-      const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { name: f.name, email: f.email, password: f.password, website: f.website, mode, ...extra }, { headers: staffHeaders() });
-      const first = (data.name || "").split(" ")[0];
-      toast.success(mode === "signin" ? `Welcome back${first ? `, ${first}` : ""}.` : `Welcome${first ? `, ${first}` : ""}. Everything is open to you now.`);
-      if (news && mode === "join") { try { localStorage.setItem(SUB_KEY(slug), "1"); } catch { /* private mode */ } }
-      onDone({ token: data.token, name: data.name }, news && mode === "join", mode === "join");
+      const { data } = await post(mode === "join" ? { mode, name: f.name, email: f.email, password: f.password, industries } : { mode, email: f.email, password: f.password });
+      welcome(data, mode === "join");
     } catch (x) {
-      const st = x?.response?.status;
-      if (st === 409 && mode === "join" && /Sign in/.test(x.response.data?.detail || "")) setMode("signin");
-      setErr(errMsg(x));
+      const st = x?.response?.status, detail = x?.response?.data?.detail || "";
+      if (st === 409 && mode === "join" && /Sign in/.test(detail)) {
+        // already registered: the password they just typed may well be theirs
+        try { const { data } = await post({ mode: "signin", email: f.email, password: f.password }); welcome(data, false); setBusy(false); return; } catch { /* fall through to sign in */ }
+        setMode("signin"); setF((v) => ({ ...v, password: "" }));
+        setErr("You're already registered with this email. Enter your password to sign in.");
+      } else setErr(errMsg(x));
     }
     setBusy(false);
   };
-  const field = "w-full h-11 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[15px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
+  const field = "w-full h-12 rounded-xl bg-black/25 border border-white/15 px-4 text-[16px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
   const copy = JOIN_COPY[reason] || JOIN_COPY.desk;
   const [title, line] = mode === "forgot" ? ["Choose a new password", "Enter the email you registered with and we'll send you a link to set a new password."]
-    : mode === "signin" ? ["Welcome back", "Sign in and pick up where you left off, on any device."] : [fill(copy[0], lib), fill(copy[1], lib)];
+    : mode === "signin" ? ["Welcome back", "Sign in and pick up where you left off, on any device."]
+    : step === "secret" ? [first ? `Nice to meet you, ${first}` : "One last step", "Choose a password and you're in. It keeps your space yours on any device."]
+    : [fill(copy[0], lib), fill(copy[1], lib)];
   const perks = joinPerks(reason, lib);
   const brand = lib.brand?.name || "The firm";
   const Icon = reason === "comment" ? MessageSquarePlus : reason === "highlight" ? Highlighter : ["issue", "pdf", "edition", "lens", "welcome"].includes(reason) ? Sparkles : NotebookPen;
+  const joinWho = mode === "join" && step === "who";
+  const secretField = (
+    <div className="relative">
+      <input ref={pwRef} required minLength={8} type={show ? "text" : "password"} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "join" ? "Choose a password (8 or more characters)" : "Password"} aria-label="Password" autoComplete={mode === "join" ? "new-password" : "current-password"} className={`${field} pr-16`} data-testid="join-password" />
+      <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-full text-[12px] text-white/60 hover:text-white hover:bg-white/10">{show ? "Hide" : "Show"}</button>
+    </div>
+  );
   return createPortal(
-    <div className="lib fixed inset-0 z-[90] grid place-items-center p-3 sm:p-6 lib-spot-in text-white" style={{ background: "transparent" }} role="dialog" aria-modal="true" aria-label={title} data-testid="desk-join" data-reason={reason}>
+    <div className="lib fixed inset-0 z-[90] grid place-items-center p-3 sm:p-6 lib-spot-in text-white" style={{ background: "transparent" }} role="dialog" aria-modal="true" aria-label={title} data-testid="desk-join" data-reason={reason} data-step={mode === "join" ? step : mode}>
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <div className={`lib-solid lib-spot relative ${edition && mode === "join" ? "w-[min(540px,100%)]" : "w-[min(460px,100%)]"} max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8`}>
+      <div className="lib-solid lib-spot relative w-[min(440px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8">
         <button onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
         <div className="flex items-center gap-4 pr-8">
-          {item?.thumb && mode === "join" && <img src={fileUrl(item.thumb)} alt="" className="w-12 rounded-[3px] shadow-xl shrink-0" />}
+          {item?.thumb && joinWho && <img src={fileUrl(item.thumb)} alt="" className="w-12 rounded-[3px] shadow-xl shrink-0" />}
           <div className="min-w-0">
-            <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><Icon className="w-3.5 h-3.5" />{mode === "join" ? (item ? issueName(item) : "Free for readers") : "Sign in"}</p>
+            <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><Icon className="w-3.5 h-3.5" />{mode === "join" ? (step === "secret" ? "Step 2 of 2" : item ? issueName(item) : "Free for readers, in two steps") : "Sign in"}</p>
             <h2 className="mt-1 text-[26px] font-light leading-tight">{title}</h2>
           </div>
         </div>
         <p className="mt-2 text-[14.5px] text-white/65 leading-relaxed">{line}</p>
-        {mode === "join" && !edition && (
+        {joinWho && !edition && (
           <ul className="mt-4 space-y-1.5" data-testid="join-perks">
             {perks.map((t) => <li key={t} className="flex items-start gap-2 text-[13.5px] text-white/80"><Check className="w-4 h-4 mt-0.5 shrink-0 text-[color:var(--mist)]" />{t}</li>)}
           </ul>
@@ -2905,47 +2932,35 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", item = nul
         {mode === "forgot" && sent ? (
           <div className="mt-5 space-y-4" data-testid="forgot-sent">
             <p className="text-[14.5px] text-white/80 leading-relaxed">If <b>{f.email}</b> is registered with us, a link is on its way. It works once, for 30 minutes. Do check your spam folder if it hasn't arrived in a few minutes.</p>
-            <button onClick={() => { setMode("signin"); setSent(false); setErr(""); }} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">Back to sign in</button>
+            <button onClick={() => go("signin")} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">Back to sign in</button>
           </div>
         ) : (
-        <form onSubmit={submit} className="mt-5 space-y-2.5" data-testid="join-form">
-          {mode === "join" && <input required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" autoComplete="name" className={field} data-testid="join-name" />}
-          <input required type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Work email" autoComplete="email" className={field} data-testid="join-email" />
-          {mode !== "forgot" && <div className="relative">
-            <input required minLength={8} type={show ? "text" : "password"} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "join" ? "Choose a password (8 or more characters)" : "Password"} autoComplete={mode === "join" ? "new-password" : "current-password"} className={`${field} pr-16`} data-testid="join-password" />
-            <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-full text-[12px] text-white/60 hover:text-white hover:bg-white/10">{show ? "Hide" : "Show"}</button>
-          </div>}
-          {mode === "join" && edition && (<>
-            <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Organisation (optional)" autoComplete="organization" className={field} />
-            <div className="pt-2">
-              <p className="text-[13px] text-white/55 mb-2">Who are you reading for?</p>
-              <DescribesPicker value={describes} onChange={setDescribes} />
+        <form onSubmit={submit} noValidate={joinWho} className="mt-5 space-y-2.5" data-testid="join-form">
+          {joinWho && <>
+            <input autoFocus value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" aria-label="Your name" autoComplete="name" enterKeyHint="next" className={field} data-testid="join-name" />
+            <input type="email" inputMode="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Work email" aria-label="Email" autoComplete="email" enterKeyHint="next" className={field} data-testid="join-email" />
+          </>}
+          {mode === "join" && step === "secret" && <>
+            <div className="flex items-center gap-2 h-10 px-3.5 rounded-xl bg-white/[0.06] text-[13.5px] text-white/70" data-testid="join-who">
+              <span className="min-w-0 flex-1 truncate">{f.email}</span>
+              {!(knownName && knownEmail) && <button type="button" onClick={() => { setStep("who"); setErr(""); }} className="text-[color:var(--mist)] hover:text-white shrink-0" data-testid="join-change">Change</button>}
+              <input type="email" value={f.email} readOnly autoComplete="username" className="hidden" aria-hidden="true" tabIndex={-1} />
             </div>
-            {lib.industries?.length > 0 && describes !== "adviser" && (
-              <div className="pt-2">
-                <p className="text-[13px] text-white/55 mb-2">{describes === "group" ? "Your group's industries (up to 3)" : "Your company's industry"}: each update, retold in a few lines for you</p>
-                <IndustryPicker lib={lib} value={industries} onChange={setIndustries} />
-              </div>
-            )}
-            {topics.length > 0 && (
-              <div className="pt-2">
-                <p className="text-[13px] text-white/55 mb-2">Your watchlist: the subjects you follow</p>
-                <TopicPicker topics={topics} value={interests} onChange={setInterests} />
-              </div>
-            )}
-          </>)}
-          {mode === "join" && <label className="flex items-center gap-2.5 pt-1 text-[14px] text-white/80 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" data-testid="join-news" />Send me each new issue as it's published</label>}
-          {mode === "signin" && <div className="text-right"><button type="button" onClick={() => { setMode("forgot"); setErr(""); }} className="text-[13px] text-[color:var(--mist)] hover:text-white" data-testid="join-forgot">Forgot password?</button></div>}
+            {secretField}
+          </>}
+          {mode !== "join" && <input required type="email" inputMode="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Work email" aria-label="Email" autoComplete="email" className={field} data-testid="join-email" />}
+          {mode === "signin" && secretField}
+          {mode === "signin" && <div className="text-right"><button type="button" onClick={() => go("forgot")} className="text-[13px] text-[color:var(--mist)] hover:text-white" data-testid="join-forgot">Forgot password?</button></div>}
           <input tabIndex={-1} autoComplete="off" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} className="hidden" aria-hidden="true" />
           {err && <p className="text-[13px] text-[#ffb4a8]" role="alert" data-testid="join-error">{err}</p>}
-          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{mode === "join" ? (edition ? "Make it mine" : "Register free and continue") : mode === "forgot" ? "Email me a link" : "Sign in"}</button>
+          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{joinWho ? "Continue" : mode === "join" ? (edition ? "Make it mine" : "Start reading") : mode === "forgot" ? "Email me a link" : "Sign in"}</button>
         </form>
         )}
         <p className="mt-3 text-center text-[13.5px] text-white/60">
           {mode === "join" ? "Already registered? " : mode === "forgot" ? "Remembered it? " : "New here? "}
-          <button onClick={() => { setMode(mode === "signin" ? "join" : "signin"); setErr(""); setSent(false); }} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="join-switch">{mode === "signin" ? "Register free" : "Sign in"}</button>
+          <button onClick={() => go(mode === "signin" ? "join" : "signin")} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="join-switch">{mode === "signin" ? "Register free" : "Sign in"}</button>
         </p>
-        {mode === "join" && <p className="mt-3 text-[12px] text-white/45 leading-relaxed text-center">{brand} uses your details only to run your reading space and keep you informed on what you follow, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>}
+        {mode === "join" && <p className="mt-3 text-[12px] text-white/45 leading-relaxed text-center">{step === "secret" ? "Your topics, industry and company can wait: add them from your profile whenever you like. " : ""}{brand} uses your details only to run your reading space, and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white/70">Privacy note</a></p>}
       </div>
     </div>,
     document.body,
@@ -5536,6 +5551,8 @@ export default function Library({ embed = false }) {
   const [pwLater, setPwLater] = useState(false);
   const [tune, setTune] = useState(false); // choosing topics
   const [profileOpen, setProfileOpen] = useState(false);
+  const [profileWant, setProfileWant] = useState(false); // just registered from "Your own edition": pick topics next
+  useEffect(() => { if (profileWant && profile?.own) { setProfileWant(false); setProfileOpen(true); } }, [profileWant, profile]);
   const fromEmail = useRef(false);
   const [tourWant, setTourWant] = useState(false);
   const [tour, setTour] = useState(false);
@@ -6091,7 +6108,7 @@ export default function Library({ embed = false }) {
       {listen && <AudioBar key={listen.it.flipbook_id} item={listen.it} autoplay={listen.autoplay} onClose={() => setListen(null)} firm={lib.brand?.name || ""}
         follow={open?.flipbook_id === listen.it.flipbook_id} page={open?.flipbook_id === listen.it.flipbook_id ? readPage : null}
         onChapter={(p) => { if (open?.flipbook_id === listen.it.flipbook_id) { setStartPage(p); } else openIssue(listen.it, p); }} />}
-      {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} topics={topics} name={profile?.name || ""} onClose={() => setGate(null)} onDone={(r, news, joined) => {
+      {gate && <DeskJoin slug={slug} lib={lib} reason={gate.why || "issue"} item={gate.why === "welcome" ? null : gate.it} name={profile?.name || ""} email={profile?.own && !profile?.has_password ? profile?.email || "" : ""} onClose={() => setGate(null)} onDone={(r, news, joined) => {
         remember(r); if (news) setSubscribed(true); if (joined && !toured(slug)) setTourWant(true);
         const g = gate; setGate(null);
         if (g.then) g.then(r); else if (g.it) setTimeout(() => { setSharedH(null); setOpen(g.it); setStartPage(g.page || 0); setReadPage(g.page || 0); if (g.it.shelf && g.it.shelf !== curShelf) setShelf(g.it.shelf); setParams((p) => { p.set("issue", g.it.flipbook_id); if (g.page) p.set("page", String(g.page + 1)); else p.delete("page"); return p; }, { replace: true }); }, 0);
@@ -6106,7 +6123,7 @@ export default function Library({ embed = false }) {
       {shareOf && <ShareSheet slug={slug} lib={lib} item={shareOf.item} page={shareOf.page} head={shareOf.head} onClose={() => setShareOf(null)} />}
       {tune && (reader
         ? <PrefsDialog slug={slug} lib={lib} topics={topics} profile={profile} onClose={() => setTune(false)} onSaved={setProfile} />
-        : <DeskJoin slug={slug} lib={lib} reason="edition" topics={topics} onClose={() => setTune(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setTune(false); if (joined && !toured(slug)) setTourWant(true); }} />)}
+        : <DeskJoin slug={slug} lib={lib} reason="edition" onClose={() => setTune(false)} onDone={(r, news, joined) => { remember(r); setTune(false); if (joined) setProfileWant(true); }} />)}
       {invitesOpen && myInvites && <InvitePanel slug={slug} lib={lib} firm={shortName(brand.name) || "SDU"} data={myInvites} onClose={() => setInvitesOpen(false)} />}
       {profileOpen && profile && <ProfilePanel invites={myInvites?.codes} onInvites={() => { setProfileOpen(false); setInvitesOpen(true); }} slug={slug} lib={lib} profile={profile} topics={topics} onSaved={(p) => { setProfile(p); if (typeof p.newsletter === "boolean") { setSubscribed(p.newsletter); try { localStorage.setItem(SUB_KEY(slug), p.newsletter ? "1" : "0"); } catch { /* private mode */ } } }}
         onClose={() => setProfileOpen(false)} onSignOut={signOut} onJoin={() => { setProfileOpen(false); setDeskJoin("desk"); }}
@@ -6115,7 +6132,7 @@ export default function Library({ embed = false }) {
       {profile?.own && (resetAsk || profile.must_change) && !pwLater && (
         <NewPassword slug={slug} onClose={() => { setPwLater(true); setResetAsk(false); }} onDone={() => { setResetAsk(false); setProfile((p) => ({ ...p, has_password: true, must_change: false })); }} />
       )}
-      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} onClose={() => setDeskJoin(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setDeskJoin(false); if (joined && !toured(slug)) setTourWant(true); }} />}
+      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} email={profile?.own && !profile?.has_password ? profile?.email || "" : ""} onClose={() => setDeskJoin(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setDeskJoin(false); if (joined && !toured(slug)) setTourWant(true); }} />}
       {tour && <Tour lib={lib} phone={mobile} describes={profile?.describes} onDone={endTour} />}
     </div>
     </Desk.Provider>
