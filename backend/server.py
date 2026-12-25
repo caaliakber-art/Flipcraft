@@ -3637,7 +3637,7 @@ async def tell_access(rid: str, name: str, body: str) -> None:
 
 
 async def notices_for(user: dict, m: dict, seen: str) -> List[dict]:
-    kinds = (["credentials", "talk", "milestone", "invite"] if m.get("role") == "owner" else []) + (["access"] if user["email"] in DEMO_ACCOUNTS else [])
+    kinds = (["credentials", "talk", "milestone", "invite", "ask"] if m.get("role") == "owner" else []) + (["access"] if user["email"] in DEMO_ACCOUNTS else [])
     if not kinds:
         return []
     since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
@@ -4970,7 +4970,8 @@ class AskIn(BaseModel):
 
 
 ASK_PER_HOUR = int(os.environ.get("ASK_PER_HOUR", "20"))
-ASK_PER_DAY = int(os.environ.get("ASK_PER_DAY", "400"))  # whole site; keeps the free tier safe
+ASK_PER_DAY = int(os.environ.get("ASK_PER_DAY", "400"))  # whole site: the daily total owners plan for, unless they set their own
+ASK_ROOM = 3  # past the total readers carry on, up to this many times it, while the owner decides
 ASK_RUNAWAY = 100  # an hour, for people with no monthly limit: stops a script, never a person
 
 
@@ -4982,8 +4983,55 @@ def firm_short(name: str) -> str:
     return words[0] if len(words) == 1 else "".join(w[0] for w in words).upper()
 
 
+def ask_total(lib: dict) -> int:
+    return int(lib.get("ask_total") or ASK_PER_DAY)
+
+
+async def asked_today(lid: str) -> int:
+    day = datetime.now(invites.IST).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+    return await db.asks.count_documents({"library_id": lid, "created_at": {"$gte": day}})
+
+
+async def tell_ask(lib: dict, used_up: bool = False) -> None:
+    """Owners hear when a busy day nears its total, reaches it, or when Google stops answering,
+    so that what happens next is their decision."""
+    total, day = ask_total(lib), datetime.now(invites.IST).date().isoformat()
+    if used_up:
+        ref, title = f"google:{day}", "Google has stopped answering Ask SDU for today"
+        body = "The free plan or your spending limit there is used up. Readers can still search and write to you. To carry on today, turn on billing or raise the limit in Google AI Studio."
+    else:
+        n = await asked_today(lib["id"])
+        if n < total * 0.8:
+            return
+        full = n >= total
+        ref = f"{'full' if full else 'near'}:{total}:{day}"
+        title = f"Ask SDU has reached your {total:,} questions for today" if full else f"Ask SDU is busy: {n:,} of {total:,} questions today"
+        body = f"Readers can carry on up to {total * ASK_ROOM:,} today. Open this to raise the total." if full else "Nobody is stopped. Open this to raise the total if you expect more."
+    ws = lib["owner_hash"][3:]
+    await tell(ws, await owners_of(ws), "ask", ref, title, body, f"/libraries/{lib['id']}?tab=settings", lib["id"])
+
+
+class AskTotalIn(BaseModel):
+    total: int = Field(ge=10, le=20000)
+
+
+@api.get("/libraries/{lid}/ask-total")
+async def ask_total_view(lid: str, authorization: Optional[str] = Header(None)):
+    lib, _, _ = await invite_admin(lid, authorization, owner=True)
+    day = datetime.now(invites.IST).date().isoformat()
+    stopped = bool(await db.notices.find_one({"library_id": lid, "kind": "ask", "ref": f"google:{day}"}, {"_id": 1}))
+    return {"total": ask_total(lib), "today": await asked_today(lid), "stops_at": ask_total(lib) * ASK_ROOM, "google_stopped": stopped}
+
+
+@api.put("/libraries/{lid}/ask-total")
+async def ask_total_set(lid: str, body: AskTotalIn, authorization: Optional[str] = Header(None)):
+    await invite_admin(lid, authorization, owner=True)
+    await db.libraries.update_one({"id": lid}, {"$set": {"ask_total": body.total}})
+    return await ask_total_view(lid, authorization)
+
+
 @api.post("/public/libraries/{slug}/ask")
-async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+async def ask_library(slug: str, body: AskIn, request: Request, background: BackgroundTasks, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
@@ -5001,8 +5049,8 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
         left = invites.ask_allowance(lib, who) - await db.asks.count_documents({"library_id": lib["id"], "sid": sid, "created_at": {"$gte": since}})
         if left <= 0:
             raise HTTPException(status_code=429, detail=f"You've asked your questions for this month. Ask again from {opens.day} {opens:%B}. Until then, search covers every issue, and our team is happy to hear from you.")
-    if not free and await over_limit(f"askday:{lib['id']}", ASK_PER_DAY, 86400):
-        raise HTTPException(status_code=429, detail="Ask is taking a short break. Search still works across every issue, and Ask will be back soon.")
+    if not free and await asked_today(lib["id"]) >= ask_total(lib) * ASK_ROOM:
+        raise HTTPException(status_code=429, detail=ask_mod.RESTING)
     if not sid and not free and gate_on(lib) and await over_limit(f"askfree:{lib['id']}:{client_ip(request)}", ASK_FREE, 86400):
         raise HTTPException(status_code=401, detail="ask_register")
     if await over_limit(f"ask:{sid or client_ip(request)}", ASK_RUNAWAY if free else ASK_PER_HOUR, 3600):  # a whole office can share one address
@@ -5028,6 +5076,8 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
                                 firm=firm, short=firm_short(firm) or firm, title=lib["title"],
                                 extra=personal.industry_note(personal.industries_of(who or {})))
     except ask_mod.AskError as e:
+        if e.used_up:
+            await tell_ask(lib, used_up=True)  # not in the background: an error reply drops those tasks
         raise HTTPException(status_code=e.status, detail=e.message)
     sources = []
     for n in dict.fromkeys(out["sources"]):
@@ -5041,6 +5091,7 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
                               "covered": out["covered"], "handover": out["handover"], "sources": [[s["flipbook_id"], s["page"]] for s in sources],
                               "model": out.get("model"), "follow_up": bool(body.history), "created_at": now_iso(),
                               **({"sid": sid} if who is not None else {})})
+    background.add_task(tell_ask, lib)
     return {"answer": out["answer"], "sources": sources, "covered": out["covered"], "handover": out["handover"], **({"left": left - 1} if left is not None else {})}
 
 

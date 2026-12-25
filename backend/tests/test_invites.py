@@ -348,3 +348,72 @@ def test_the_month_turns_in_india():
     import invites
     since, opens = invites.ask_window({}, datetime(2026, 12, 31, 19, 0, tzinfo=timezone.utc))  # 00:30 on 1 January in India
     assert since == "2026-12-31T18:30:00+00:00" and (opens.day, opens.month) == (1, 2)
+
+
+def test_a_busy_day_alerts_the_owner_instead_of_stopping_readers():
+    server, run, c, O = start("ask-total", on=False)
+    refuse = {"on": False}
+
+    async def answer(**kw):
+        if refuse["on"]:
+            raise server.ask_mod.AskError(429, server.ask_mod.RESTING, used_up=True)
+        return {"answer": "Yes.", "sources": [], "covered": True, "handover": False}
+
+    async def plan(ohash):
+        return {"ai_search": True}
+    keep = server.ask_mod.ask, server.ask_mod.key, server.workspace_plan
+    server.ask_mod.ask, server.ask_mod.key, server.workspace_plan = answer, (lambda: "k"), plan
+    try:
+        T = "/api/libraries/L1/ask-total"
+        G = {"Authorization": "Bearer " + server.make_token("u2", "1")}
+        assert c.get(T, headers=O).json() == {"total": 400, "today": 0, "stops_at": 1200, "google_stopped": False}
+        assert c.put(T, headers=G, json={"total": 99}).status_code == 403
+        c.put(T, headers=O, json={"total": 10})
+        tok = join(c, email="cfo@client.com").json()["token"]
+
+        def ask(n=1):
+            for _ in range(n):
+                run(server.db.hits.delete_many({}))
+                r = c.post(f"{U}/ask", headers=R(tok), json={"question": "What changed in GST?"})
+            return r
+        news = lambda: [x["title"] for x in run(server.db.notices.find({"kind": "ask"}).sort("at", 1).to_list(20))]
+        ask(7)
+        assert news() == []
+        ask(3)
+        assert news() == ["Ask SDU is busy: 8 of 10 questions today", "Ask SDU has reached your 10 questions for today"]
+        assert ask(5).status_code == 200 and len(news()) == 2           # readers carry on; each alert comes once
+        assert [x["kind"] for x in c.get("/api/team/alerts", headers=O).json()["news"]][:2] == ["ask", "ask"]
+        ask(15)
+        assert ask().status_code == 429                                 # the far guard
+        c.put(T, headers=O, json={"total": 100})
+        assert ask().status_code == 200                                 # raising the total works at once
+        refuse["on"] = True
+        r = ask(2)
+        assert r.status_code == 429 and "resting" in r.json()["detail"]
+        assert news()[2:] == ["Google has stopped answering Ask SDU for today"]
+        assert c.get(T, headers=O).json()["google_stopped"] is True
+    finally:
+        server.ask_mod.ask, server.ask_mod.key, server.workspace_plan = keep
+
+
+def test_google_out_for_the_day_is_told_from_busy_for_a_minute(monkeypatch):
+    import asyncio
+    import ask
+    import httpx
+    import pytest
+    said = {}
+
+    class Client:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, **kw): return httpx.Response(429, text=said["t"])
+    monkeypatch.setattr(ask.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(ask, "key", lambda: "k")
+    go = lambda: asyncio.run(ask.ask(question="GST?", history=[], pages=[], meta={}, firm="SDU", short="SDU", title="C"))
+    for text, gone in (("quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier", True), ("quotaId: GenerateRequestsPerMinutePerProjectPerModel-FreeTier", False),
+                       ("Your project has exceeded its monthly spending cap.", True)):
+        said["t"] = text
+        with pytest.raises(ask.AskError) as e:
+            go()
+        assert e.value.used_up is gone and ("resting" in e.value.message) is gone
