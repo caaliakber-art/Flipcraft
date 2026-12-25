@@ -718,23 +718,32 @@ async def team_add(body: MemberIn, authorization: Optional[str] = Header(None)):
     return {"user_id": uid, "email": email, "password": pw}
 
 
+# addresses that mark a registered reader as a likely colleague; anyone may type one, so it only orders the list
+TEAM_DOMAINS = tuple(d.strip().lower() for d in os.environ.get("TEAM_DOMAINS", "sdu.works").split(",") if d.strip())
+
+
 @api.get("/team/candidates")
 async def team_candidates(q: str = "", authorization: Optional[str] = Header(None)):
-    """Registered readers matching a name, so the owner can give a colleague who already reads
-    the Communique access to the team. Owner only: it shows who reads it."""
+    """People registered as readers but not on the team, so the owner can tag a colleague without
+    typing their details again. Colleagues' addresses come first; other readers show only once
+    their name is typed. Owner only: it shows who reads the Communique."""
     user, m = await caller(authorization)
     if m.get("role") != "owner":
         raise HTTPException(status_code=403, detail="Only the workspace owner can add people")
-    q = " ".join(q.split())
-    if len(q) < 2:
-        return []
+    q = " ".join(q.split())[:60]
     lids = [x["id"] async for x in db.libraries.find({"owner_hash": ws_owner(m["workspace_id"]), "is_deleted": False}, {"_id": 0, "id": 1})]
+    ours = "@(" + "|".join(re.escape(d) for d in TEAM_DOMAINS) + ")$"
+    name = {"name": {"$regex": r"(^|\s)" + re.escape(q), "$options": "i"}}
+    looks = [{"email": {"$regex": ours, "$options": "i"}, "$or": [name, {"email": {"$regex": "^" + re.escape(q), "$options": "i"}}]}] if TEAM_DOMAINS else []
+    if len(q) >= 2:
+        looks.append(name)
     out: Dict[str, dict] = {}
-    async for s in db.subscribers.find({"library_id": {"$in": lids}, "name": {"$regex": r"(^|\s)" + re.escape(q[:60]), "$options": "i"}}, {"_id": 0, "name": 1, "email": 1, "organisation": 1}).limit(30):
-        email = (s.get("email") or "").lower()
-        if email and email not in out and not await db.users.find_one({"email": email}, {"_id": 1}):
-            out[email] = {"name": s.get("name", ""), "email": email, "organisation": s.get("organisation", "")}
-    return list(out.values())[:5]
+    for look in looks:
+        async for s in db.subscribers.find({"library_id": {"$in": lids}, **look}, {"_id": 0, "name": 1, "email": 1, "organisation": 1}).sort("name", 1).limit(60):
+            email = (s.get("email") or "").lower()
+            if len(out) < 6 and email and s.get("name") and email not in out and not await db.users.find_one({"email": email}, {"_id": 1}):
+                out[email] = {"name": s["name"], "email": email, "organisation": s.get("organisation", ""), "colleague": email.endswith(tuple("@" + d for d in TEAM_DOMAINS))}
+    return list(out.values())
 
 
 class MemberRoleIn(BaseModel):

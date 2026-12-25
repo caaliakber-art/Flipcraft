@@ -109,3 +109,6 @@ export async function copyText(text) {
     t.remove();
   }
 }
+
+/* What the owner sends someone who can now respond for SDU: the tool itself sends no email. */
+export const teamInvite = ({ name, email, pw }) => `Hi ${name.split(" ")[0]}, you can now answer comments on our Monthly Communique.\nSign in: ${window.location.origin}/login\nEmail: ${email}\nTemporary password: ${pw}\nYou'll be asked to choose your own password.`;
