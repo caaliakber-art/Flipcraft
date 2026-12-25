@@ -1872,6 +1872,8 @@ function VideoSpot({ x, active, muted, wide, onOpen, onProgress, onBlocked = () 
   const ref = useRef(null);
   const [paused, setPaused] = useState(false);
   const [t, setT] = useState(0);
+  const [full, setFull] = useState(false);
+  useEffect(() => { if (!active) setFull(false); }, [active]);
   const { v, it } = x;
   const upright = !v.width || v.height >= v.width;
   useEffect(() => {
@@ -1893,10 +1895,16 @@ function VideoSpot({ x, active, muted, wide, onOpen, onProgress, onBlocked = () 
         onTimeUpdate={(e) => { const d = e.currentTarget.duration || v.duration || 1; setT(e.currentTarget.currentTime / d); onProgress?.(e.currentTarget.currentTime / d); }}
         onClick={toggle} className={`absolute inset-0 w-full h-full ${upright ? "object-cover" : "object-contain"}`} />
       {paused && <span aria-hidden="true" className="absolute inset-0 grid place-items-center pointer-events-none"><span className="w-16 h-16 rounded-full bg-black/45 grid place-items-center"><Play className="w-7 h-7 text-white ml-1" fill="currentColor" /></span></span>}
-      <div className="absolute inset-x-0 bottom-0 pt-24 pb-5 pl-5 pr-[76px] bg-gradient-to-t from-black/85 via-black/45 to-transparent pointer-events-none">
+      <div className={`absolute inset-x-0 bottom-0 pt-24 pb-5 pl-5 pr-[76px] bg-gradient-to-t ${full ? "from-black/95 via-black/75" : "from-black/85 via-black/45"} to-transparent pointer-events-none transition-colors`}>
         <div className="flex items-center gap-2"><SpotMark lib={x.lib || {}} light /></div>
         <p className="mt-2 text-[19px] leading-snug font-medium text-white">{v.title}</p>
-        {v.caption && <p className="mt-1 text-[14.5px] leading-snug text-white/80 line-clamp-2">{v.caption}</p>}
+        {v.caption && (
+          // tap the caption to read all of it, as on reels; tap again to fold it
+          <button onClick={(e) => { e.stopPropagation(); setFull((f) => !f); }} aria-expanded={full} className="pointer-events-auto block w-full mt-1 text-left text-[14.5px] leading-snug text-white/85" data-testid="video-caption">
+            <span className={full ? "block max-h-[38vh] overflow-y-auto lib-scroll pr-1" : "line-clamp-2"}>{v.caption}</span>
+            {!full && v.caption.length > 80 && <span className="text-white/60 font-medium">more</span>}
+          </button>
+        )}
         {it && <button onClick={() => onOpen(it, v.page || 0)} className="pointer-events-auto mt-2.5 text-[14px] font-medium text-[color:var(--mist)] flex items-center gap-1" data-testid="video-read">{issueName(it)}{v.page ? `, page ${v.page + 1}` : ""} <ChevronRight className="w-4 h-4" /></button>}
       </div>
       <span aria-hidden="true" className="absolute left-0 bottom-0 h-[3px] bg-white/80" style={{ width: `${t * 100}%` }} />
@@ -2035,10 +2043,33 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
     setHeld(false); setWantMute(next);
     try { sessionStorage.setItem("fc_reel_mute", next ? "1" : "0"); } catch { /* private mode */ }
   };
+  // Phones (Safari above all) allow sound only when play() is called inside the reader's own
+  // touch. So the touch itself turns the video on: the one on screen for a tap, the next one for a swipe.
+  const wantMuteRef = useRef(wantMute);
+  wantMuteRef.current = wantMute;
+  const wokeAt = useRef(0);
+  const unlock = useCallback((idx) => {
+    if (wantMuteRef.current) return;
+    const el = stage.current?.querySelector(`section[data-k="${idx}"] video`);
+    if (!el) return;
+    if (heldRef.current) wokeAt.current = Date.now();
+    el.muted = false;
+    try { const pr = el.play(); if (pr && pr.catch) pr.catch(() => {}); } catch { /* not ready yet */ }
+    heldRef.current = false; setHeld(false);
+  }, []);
   const sound = useMemo(() => ({
     onBlocked: () => setHeld(true),
-    onWake: () => { if (!heldRef.current) return false; heldRef.current = false; setHeld(false); return true; },
+    // the tap that just turned sound on shouldn't also pause the video
+    onWake: () => { if (Date.now() - wokeAt.current < 700) return true; if (!heldRef.current) return false; heldRef.current = false; setHeld(false); return true; },
   }), []);
+  // while a video is held silent, the next touch anywhere on the page brings its sound in
+  useEffect(() => {
+    if (!held || wantMute) return undefined;
+    const f = () => unlock(i);
+    const evs = ["touchend", "pointerup", "click", "keydown"];
+    evs.forEach((ev) => document.addEventListener(ev, f, true));
+    return () => evs.forEach((ev) => document.removeEventListener(ev, f, true));
+  }, [held, wantMute, i, unlock]);
   useEffect(() => { if (!pop) return undefined; const t = setTimeout(() => setPop(null), 900); return () => clearTimeout(t); }, [pop]);
   const [wide, setWide] = useState(() => typeof window !== "undefined" && window.innerWidth >= 900);
   useEffect(() => { const r = () => setWide(window.innerWidth >= 900); window.addEventListener("resize", r); return () => window.removeEventListener("resize", r); }, []);
@@ -2094,9 +2125,9 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
       if (Math.abs(dx) > 70 && Date.now() - d.at < 650 && Math.abs(e.clientY - d.y) < Math.abs(dx) * 0.45) { if (onSide) onSide(dx < 0 ? "left" : "right"); else onClose(); }
       return;
     }
-    sound.onWake(); // a swipe is a tap too: the next video may play with sound
     const h = stage.current?.clientHeight || 700; const my = e.clientY - d.y; const v = my / Math.max(1, Date.now() - d.at);
-    if (my < -h * 0.16 || v < -0.45) go(1); else if (my > h * 0.16 || v > 0.45) go(-1); else { setAnim(true); setDy(0); }
+    // the swipe is the reader's touch: start the next video with sound now, inside it
+    if (my < -h * 0.16 || v < -0.45) { unlock(i + 1); go(1); } else if (my > h * 0.16 || v > 0.45) { unlock(i - 1); go(-1); } else { setAnim(true); setDy(0); }
   };
   const kept = card ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === card.it.flipbook_id && m.title === (spotText.get(`${card.it.flipbook_id}:${card.c.page}`)?.headline || card.c.headline))
     : vcard ? desk.items.find((m) => m.kind === "card" && m.flipbook_id === vcard.it.flipbook_id && m.title === vcard.v.title) : null;
@@ -2141,7 +2172,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const vid = x?.kind === "video" ? x.v : null;
   const shareVideo = async () => {
     // the share link carries the reel's own still and title into WhatsApp, and opens this video
-    const url = `${API}/share/${slug}?reel=${encodeURIComponent(vid.id)}`;
+    const url = `${API}/share/${slug}?reel=${encodeURIComponent(vid.id)}&p=2`; // p: a fresh link, so WhatsApp reads the new preview
     try { if (navigator.share) await navigator.share({ title: vid.title, text: vid.title, url }); else { await navigator.clipboard.writeText(url); toast.success("Link copied"); } }
     catch { /* closed the share sheet */ }
   };
@@ -2198,7 +2229,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
           const tools = s.kind === "card" && !s.c?.locked && k === i;
           const vtools = s.kind === "video" && k === i;
           return (
-            <section key={s.key} aria-hidden={k !== i} className="absolute inset-0"
+            <section key={s.key} data-k={k} aria-hidden={k !== i} className="absolute inset-0"
               style={{ paddingTop: inline ? (wide ? "44px" : "36px") : top, paddingBottom: inline ? "12px" : "max(18px, env(safe-area-inset-bottom))",
                 transform: `translateY(calc(${(k - i) * 100}% + ${dy}px))`, transition: anim ? "transform 600ms cubic-bezier(0.16, 1.18, 0.3, 1)" : "none" }}>
               {wide ? (
