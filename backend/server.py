@@ -23,8 +23,10 @@ import pymupdf as fitz
 from toc import parse_toc
 import ask as ask_mod
 import lens as lens_mod
+import milestones
 import personal
 import push
+import signals
 from covermask import cover_mask
 from readtext import paragraphs
 import bcrypt
@@ -140,7 +142,15 @@ async def member_of(authorization: Optional[str]) -> tuple:
     m = await db.members.find_one({"workspace_id": claims["ws"], "user_id": claims["uid"]}, {"_id": 0})
     if not m:
         raise HTTPException(status_code=401, detail="Please sign in again")
+    issues_only(m)
     return claims, m
+
+
+def issues_only(m: dict) -> None:
+    """Someone who responds for SDU answers comments; the issues themselves are for the team
+    that makes them. Every request that reads or changes an issue in the dashboard passes here."""
+    if m.get("comments_only") and m.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Your access is for answering comments. Ask the owner if you need to work on issues.")
 
 
 async def require_owner(authorization: Optional[str] = Header(None)) -> str:
@@ -258,9 +268,12 @@ class LoginIn(BaseModel):
 
 async def account_view(user: dict, ws: dict) -> dict:
     plan = PLANS.get(ws.get("plan", "free"), PLANS["free"])
-    m = await db.members.find_one({"workspace_id": ws["id"], "user_id": user["id"]}, {"_id": 0, "role": 1})
+    m = await db.members.find_one({"workspace_id": ws["id"], "user_id": user["id"]}, {"_id": 0, "role": 1, "comments_only": 1}) or {}
+    only = bool(m.get("comments_only")) and m.get("role") != "owner"
+    lib = await db.libraries.find_one({"owner_hash": ws_owner(ws["id"]), "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "title": 1}) if only else None
     return {
-        "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": (m or {}).get("role", "member"),
+        "comments_only": only, "library": lib,  # all that someone who only answers comments can open
+        "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": m.get("role", "member"),
                  "is_admin": user["email"] in DEMO_ACCOUNTS, "must_change": bool(user.get("must_change"))},
         "workspace": {"id": ws["id"], "name": ws["name"], "slug": ws["slug"], "plan": ws.get("plan", "free"), "plan_label": plan["label"], "limits": plan},
     }
@@ -658,14 +671,17 @@ class AccessRequestIn(BaseModel):
 
 
 @api.post("/auth/request-access")
-async def request_access(body: AccessRequestIn, request: Request):
+async def request_access(body: AccessRequestIn, request: Request, background: BackgroundTasks):
     if body.website:
         return {"ok": True}
     if await over_limit(f"access:{client_ip(request)}", 5, 3600):
         raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
-    await db.access_requests.update_one({"email": body.email.strip().lower()}, {"$set": {
+    email = body.email.strip().lower()
+    await db.access_requests.update_one({"email": email}, {"$set": {
         "name": body.name.strip(), "organisation": body.organisation.strip(), "message": body.message.strip(), "updated_at": now_iso()},
         "$setOnInsert": {"id": uuid.uuid4().hex[:12], "created_at": now_iso()}}, upsert=True)
+    req = await db.access_requests.find_one({"email": email}, {"_id": 0, "id": 1})
+    background.add_task(tell_access, req["id"], body.name.strip(), " · ".join(x for x in (body.organisation.strip(), email, body.message.strip()) if x))
     return {"ok": True}
 
 
@@ -688,6 +704,7 @@ def temp_password() -> str:
 class MemberIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     email: str = Field(max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    comments_only: bool = False  # responds for SDU: answers comments, but can't open or edit issues
 
 
 @api.get("/team")
@@ -697,7 +714,7 @@ async def team_list(authorization: Optional[str] = Header(None)):
     async for x in db.members.find({"workspace_id": m["workspace_id"]}, {"_id": 0}):
         u = await db.users.find_one({"id": x["user_id"]}, {"_id": 0, "id": 1, "name": 1, "email": 1})
         if u:
-            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"), "title": x.get("title", ""),
+            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"), "title": x.get("title", ""), "comments_only": bool(x.get("comments_only")) and x.get("role") != "owner",
                          "level": "partner" if x.get("role") == "owner" else x.get("level", "staff"), "moderator": x.get("role") == "owner" or bool(x.get("moderator"))})
     return {"members": rows, "can_manage": m.get("role") == "owner", "me": user["id"]}
 
@@ -714,7 +731,7 @@ async def team_add(body: MemberIn, authorization: Optional[str] = Header(None)):
     uid = uuid.uuid4().hex
     await db.users.insert_one({"id": uid, "name": body.name.strip(), "email": email, "password_hash": bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(),
                                "terms_version": TERMS_VERSION, "created_at": now_iso(), "added_by": user["id"], "must_change": True})
-    await db.members.insert_one({"workspace_id": m["workspace_id"], "user_id": uid, "role": "member", "created_at": now_iso()})
+    await db.members.insert_one({"workspace_id": m["workspace_id"], "user_id": uid, "role": "member", "created_at": now_iso(), **({"comments_only": True} if body.comments_only else {})})
     return {"user_id": uid, "email": email, "password": pw}
 
 
@@ -750,6 +767,7 @@ class MemberRoleIn(BaseModel):
     level: Optional[Literal["staff", "manager", "partner"]] = None
     moderator: Optional[bool] = None
     title: Optional[str] = Field(None, max_length=60)
+    comments_only: Optional[bool] = None
     owner: Optional[bool] = None  # a second owner, so the workspace never rests on one login
 
 
@@ -775,7 +793,12 @@ async def team_role(uid: str, body: MemberRoleIn, authorization: Optional[str] =
     if not mem:
         raise HTTPException(status_code=404, detail="Member not found")
     upd = {} if mem.get("role") == "owner" else {k: v for k, v in (("level", body.level), ("moderator", body.moderator)) if v is not None}
+    if body.comments_only is not None and mem.get("role") != "owner":
+        upd["comments_only"] = body.comments_only
+        if body.comments_only:
+            upd["level"] = "staff"  # readers' details are for managers
     if body.owner is not None and uid != user["id"]:
+        upd["comments_only"] = False
         upd["role"] = "owner" if body.owner else "member"
         if not body.owner:
             upd["level"] = "partner"
@@ -841,6 +864,7 @@ async def access_request_delete(rid: str, authorization: Optional[str] = Header(
     if user["email"] not in DEMO_ACCOUNTS:
         raise HTTPException(status_code=403, detail="Not allowed")
     await db.access_requests.delete_one({"id": rid})
+    await db.notices.delete_many({"kind": "access", "ref": rid})
     return {"ok": True}
 
 
@@ -931,6 +955,7 @@ async def track(fid: str, body: TrackEvent, authorization: Optional[str] = Heade
     if not fb:
         raise HTTPException(status_code=404, detail="Flipbook not found")
     if optional_owner(authorization) == fb["owner_hash"]:
+        await note_team_device(fb["owner_hash"], body.visitor)
         return {"ok": True, "skipped": "owner"}
     pages = [p for p in body.pages if 0 <= p < fb.get("page_count", 0)]
     inc = {f"pages.{p}": 1 for p in pages}
@@ -1452,11 +1477,12 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
         x["opens"] += r.get("opens", 0); x["pages"] += len(r.get("pages", [])); x["issues"] += 1
         x["last"] = max(x["last"], r.get("last") or "")
     asked: Dict[str, int] = {}
-    q30 = q_prev = 0
+    q_all = q30 = q_prev = 0
     uncovered: Dict[str, dict] = {}
     async for a in db.asks.find({"library_id": lid}, {"_id": 0, "sid": 1, "question": 1, "covered": 1, "created_at": 1, "follow_up": 1}):
         if a.get("sid"):
             asked[a["sid"]] = asked.get(a["sid"], 0) + 1
+        q_all += 1
         at = a.get("created_at", "")
         if at >= ago(30):
             q30 += 1
@@ -1495,8 +1521,11 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
                 ind[name] = ind.get(name, 0) + 1
         i["known"] = len(issue_sids.get(i["flipbook_id"], ()))
         i["industries"] = sorted(({"name": k, "n": n} for k, n in ind.items()), key=lambda r: -r["n"])[:8]
+    facts = milestones.facts(vis, len(registered), q_all, monthly)
+    done = await db.milestones.find({"library_id": lid}, {"_id": 0, "title": 1, "at": 1}).sort("at", -1).to_list(3)
     return {
-        "latest": latest, "prev": prev,
+        "latest": latest, "prev": prev, "people": people,
+        "milestones": {"recent": done, "next": milestones.coming(facts)},
         "kpis": {
             "readers_latest": latest["readers"] if latest else 0, "readers_prev": prev["readers"] if prev else None,
             "readthrough_latest": latest["readthrough"] if latest else 0, "readthrough_prev": prev["readthrough"] if prev else None,
@@ -1648,7 +1677,8 @@ async def team_set_areas(uid: str, body: AreasIn, authorization: Optional[str] =
 @api.get("/team/alerts")
 async def team_alerts(authorization: Optional[str] = Header(None)):
     """What waits for a colleague: comments to approve, readers without an answer, and team
-    comments they haven't seen. Nothing drops off with age, only once it is dealt with."""
+    comments they haven't seen. Nothing that waits drops off with age. Readers' comments that were
+    dealt with stay below, marked so and never as new, for a colleague to see that it happened."""
     user, m = await caller(authorization)
     v = member_viewer(m, user["name"])
     areas = {a.lower() for a in m.get("areas", [])}
@@ -1661,18 +1691,22 @@ async def team_alerts(authorization: Optional[str] = Header(None)):
             todo = t["state"] in ("approve", "waiting") or t["for_me"]
             if todo:
                 waiting[lib["id"]] = waiting.get(lib["id"], 0) + 1
-            if not todo and not (new and t["root"]["author_kind"] == "staff"):
+            past = not todo and t["root"]["author_kind"] == "reader"
+            if not todo and not past and not new:
                 continue
             if areas and t["area"] and t["area"].lower() not in areas and not t["for_me"] and t["state"] != "approve":
                 continue
-            r, last = t["root"], t["last"]
+            r, last = t["root"], t["root"] if past else t["last"]
             out.append({"id": r["id"], "library_id": lib["id"], "slug": lib["slug"], "flipbook_id": r["flipbook_id"], "page": r.get("page", 0), "reel": r.get("reel"),
                         "area": t["area"], "topic": t["topic"], "place": t["place"], "text": last["body"][:200],
                         "who": ", ".join(x for x in (last.get("author_name"), last.get("author_company")) if x),
                         "audience": r.get("audience"), "status": last.get("status"), "state": t["state"], "for_me": t["for_me"],
-                        "assigned": (t["assigned"] or {}).get("name", ""), "team": r["author_kind"] == "staff", "at": t["last_at"], "new": new})
+                        "assigned": (t["assigned"] or {}).get("name", ""), "team": r["author_kind"] == "staff", "at": t["last_at"], "past": past, "new": new and not past})
     out.sort(key=lambda x: x["at"], reverse=True)
-    return {"items": out[:50], "unread": sum(1 for x in out if x["new"]), "waiting": waiting, "areas": m.get("areas", [])}
+    out = [x for x in out if not x["past"]][:50] + [x for x in out if x["past"]][:20]
+    news = await notices_for(user, m, seen)
+    return {"items": out, "news": news, "unread": sum(1 for x in out + news if x["new"]), "waiting": waiting, "areas": m.get("areas", []),
+            "owner": m.get("role") == "owner"}
 
 
 @api.post("/team/alerts/seen")
@@ -1689,7 +1723,7 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "pulse", "milestones", "notices")
 
 
 @api.get("/backup")
@@ -2327,7 +2361,7 @@ def keep_known(prev: Optional[dict], doc: dict, keys: tuple) -> None:
 
 
 @api.post("/public/libraries/{slug}/subscribe")
-async def subscribe(slug: str, body: SubscribeIn, request: Request):
+async def subscribe(slug: str, body: SubscribeIn, request: Request, background: BackgroundTasks):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
@@ -2354,6 +2388,9 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
     upd = {"$set": doc, "$setOnInsert": insert}
     if body.wants_credentials:
         doc["wants_credentials"] = True
+    if (body.wants_credentials or body.source == "ask") and prev and prev.get("status") in ("contacted", "added"):
+        doc["status"] = "new"  # a fresh request should be seen again
+        insert.pop("status", None)
     if body.source == "ask":
         # "Discuss with us" from an Ask answer: a conversation request, not a newsletter sign-up
         # unless they ticked the box.
@@ -2364,9 +2401,6 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
             doc["newsletter"] = True
         elif not prev:
             insert["newsletter"] = False
-        if prev and prev.get("status") in ("contacted", "added"):
-            doc["status"] = "new"  # a fresh request should be seen again
-            insert.pop("status", None)
     elif body.newsletter:
         doc["newsletter"] = True
     interests = list(dict.fromkeys(personal.clean_topic(i) for i in body.interests if i.strip()))
@@ -2374,6 +2408,8 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request):
         upd["$addToSet"] = {"interests": {"$each": interests}}
     await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
+    if body.wants_credentials or body.source == "ask":
+        background.add_task(tell_request, lib, sub["id"], "talk" if body.source == "ask" else "credentials")
     # A subscriber is remembered on this device like an archive reader, so the library can
     # put their topics first from the next visit.
     return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": (prev or {}).get("name") or body.name.strip()}
@@ -2445,8 +2481,10 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.comments.delete_many({"library_id": lid, "sid": sid})
     await db.readlog.delete_many({"sid": sid})
     await db.asks.delete_many({"library_id": lid, "sid": sid})
+    await db.pulse.delete_many({"library_id": lid, "sid": sid})
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
     await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
+    await db.notices.delete_many({"library_id": lid, "ref": sid})
 
 
 # The library page is the same for every reader, and on an issue day hundreds open it within
@@ -2929,12 +2967,13 @@ async def desk_owner(slug: str, token: Optional[str]) -> tuple:
 
 
 def desk_view(d: dict) -> dict:
-    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "quote", "q", "a", "act", "sources", "created_at", "updated_at") if d.get(k) is not None}
+    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "quote", "spot", "q", "a", "act", "sources", "created_at", "updated_at") if d.get(k) is not None}
 
 
 class DeskIn(BaseModel):
     kind: Literal["page", "note", "answer", "highlight", "card"]
     quote: str = Field("", max_length=600)
+    spot: Optional[int] = Field(None, ge=0, le=6000)  # the quote's first word on the page, as the same words may come twice
     flipbook_id: str = Field("", max_length=40)
     page: Optional[int] = Field(None, ge=0, le=5000)
     title: str = Field("", max_length=300)
@@ -2986,7 +3025,7 @@ async def desk_add(slug: str, body: DeskIn, x_reader: Optional[str] = Header(Non
     if body.kind in ("page", "note", "highlight"):
         doc.update({"flipbook_id": body.flipbook_id, "page": body.page, "title": body.title.strip()})
         if quote:
-            doc["quote"] = quote
+            doc.update({"quote": quote, "spot": body.spot})
     if body.kind == "note":
         doc["note"] = body.note.strip()
     if body.kind == "card":
@@ -3162,7 +3201,7 @@ def reader_key(v: dict) -> str:
 
 
 def comment_view(c: dict, v: dict, badges: Optional[Dict[str, List[str]]] = None) -> dict:
-    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at", "reel", "about")}
+    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "spot", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at", "reel", "about")}
     if c.get("author_kind") == "reader":
         out["author_role"] = c.get("author_role", "")
         out["author_sector"] = c.get("author_sector", "")
@@ -3215,6 +3254,7 @@ class CommentIn(BaseModel):
     reel: str = Field("", max_length=60)  # a comment on a Spots video belongs to the video, not to the issue it goes with
     about: str = Field("", max_length=300)  # the Spots card it was written on
     quote: str = Field("", max_length=600)
+    spot: Optional[int] = Field(None, ge=0, le=6000)  # the quote's first word on the page, as the same words may come twice
     body: str = Field(min_length=1, max_length=2000)
     audience: Literal["firm", "managers", "public", "mine"] = "firm"
     internal: bool = False  # a colleague's reply that stays inside SDU
@@ -3253,7 +3293,7 @@ async def comment_add(slug: str, body: CommentIn, background: BackgroundTasks, x
     # only a conversation a reader can see needs telling apart; the others are SDU's own already
     internal = bool(body.internal and root and v["kind"] == "staff" and (root["author_kind"] == "reader" or root["audience"] == "public"))
     status = "pending" if audience == "public" and not internal and not (v["kind"] == "staff" and v.get("moderator")) else "live"
-    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": fid, "page": page, "reel": reel or None, "about": about, "quote": quote,
+    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": fid, "page": page, "reel": reel or None, "about": about, "quote": quote, "spot": body.spot if quote else None,
            "body": body.body.strip(), "audience": audience, "status": status, "parent": body.parent or None,
            "author_kind": v["kind"], "author_name": v.get("name") or "A reader", "created_at": now_iso(), "endorsed_by": [], **({"internal": True} if internal else {})}
     if v["kind"] == "staff":
@@ -3357,7 +3397,7 @@ async def team_push_on(body: PushIn, background: BackgroundTasks, authorization:
     user, m = await caller(authorization)
     await push_save(body, {"kind": "team"}, {"ws": m["workspace_id"], "uid": user["id"]})
     background.add_task(push_to, {"kind": "team", "uid": user["id"], "endpoint": body.endpoint}, "Notifications are on",
-                        "You'll hear on this device when someone comments.", "/", "welcome")
+                        "You'll hear on this device when someone comments" + (", asks for something, or the Communique reaches a milestone." if m.get("role") == "owner" else "."), "/", "welcome")
     return {"on": True}
 
 
@@ -3453,6 +3493,93 @@ async def notify_comment(lib: dict, c: dict, approved: bool = False) -> None:
     for sid, did in sids.items():
         if sid != c.get("sid"):
             await push_to({"kind": "reader", "library_id": lib["id"], "sid": sid}, f"{name} {did}", text, page, c["id"])
+
+
+# ---- what owners hear about besides comments: a reader asking for the firm's credentials or a
+# conversation, someone asking for a login, and milestones. Kept for the bell, sent to devices.
+async def tell(ws: str, to: List[str], kind: str, ref: str, title: str, body: str, url: str, library_id: str = "") -> bool:
+    """The same request sent again within a day is not announced twice."""
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    if not to or await db.notices.find_one({"ws": ws, "kind": kind, "ref": ref, "at": {"$gte": since}}, {"_id": 1}):
+        return False
+    n = {"id": uuid.uuid4().hex[:12], "ws": ws, "to": to, "kind": kind, "ref": ref, "library_id": library_id, "title": title[:200], "body": body[:300], "url": url, "at": now_iso()}
+    await db.notices.insert_one(dict(n))
+    await push_to({"kind": "team", "ws": ws, "uid": {"$in": to}}, n["title"], n["body"][:180], url, n["id"])
+    return True
+
+
+async def owners_of(ws: str) -> List[str]:
+    return [x["user_id"] async for x in db.members.find({"workspace_id": ws, "role": "owner"}, {"_id": 0, "user_id": 1})]
+
+
+async def tell_request(lib: dict, sid: str, kind: str) -> None:
+    sub = await db.subscribers.find_one({"id": sid}, {"_id": 0, "name": 1, "organisation": 1, "email": 1, "message": 1})
+    if not sub:
+        return
+    firm = firm_short((await get_brand(lib["owner_hash"]) or {}).get("name", ""))
+    title = f"{sub['name']} asked for {firm + chr(39) + 's' if firm else 'your'} credentials" if kind == "credentials" else f"{sub['name']} asked to talk to {firm or 'you'}"
+    facts = " · ".join(x for x in (sub.get("organisation"), sub.get("email"), sub.get("message") if kind == "talk" else "") if x)
+    ws = lib["owner_hash"][3:]
+    await tell(ws, await owners_of(ws), kind, sid, title, f"{facts}. Nothing has been sent to them yet.", f"/libraries/{lib['id']}?tab=readers&who=talk", lib["id"])
+
+
+async def tell_access(rid: str, name: str, body: str) -> None:
+    """Requests for a login are for the whole site, so they go to the accounts that can open them."""
+    uids = [u["id"] async for u in db.users.find({"email": {"$in": list(DEMO_ACCOUNTS)}}, {"_id": 0, "id": 1})]
+    async for m in db.members.find({"user_id": {"$in": uids}}, {"_id": 0, "workspace_id": 1, "user_id": 1}):
+        await tell(m["workspace_id"], [m["user_id"]], "access", rid, f"{name} asked for a login", body, "/#access-requests")
+
+
+async def notices_for(user: dict, m: dict, seen: str) -> List[dict]:
+    kinds = (["credentials", "talk", "milestone"] if m.get("role") == "owner" else []) + (["access"] if user["email"] in DEMO_ACCOUNTS else [])
+    if not kinds:
+        return []
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    rows = await db.notices.find({"ws": m["workspace_id"], "to": user["id"], "kind": {"$in": kinds}, "at": {"$gte": since}},
+                                 {"_id": 0, "id": 1, "kind": 1, "title": 1, "body": 1, "url": 1, "at": 1}).sort("at", -1).to_list(10)
+    return [{**x, "new": x["at"] > seen} for x in rows]
+
+
+async def check_milestones(lib: dict) -> List[str]:
+    """Records what the library has newly reached and tells its owners once, in one message.
+    The first look at a library only takes note of where it already stands."""
+    lid = lib["id"]
+    meta = {i["flipbook_id"]: i for i in lib.get("items", [])}
+    books = {b["id"]: max(1, int(b.get("page_count") or 1)) async for b in db.flipbooks.find({"id": {"$in": list(meta)}}, {"_id": 0, "id": 1, "page_count": 1})}
+    vis: Dict[str, list] = {}
+    async for v in db.visitors.find({"flipbook_id": {"$in": list(meta)}}, {"_id": 0, "flipbook_id": 1, "visitor": 1, "pages": 1}):
+        vis.setdefault(v["flipbook_id"], []).append(v)
+    monthly = [{"flipbook_id": f, "label": issue_name(i), "readers": len(vis.get(f, [])),
+                "finished": sum(1 for v in vis.get(f, []) if len(v.get("pages", [])) / books.get(f, 1) >= 0.8)}
+               for f, i in sorted(meta.items(), key=lambda x: x[1].get("date", ""), reverse=True) if shelf_of(i) == "monthly"]
+    facts = milestones.facts(vis, await db.subscribers.count_documents({"library_id": lid, "password_hash": {"$exists": True}}),
+                             await db.asks.count_documents({"library_id": lid}), monthly)
+    known = {x["key"] async for x in db.milestones.find({"library_id": lid}, {"_id": 0, "key": 1})}
+    fresh = [x for x in milestones.reached(facts) if x["key"] not in known]
+    for x in fresh:
+        await db.milestones.update_one({"library_id": lid, "key": x["key"]}, {"$set": {"title": x["title"], "at": now_iso()}}, upsert=True)
+    first = not lib.get("milestones_from")
+    if first:
+        await db.libraries.update_one({"id": lid}, {"$set": {"milestones_from": now_iso()}})
+    news = [x["title"] for x in fresh if x["top"]]
+    if first or not news:
+        return []
+    ws = lib["owner_hash"][3:]
+    await tell(ws, await owners_of(ws), "milestone", fresh[-1]["key"], news[0], " · ".join(news[1:]) or f"See how {lib['title']} is doing.", f"/libraries/{lid}?tab=stats", lid)
+    return news
+
+
+async def milestone_loop() -> None:
+    """Looks once an hour, between 9 in the morning and 8 in the evening in India."""
+    await asyncio.sleep(120)
+    while True:
+        if 9 <= (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).hour < 20:
+            async for lib in db.libraries.find({"is_deleted": False}, {"_id": 0, "id": 1, "title": 1, "items": 1, "owner_hash": 1, "milestones_from": 1}):
+                try:
+                    await check_milestones(lib)
+                except Exception as e:
+                    logger.warning("Milestones of %s not checked: %s", lib["id"], e)
+        await asyncio.sleep(3600)
 
 
 async def comment_for(slug: str, cid: str, x_reader, authorization) -> tuple:
@@ -4990,6 +5117,137 @@ async def public_reels(slug: str):
     return out
 
 
+# ---------------------------------------------------------------- what readers are drawn to
+# Readers see a word on an update that earned it ("Trending", "Saved by readers"), never a
+# number; the rules are in signals.py. The numbers are for managers. One record per update per
+# reader: a Spot, or a page that stayed open a few seconds. The team's own reading is left out.
+SIGNALS_TTL = 300
+signals_cache: Dict[tuple, tuple] = {}
+
+
+class PulseItem(BaseModel):
+    flipbook_id: str = Field("", max_length=80)
+    page: int = Field(0, ge=0, le=5000)
+    reel: str = Field("", max_length=80)
+
+
+class PulseIn(BaseModel):
+    visitor: str = Field(pattern=r"^[a-f0-9]{16,64}$")
+    items: List[PulseItem] = Field(min_length=1, max_length=2)
+
+
+async def note_team_device(ohash: str, visitor: str) -> None:
+    """A browser a colleague has signed in on: its reading stays out of the labels, signed in or not."""
+    try:
+        await db.team_devices.update_one({"owner_hash": ohash, "visitor": visitor}, {"$setOnInsert": {"at": now_iso()}}, upsert=True)
+    except DuplicateKeyError:
+        pass
+
+
+@api.post("/public/libraries/{slug}/pulse")
+async def pulse(slug: str, body: PulseIn, request: Request, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1, "items.flipbook_id": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if optional_owner(authorization) == lib["owner_hash"]:
+        await note_team_device(lib["owner_hash"], body.visitor)
+        return {"ok": True}
+    if await over_limit(f"pulse:{client_ip(request)}", 1000, 3600):
+        return {"ok": True}
+    rd = read_reader(x_reader)
+    upd = {"last": now_iso()}
+    if rd and rd.get("lib") == lib["id"]:
+        upd["sid"] = rd["sid"]
+    ours = {i["flipbook_id"] for i in lib.get("items", [])}
+    for it in body.items:
+        if it.reel:
+            if not await db.reels.find_one({"id": it.reel, "lid": lib["id"], "deleted": {"$ne": True}}, {"_id": 1}):
+                continue
+            key = f"v:{it.reel}"
+        elif it.flipbook_id in ours and it.page > 0:  # everyone sees the cover, so it says nothing
+            if not await db.flipbooks.find_one({"id": it.flipbook_id, "page_count": {"$gt": it.page}}, {"_id": 1}):
+                continue
+            key = f"{it.flipbook_id}:{it.page}"
+        else:
+            continue
+        try:
+            await db.pulse.update_one({"library_id": lib["id"], "key": key, "visitor": body.visitor}, {"$set": upd, "$setOnInsert": {"first": now_iso()}}, upsert=True)
+        except DuplicateKeyError:
+            pass
+    return {"ok": True}
+
+
+async def signal_sets(lib: dict) -> dict:
+    """The different readers behind each label, with the team taken out."""
+    lid, ids = lib["id"], [i["flipbook_id"] for i in lib.get("items", [])]
+    since = (datetime.now(timezone.utc) - timedelta(days=signals.DAYS)).isoformat()
+    team_v = {t["visitor"] async for t in db.team_devices.find({"owner_hash": lib["owner_hash"]}, {"_id": 0, "visitor": 1})}
+    uids = [m["user_id"] async for m in db.members.find({"workspace_id": lib["owner_hash"].split(":", 1)[-1]}, {"_id": 0, "user_id": 1})]
+    emails = {(u.get("email") or "").lower() async for u in db.users.find({"id": {"$in": uids}}, {"_id": 0, "email": 1})}
+    domains = tuple("@" + d for d in TEAM_DOMAINS)
+    team_s = set()
+    async for x in db.subscribers.find({"library_id": lid}, {"_id": 0, "id": 1, "email": 1}):
+        email = (x.get("email") or "").lower()
+        if email in emails or email.endswith(domains):
+            team_s.add(x["id"])
+    # a device a colleague reads on as a reader counts as the team's too
+    async for p in db.pulse.find({"library_id": lid, "sid": {"$in": list(team_s)}}, {"_id": 0, "visitor": 1}):
+        team_v.add(p["visitor"])
+    out = {k: {} for k in ("pages", "reels", "saved_pages", "saved_reels", "issues", "useful")}
+    async for p in db.pulse.find({"library_id": lid, "last": {"$gte": since}}, {"_id": 0, "key": 1, "visitor": 1, "sid": 1}):
+        if p["visitor"] in team_v or p.get("sid") in team_s:
+            continue
+        kind, key = ("reels", p["key"][2:]) if p["key"].startswith("v:") else ("pages", p["key"])
+        who = p.get("sid") or p["visitor"]  # one person on two devices is one person once signed in
+        out[kind].setdefault(key, set()).add(who)
+        if kind == "pages":
+            out["issues"].setdefault(key.rsplit(":", 1)[0], set()).add(who)
+    reels = {(r.get("flipbook_id"), r["title"]): r["id"] async for r in db.reels.find({"lid": lid, "deleted": {"$ne": True}}, {"_id": 0, "id": 1, "title": 1, "flipbook_id": 1})}
+    async for d in db.desk.find({"library_id": lid, "kind": {"$in": ["card", "page"]}}, {"_id": 0, "sid": 1, "kind": 1, "flipbook_id": 1, "page": 1, "title": 1}):
+        if d["sid"] in team_s:
+            continue
+        rid = reels.get((d.get("flipbook_id"), d.get("title"))) if d["kind"] == "card" else None
+        if rid:
+            out["saved_reels"].setdefault(rid, set()).add(d["sid"])
+        elif d.get("page"):
+            out["saved_pages"].setdefault(f"{d['flipbook_id']}:{d['page']}", set()).add(d["sid"])
+    async for r in db.reactions.find({"flipbook_id": {"$in": ids}}, {"_id": 0, "flipbook_id": 1, "visitor": 1}):
+        if r["visitor"] not in team_v:
+            out["useful"].setdefault(r["flipbook_id"], set()).add(r["visitor"])
+    return out
+
+
+@api.get("/public/libraries/{slug}/signals")
+async def public_signals(slug: str):
+    key = (id(db), slug)
+    hit = signals_cache.get(key)
+    if hit and time.monotonic() - hit[0] < SIGNALS_TTL:
+        return hit[1]
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    s = await signal_sets(lib)
+    # the newest issue is always the most opened, so only an older one can be "Trending"
+    newest = await public_fid_of(lib)
+    older = {k: v for k, v in s["issues"].items() if k != newest}
+    out = {"pages": signals.labels(s["pages"], s["saved_pages"], "saved", signals.SAVED_READERS),
+           "reels": signals.labels(s["reels"], s["saved_reels"], "saved", signals.SAVED_READERS),
+           "issues": signals.labels(older, s["useful"], "useful", signals.USEFUL_READERS)}
+    signals_cache[key] = (time.monotonic(), out)
+    return out
+
+
+@api.get("/libraries/{lid}/signals")
+async def library_signals(lid: str, ohash: str = Depends(require_manager)):
+    """The numbers behind the labels, for managers. Saves show from three readers up: what
+    one person keeps on their desk is private to them."""
+    lib = await owned_library(lid, ohash)
+    s = await signal_sets(lib)
+    n = lambda d, floor=1: {k: len(v) for k, v in d.items() if len(v) >= floor}
+    return {"days": signals.DAYS, "pages": n(s["pages"]), "reels": n(s["reels"]), "issues": n(s["issues"]), "useful": n(s["useful"]),
+            "saved_pages": n(s["saved_pages"], signals.SAVED_READERS), "saved_reels": n(s["saved_reels"], signals.SAVED_READERS)}
+
+
 # Videos are large and read in many small ranges. Where the files sit in a bucket, readers
 # fetch them from the bucket directly through a short-lived signed link, so a few people
 # watching at once don't queue behind the API (which tops out near 20 requests a second).
@@ -5156,6 +5414,9 @@ async def startup():
     await db.libraries.create_index("owner_hash")
     await db.subscribers.create_index([("library_id", 1), ("email", 1)], unique=True)
     await db.reactions.create_index([("flipbook_id", 1), ("visitor", 1)], unique=True)
+    await db.pulse.create_index([("library_id", 1), ("key", 1), ("visitor", 1)], unique=True)
+    await db.pulse.create_index([("library_id", 1), ("last", 1)])
+    await db.team_devices.create_index([("owner_hash", 1), ("visitor", 1)], unique=True)
     await db.pagetext.create_index([("flipbook_id", 1), ("page", 1)], unique=True)
     await db.asks.create_index([("library_id", 1), ("created_at", -1)])
     await db.asks.create_index("sid", sparse=True)
@@ -5165,6 +5426,9 @@ async def startup():
     await db.audio.update_many({"status": "generating"}, {"$set": {"status": "waiting", "resume_at": now_iso()}})
     await db.audio_parts.create_index([("flipbook_id", 1), ("i", 1)], unique=True)
     asyncio.create_task(audio_queue_loop())
+    asyncio.create_task(milestone_loop())
+    await db.milestones.create_index([("library_id", 1), ("key", 1)], unique=True)
+    await db.notices.create_index([("ws", 1), ("at", -1)])
     await db.resets.create_index("exp", expireAfterSeconds=86400)
     await db.readlog.create_index([("sid", 1), ("flipbook_id", 1)], unique=True)
     await db.readlog.create_index("library_id")

@@ -294,12 +294,12 @@ function Responds({ x, can, busy, onSet }) {
         className={`relative w-8 h-[18px] rounded-full transition-colors shrink-0 disabled:opacity-60 ${on ? "bg-emerald-500" : "bg-white/15"}`}>
         <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all ${on ? "left-[16px]" : "left-[2px]"}`} />
       </button>
-      {owner ? "Owner" : on ? "Yes" : "No"}
+      {owner ? "Owner" : !on ? "No" : x.member.comments_only ? "Yes" : <span className="leading-tight" title="Added on the Team page. Change it there.">Yes, and edits issues</span>}
     </span>
   );
 }
 
-export function Subscribers({ id, title, slug = "" }) {
+export function Subscribers({ id, title, slug = "", start = "" }) {
   const [rows, setList] = useState(null);
   const [team, setTeam] = useState({ members: [], can_manage: false });
   const [giving, setGiving] = useState(""); // the reader whose switch is being saved
@@ -309,7 +309,7 @@ export function Subscribers({ id, title, slug = "" }) {
   const [topic, setTopic] = useState("");
   const [industry, setIndustry] = useState("");
   const [q, setQ] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState(FILTERS.some(([k]) => k === start) ? start : "all");
   const [openId, setOpenId] = useState("");
   const [stamp, setStamp] = useState(0);
   const load = () => api.get(`/libraries/${id}/subscribers`).then((r) => setList(r.data)).catch((e) => setList(e?.response?.status === 403 ? "denied" : false));
@@ -317,10 +317,10 @@ export function Subscribers({ id, title, slug = "" }) {
   useEffect(() => { load(); loadTeam(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const setResponds = async (x, on) => {
     const name = x.name || x.email;
-    if (!window.confirm(on ? `Let ${name} (${x.email}) respond for SDU? They will see readers' questions to SDU and the team's notes, and their replies carry the SDU name.` : `Stop ${name} responding for SDU? Their team sign-in stops working. They can still read and comment as a reader.`)) return;
+    if (!window.confirm(on ? `Let ${name} (${x.email}) respond for SDU? They will see readers' questions to SDU and the team's notes, and their replies carry the SDU name. They can't open or change any issue.` : `Stop ${name} responding for SDU? Their team sign-in stops working. They can still read and comment as a reader.`)) return;
     setGiving(x.id);
     try {
-      if (on) { const { data } = await api.post("/team", { name, email: x.email }); setLogin({ name, email: data.email, pw: data.password }); }
+      if (on) { const { data } = await api.post("/team", { name, email: x.email, comments_only: true }); setLogin({ name, email: data.email, pw: data.password }); }
       else { await api.delete(`/team/${x.member.user_id}`); setLogin(null); toast.success(`${name} is an ordinary reader now`); }
     } catch (e) { toast.error(errMsg(e)); }
     await loadTeam(); setGiving("");

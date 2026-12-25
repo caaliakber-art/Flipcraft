@@ -21,7 +21,7 @@ function useNotify(path) {
 }
 
 /* In the dashboard bell: a colleague switches notifications on for the device in their hand. */
-export function TeamNotify() {
+export function TeamNotify({ owner = false }) {
   const { support, on, busy, toggle } = useNotify("/team/push");
   const why = {
     home: "To get notifications on this iPhone or iPad, tap Share, then Add to Home Screen, and open the dashboard from there.",
@@ -29,9 +29,10 @@ export function TeamNotify() {
     blocked: "Notifications are blocked for this site. Allow them in the browser's site settings, then reload.",
     no: "This browser can't show notifications. Chrome, Edge, Firefox and Safari can.",
   }[support];
+  const what = owner ? "comments, requests and milestones" : "comments";
   return (
     <div className="border-t border-white/10 pt-2.5 flex items-center gap-3" data-testid="team-notify">
-      <p className="flex-1 text-xs text-slate-400">{why || (on ? "This device tells you when someone comments." : "Hear about comments on this device, even when this page is closed.")}</p>
+      <p className="flex-1 text-xs text-slate-400">{why || (on ? `This device tells you about ${what}.` : `Hear about ${what} on this device, even when this page is closed.`)}</p>
       {!why && on !== null && <button onClick={toggle} disabled={busy} className={`h-8 px-3 rounded-md text-xs shrink-0 disabled:opacity-50 ${on ? "border border-white/15 text-slate-300" : "bg-blue-500 text-white"}`} data-testid="team-notify-toggle">{on ? "Turn off" : "Turn on notifications"}</button>}
     </div>
   );

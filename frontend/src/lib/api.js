@@ -73,6 +73,18 @@ export function track(id, body) {
   }
 }
 
+// A Spot, video or page that held a reader's attention: sent once per visit. It decides which updates earn a label.
+const pulsed = new Set();
+export function pulse(slug, items) {
+  try {
+    if (document.visibilityState !== "visible") return;
+    const fresh = items.filter((x) => !pulsed.has(JSON.stringify(x))).slice(0, 2);
+    if (!fresh.length) return;
+    fresh.forEach((x) => pulsed.add(JSON.stringify(x)));
+    publicApi.post(`/public/libraries/${slug}/pulse`, { visitor: visitorId(), items: fresh }, { headers: staffHeaders() }).catch(() => {});
+  } catch { /* storage blocked in some embeds */ }
+}
+
 export const fileUrl = (p) => (!p ? "" : /^https?:\/\//.test(p) ? p : `${API}/files/${p}`);
 
 export function errMsg(e, fallback = "Something went wrong") {

@@ -74,7 +74,8 @@ def test_reader_bell_and_team_alerts():
     run(server.db.comments.insert_one({"id": "r1", "library_id": "L1", "flipbook_id": "F12", "page": 1, "body": "Yes, job work is covered.", "audience": "firm",
                                        "status": "live", "parent": "c1", "author_kind": "staff", "author_name": "Gita", "author_title": "Manager", "uid": "u2",
                                        "created_at": server.now_iso()}))
-    assert c.get("/api/team/alerts", headers=G).json()["items"] == []
+    al = c.get("/api/team/alerts", headers=G).json()
+    assert [(x["id"], x["state"], x["past"], x["new"]) for x in al["items"]] == [("c1", "answered", True, False)] and al["unread"] == 0
     n = c.get("/api/public/libraries/c/notices", headers=R).json()
     assert n["unread"] == 2 and n["items"][0]["kind"] == "reply" and n["items"][0]["who"] == "Gita, Manager"
     c.post("/api/public/libraries/c/notices/seen", headers=R)
