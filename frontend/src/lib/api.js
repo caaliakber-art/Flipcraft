@@ -40,7 +40,14 @@ export const publicApi = axios.create({ baseURL: API });
 let readerToken = "";
 export const setReaderToken = (t) => { readerToken = t || ""; };
 export const getReaderToken = () => readerToken;
-publicApi.interceptors.request.use((cfg) => { if (readerToken) cfg.headers = { ...cfg.headers, "X-Reader": readerToken }; return cfg; });
+// In a library open by invitation, a colleague signed in to the dashboard is let in by that sign-in.
+let asStaff = false;
+export const readAsStaff = (on) => { asStaff = !!on; };
+publicApi.interceptors.request.use((cfg) => {
+  if (readerToken) cfg.headers = { ...cfg.headers, "X-Reader": readerToken };
+  if (asStaff && !cfg.headers?.Authorization) cfg.headers = { ...cfg.headers, ...staffHeaders() };
+  return cfg;
+});
 
 export function visitorId() {
   let v = localStorage.getItem("flipcraft_visitor");
