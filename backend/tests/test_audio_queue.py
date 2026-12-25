@@ -150,3 +150,169 @@ def test_queue_can_be_stopped():
     finally:
         audio.draft_reading = saved
     assert run(server.db.audio.find_one({"flipbook_id": "F12"})) is None
+
+
+def test_a_used_up_model_means_wait_not_fail():
+    """The daily limit on one voice model and any other trouble on the rest still waits for tomorrow."""
+    import audio
+    orig, waits = audio.asyncio.sleep, []
+
+    async def quick(s):
+        waits.append(s)
+    os.environ["GEMINI_API_KEY"] = "k"
+
+    def speak_with(answer):
+        class C:
+            async def post(self, url, json=None, headers=None):
+                class R:
+                    status_code, text = answer(url)
+                return R()
+        try:
+            asyncio.new_event_loop().run_until_complete(audio.voice("Hello", C(), ["lib", "Charon"]))
+        except audio.AudioError as e:
+            return type(e)
+    audio.asyncio.sleep = quick
+    try:
+        assert speak_with(lambda u: (400, "no such voice") if "2.5" in u else (429, DAILY)) is audio.QuotaError
+        assert waits == []  # nothing left worth waiting for today
+        assert speak_with(lambda u: (503, "busy") if "lite" in u else (429, DAILY)) is audio.QuotaError
+        assert speak_with(lambda u: (503, "busy")) is audio.AudioError
+    finally:
+        audio.asyncio.sleep = orig
+
+
+def _library(name, *issues):
+    server, run = setup(name)
+    for fid, date in issues:
+        run(server.db.libraries.update_one({"id": "L1"}, {"$push": {"items": {"flipbook_id": fid, "label": date, "date": date}}}))
+        run(server.db.flipbooks.insert_one({"id": fid, "title": "Communique", "owner_hash": "ws:1", "page_count": 4, "is_deleted": False, "status": "ready", "created_at": server.now_iso()}))
+    run(server.db.flipbooks.update_one({"id": "F12"}, {"$set": {"title": "Communique"}}))
+    return server, run, {"Authorization": "Bearer " + server.make_token("u1", "1")}
+
+
+def _with(server, draft, render, go):
+    import audio
+
+    async def store(data, ctype, ext, folder, ohash, name="", private=False):
+        return f"{folder}/x.{ext}"
+
+    async def no_drop(old, new):
+        return None
+
+    async def no_kick():
+        return None
+    saved = (audio.draft_reading, audio.render, server.store_file, server.drop_old_audio, server.audio_queue_kick)
+    audio.draft_reading, audio.render, server.store_file, server.drop_old_audio, server.audio_queue_kick = draft, render, store, no_drop, no_kick
+    try:
+        go()
+    finally:
+        audio.draft_reading, audio.render, server.store_file, server.drop_old_audio, server.audio_queue_kick = saved
+
+
+WORDS = [{"title": "Page 1", "page": 0, "text": "One."}, {"title": "Page 2", "page": 1, "text": "Two."}]
+MADE = {"mp3": b"ID3", "duration": 9.0, "chapters": [{"title": "Page 1", "page": 0, "start": 0}, {"title": "Page 2", "page": 1, "start": 4}]}
+
+
+def test_newest_first_retries_and_reason():
+    from fastapi.testclient import TestClient
+    import audio
+    server, run, O = _library("audioretry", ("F11", "2026-11"), ("F01", "2026-01"))
+    c, order, fault = TestClient(server.app), [], [True]
+    get = lambda fid: run(server.db.audio.find_one({"flipbook_id": fid}))
+
+    async def draft(pages, issue="", **kw):
+        order.append(issue)
+        return WORDS
+
+    async def render(sections, on_progress=None, cache=None):
+        if fault[0]:
+            await on_progress(1, 2)  # the same first page each time, so this never counts as moving on
+            raise audio.AudioError("The voice service is busy")
+        return MADE
+
+    def go():
+        c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True})
+        for _ in range(3):
+            assert run(server.audio_queue_step())
+        assert order[0].startswith("December") and order[1].startswith("2026-11")
+        assert get("F12")["status"] == "waiting" and get("F12")["resume_at"] > server.now_iso()
+        for _ in range(4):
+            run(server.db.audio.update_one({"flipbook_id": "F12"}, {"$set": {"resume_at": "2000-01-01"}}))
+            run(server.audio_queue_step())
+        row = next(i for i in c.get("/api/libraries/L1/audio/queue", headers=O).json()["items"] if i["flipbook_id"] == "F12")
+        assert row["status"] == "failed" and "busy" in row["error"]
+        # asked again: it goes on with the words it has, not a new draft
+        fault[0] = False
+        c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True})
+        assert get("F12")["status"] == "waiting"
+        assert run(server.audio_queue_step())
+        assert get("F12")["status"] == "ready" and get("F12")["live_kind"] == "reading" and len(order) == 3
+    _with(server, draft, render, go)
+
+
+def test_old_briefing_is_not_taken_for_a_reading():
+    from fastapi.testclient import TestClient
+    server, run, O = _library("audiooctober")
+    c = TestClient(server.app)
+    briefing = [{"title": "Welcome", "page": 9, "text": "Hi."}, {"title": "Due dates", "page": 1, "text": "Dates."}]
+    run(server.db.audio.insert_one({"library_id": "L1", "flipbook_id": "F12", "status": "failed", "kind": "reading", "path": "a/old.mp3", "duration": 258.5,
+                                    "approved_at": "2026-12-01", "script": briefing, "chapters": [{**b, "start": 0} for b in briefing]}))
+
+    async def draft(pages, **kw):
+        return WORDS
+
+    async def render(sections, on_progress=None, cache=None):
+        assert sections == WORDS  # never the old briefing's words
+        return MADE
+
+    def live():
+        server.library_cache.clear()
+        return c.get("/api/public/libraries/c").json()["items"][0]["audio"]
+
+    def go():
+        assert live()["kind"] == "briefing"
+        assert c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True}).json()["added"] == 1
+        assert live()["kind"] == "briefing"
+        assert run(server.audio_queue_step())
+        assert live()["kind"] == "reading"
+        assert c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True}).json()["added"] == 0
+    _with(server, draft, render, go)
+
+
+def test_pause_holds_after_the_current_page_and_resumes():
+    from fastapi.testclient import TestClient
+    server, run, O = _library("audiopause", ("F11", "2026-11"))
+    c, drafts = TestClient(server.app), []
+    pause = lambda on: c.put("/api/libraries/L1/audio/queue/pause", headers=O, json={"paused": on})
+    get = lambda fid: run(server.db.audio.find_one({"flipbook_id": fid}))
+
+    async def draft(pages, issue="", **kw):
+        drafts.append(issue)
+        return WORDS
+
+    async def render(sections, on_progress=None, cache=None):
+        if len(drafts) == 1 and not get_paused[0]:
+            get_paused[0] = True
+            await server.db.libraries.update_one({"id": "L1"}, {"$set": {"audio_paused": True}})
+        await on_progress(1, 2)
+        await on_progress(2, 2)
+        return MADE
+    get_paused = [False]
+
+    def go():
+        c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True})
+        assert run(server.audio_queue_step())
+        assert get("F12")["status"] == "waiting" and get("F12")["progress"] == [1, 2]
+        assert not run(server.audio_queue_step())
+        assert c.get("/api/libraries/L1/audio/queue", headers=O).json()["paused"] is True
+        assert c.put("/api/libraries/L1/audio/queue/pause", json={"paused": False}).status_code in (401, 403)
+        assert pause(False).json()["paused"] is False
+        assert run(server.audio_queue_step())
+        assert get("F12")["status"] == "ready" and drafts == drafts[:1]
+        # stopping keeps the words, and starting again uses them
+        run(server.db.audio.update_one({"flipbook_id": "F11"}, {"$set": {"status": "waiting", "script": WORDS, "script_kind": "reading"}}))
+        c.delete("/api/libraries/L1/audio/queue", headers=O)
+        assert get("F11")["status"] == "draft"
+        c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True})
+        assert get("F11")["status"] == "waiting"
+    _with(server, draft, render, go)

@@ -180,31 +180,41 @@ export function AudioQueueDialog({ libraryId, onClose }) {
   const act = async (k, fn) => { setBusy(k); try { setQ((await fn()).data); } catch (e) { toast.error(errMsg(e)); } setBusy(""); };
   const rows = q?.items || [];
   const active = rows.filter((r) => ["queued", "waiting", "generating"].includes(r.status)).length;
-  const done = rows.filter((r) => r.has_audio && r.kind === "reading" && r.status === "ready").length;
+  const done = rows.filter((r) => r.has_audio && r.live_kind === "reading").length;
+  const failed = rows.filter((r) => r.status === "failed").length;
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-2xl bg-[#0B0F17] border-white/10 text-slate-50 max-h-[92vh] flex flex-col">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Headphones className="w-5 h-5" />Read every issue aloud</DialogTitle>
-          <DialogDescription className="text-slate-400">The server works through the issues one by one, page by page. The free voice allowance covers part of an issue a day, so a long issue can take a few days. When the day's allowance runs out it stops, keeps what it has made, and carries on by itself the next morning. Nothing else needs to be done.</DialogDescription>
+          <DialogDescription className="text-slate-400">The server works through the issues one by one, newest first, page by page. The free voice allowance covers part of an issue a day, so a long issue can take a few days. When the day's allowance runs out it stops, keeps what it has made, and carries on by itself the next morning. Nothing else needs to be done.</DialogDescription>
         </DialogHeader>
         {!q ? <p className="text-sm text-slate-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading...</p> : (
           <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
-            <p className="text-sm text-slate-300">{done} of {rows.length} issues read aloud{active ? `, ${active} in progress` : ""}.{q.paused_until ? ` Paused for today; carries on ${when(q.paused_until)}.` : ""}</p>
+            <p className="text-sm text-slate-300">{done} of {rows.length} issues read aloud{active ? `, ${active} still to do` : ""}{failed ? `, ${failed} didn't work` : ""}.{!q.paused && q.paused_until ? ` Paused for today; carries on ${when(q.paused_until)}.` : ""}</p>
+            {q.paused && (
+              <p className="text-sm rounded-lg border border-amber-400/30 bg-amber-400/10 text-amber-200 p-3" data-testid="queue-paused">
+                {rows.some((r) => r.status === "generating") ? "Pausing. The page being read now will be finished first." : "The queue is paused. Nothing more is read aloud until you resume it."}
+              </p>
+            )}
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} className="mt-1" data-testid="queue-auto" />
               <span>Voice each reading as soon as it's drafted<span className="block text-xs text-slate-400">The reading keeps each page's own words. You can open any issue later, correct the words and make it again. Untick to check each issue's words first; drafts then wait in that issue's Audio window.</span></span>
             </label>
             <div className="flex flex-wrap gap-2">
               <Button disabled={!!busy} onClick={() => act("start", () => api.post(base, { auto }))} data-testid="queue-start">{busy === "start" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Read the remaining issues</Button>
+              {(active > 0 || q.paused) && <Button variant="secondary" disabled={!!busy} onClick={() => act("pause", () => api.put(`${base}/pause`, { paused: !q.paused }))} data-testid="queue-pause">{busy === "pause" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}{q.paused ? "Resume the queue" : "Pause the queue"}</Button>}
               {active > 0 && <Button variant="ghost" className="text-red-300" disabled={!!busy} onClick={() => window.confirm("Stop the queue? Issues already read aloud stay as they are.") && act("stop", () => api.delete(base))}>Stop the queue</Button>}
             </div>
             <div className="divide-y divide-white/5 rounded-xl border border-white/10 text-sm">
               {rows.map((r) => (
                 <div key={r.flipbook_id} className="flex items-center gap-3 p-2.5" data-testid={`queue-row-${r.flipbook_id}`}>
-                  <span className="flex-1 truncate">{r.label || "Issue"}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block truncate">{r.label || "Issue"}</span>
+                    {r.error && r.status !== "ready" && <span className="block text-xs text-slate-500 break-words" data-testid="queue-reason">{r.status === "failed" ? "" : "Last try: "}{r.error}</span>}
+                  </span>
                   <span className={`text-xs ${r.status === "failed" ? "text-amber-300" : r.status === "ready" ? "text-emerald-300" : "text-slate-400"}`}>
-                    {r.status === "ready" && r.kind !== "reading" ? "Short briefing" : QUEUE_LABEL[r.status] || r.status}
+                    {r.status === "ready" && r.live_kind !== "reading" ? "Short briefing" : r.status === "waiting" && q.paused ? "Paused" : r.status === "waiting" && r.error ? "Will try again" : r.status === "waiting" && !r.resume_at ? "In the queue" : QUEUE_LABEL[r.status] || r.status}
                     {r.status === "generating" && r.progress?.[1] > 1 ? ` (${r.progress[0]}/${r.progress[1]})` : ""}
                   </span>
                 </div>

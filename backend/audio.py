@@ -32,6 +32,10 @@ class QuotaError(AudioError):
     and carries on after the allowance resets (midnight, Pacific time)."""
 
 
+class SetupError(AudioError):
+    """Trying again won't help: a person has to put something right first."""
+
+
 def daily_limit(status: int, text: str) -> bool:
     t = text.lower()
     return status == 429 and ("perday" in t or "per day" in t or "per_day" in t or "daily" in t)
@@ -90,10 +94,10 @@ Set "page" to the page number exactly as in the PAGES header and "title" to a sh
 async def draft_reading(pages: List[dict], *, firm: str, short: str, title: str, issue: str) -> List[dict]:
     """The whole issue, page by page. A few pages per request keeps each answer short and faithful."""
     if not key():
-        raise AudioError("The AI key isn't set up on the server.")
+        raise SetupError("The AI key isn't set up on the server.")
     usable = [p for p in pages if len(p["text"]) > 40]
     if not usable:
-        raise AudioError("This issue has no readable text yet.")
+        raise SetupError("This issue has no readable text yet.")
     out: List[dict] = []
     async with httpx.AsyncClient(timeout=120) as client:
         for k in range(0, len(usable), 4):
@@ -134,7 +138,7 @@ async def draft_reading(pages: List[dict], *, firm: str, short: str, title: str,
 
 async def draft_script(pages: List[dict], *, firm: str, short: str, title: str, issue: str) -> List[dict]:
     if not key():
-        raise AudioError("The AI key isn't set up on the server.")
+        raise SetupError("The AI key isn't set up on the server.")
     src = "\n\n".join(f"[PAGE {p['page'] + 1}]\n{p['text'][:5000]}" for p in pages if p["page"] > 0 and len(p["text"]) > 60)[:60000]
     body = {
         "systemInstruction": {"parts": [{"text": script_prompt(firm, short, title, issue)}]},
@@ -235,11 +239,11 @@ async def voice(text: str, client: httpx.AsyncClient, voices: List[str] = None) 
     answer waits and retries rather than failing the whole briefing."""
     prompt = text
     voices = voices or [VOICE or FALLBACK_VOICE]
-    last = ""
+    last, used_up, pairs = "", "", [(m, v) for m in TTS_MODELS for v in voices]
     for attempt in range(6):
-        daily, gone = 0, 0
-        pairs = [(m, v) for m in TTS_MODELS for v in voices]
-        for model, voice in pairs:
+        for model, voice in list(pairs):
+            if (model, voice) not in pairs:  # its model has just turned out to be used up or retired
+                continue
             body = {"contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
             r = await client.post(API.format(model=model), json=body, headers={"x-goog-api-key": key()})
@@ -251,12 +255,19 @@ async def voice(text: str, client: httpx.AsyncClient, voices: List[str] = None) 
                     last = f"{model}/{voice}: bad answer {e}"
                     continue
             last = f"{model}/{voice}: {r.status_code} {r.text[:160]}"
-            daily += daily_limit(r.status_code, r.text)
-            gone += r.status_code == 404
-            # 404, 429 or any other error: try the next voice model before waiting.
-        if daily and daily + gone == len(pairs):
-            raise QuotaError("Today's voice allowance is used up. " + last[:160])
+            if daily_limit(r.status_code, r.text):
+                used_up = last
+                pairs = [x for x in pairs if x[0] != model]  # the allowance is per model, whatever the voice
+            elif r.status_code in (400, 404):
+                pairs.remove((model, voice))  # this model doesn't offer this voice, or is retired
+            # Busy (429 per minute, 5xx): try the next voice model before waiting.
+        if not pairs:
+            break
         await asyncio.sleep(25 + attempt * 15)
+    # One model out of its daily allowance is enough to wait for tomorrow: the others
+    # were tried and couldn't help either.
+    if used_up:
+        raise QuotaError("Today's voice allowance is used up. " + used_up[:160])
     raise AudioError("The voice service is busy or unavailable. " + last[:200])
 
 
@@ -275,7 +286,7 @@ async def render(sections: List[dict], on_progress=None, cache=None) -> dict:
     async put(i, text, mp3, secs)), finished parts are kept, so work stopped by the daily
     allowance or a restart picks up at the next part instead of starting again."""
     if not key():
-        raise AudioError("The AI key isn't set up on the server.")
+        raise SetupError("The AI key isn't set up on the server.")
     mp3, chapters, t = bytearray(), [], 0.0
     gap = b"\x00\x00" * int(RATE * 0.9)  # a short pause between sections, and before each page turns
     async with httpx.AsyncClient(timeout=180) as client:
