@@ -1545,7 +1545,7 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
         elif at >= ago(60):
             q_prev += 1
         if a.get("covered") is False and not a.get("follow_up"):
-            k = " ".join(a["question"].lower().split())[:140]
+            k = ask_key(a["question"])
             u = uncovered.setdefault(k, {"question": a["question"], "times": 0, "last": ""})
             u["times"] += 1; u["last"] = max(u["last"], at)
     registered = [x for x in subs if x.get("password_hash")]
@@ -2551,6 +2551,7 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.comments.delete_many({"library_id": lid, "sid": sid})
     await db.readlog.delete_many({"sid": sid})
     await db.asks.delete_many({"library_id": lid, "sid": sid})
+    await db.asks_removed.delete_many({"library_id": lid, "sid": sid})
     await db.pulse.delete_many({"library_id": lid, "sid": sid})
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
     await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
@@ -4439,6 +4440,11 @@ async def personal_card(lid: str, sid: str, fid: str, body: LensCard, ohash: str
 BRIEF_DAYS = 45
 
 
+def ask_key(q: str) -> str:
+    """The same question asked twice, whatever its capitals and spacing, counts as one."""
+    return " ".join(q.lower().split())[:140]
+
+
 async def brief_inputs(lib: dict) -> dict:
     lid = lib["id"]
     pub = await public_fid_of(lib)
@@ -4447,7 +4453,7 @@ async def brief_inputs(lib: dict) -> dict:
     async for a in db.asks.find({"library_id": lid, "created_at": {"$gte": since}}, {"_id": 0, "question": 1, "covered": 1, "created_at": 1, "follow_up": 1}):
         if a.get("follow_up"):
             continue
-        k = " ".join(a["question"].lower().split())[:140]
+        k = ask_key(a["question"])
         x = asked.setdefault(k, {"question": a["question"], "times": 0, "answered": True, "topic": next(iter(personal.topics_in(a["question"])), ""), "last": ""})
         x["times"] += 1
         x["answered"] = x["answered"] and a.get("covered") is not False
@@ -5094,9 +5100,14 @@ def ask_total(lib: dict) -> int:
     return int(lib.get("ask_total") or ASK_PER_DAY)
 
 
+async def asks_used(q: dict) -> int:
+    """Questions that count towards a limit, including any an owner has since removed."""
+    return await db.asks.count_documents(q) + await db.asks_removed.count_documents(q)
+
+
 async def asked_today(lid: str) -> int:
     day = datetime.now(invites.IST).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
-    return await db.asks.count_documents({"library_id": lid, "created_at": {"$gte": day}})
+    return await asks_used({"library_id": lid, "created_at": {"$gte": day}})
 
 
 async def tell_ask(lib: dict, used_up: bool = False) -> None:
@@ -5153,7 +5164,7 @@ async def ask_library(slug: str, body: AskIn, request: Request, background: Back
     left = None
     if lib.get("invite_only") and who is not None and not free:
         since, opens = invites.ask_window(lib)
-        left = invites.ask_allowance(lib, who) - await db.asks.count_documents({"library_id": lib["id"], "sid": sid, "created_at": {"$gte": since}})
+        left = invites.ask_allowance(lib, who) - await asks_used({"library_id": lib["id"], "sid": sid, "created_at": {"$gte": since}})
         if left <= 0:
             raise HTTPException(status_code=429, detail=f"You've asked your questions for this month. Ask again from {opens.day} {opens:%B}. Until then, search covers every issue, and our team is happy to hear from you.")
     if not free and await asked_today(lib["id"]) >= ask_total(lib) * ASK_ROOM:
@@ -5206,6 +5217,34 @@ async def ask_library(slug: str, body: AskIn, request: Request, background: Back
 async def library_questions(lid: str, ohash: str = Depends(require_owner)):
     await owned_library(lid, ohash)
     return await db.asks.find({"library_id": lid}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+
+class QuestionRemove(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+@api.post("/libraries/{lid}/questions/remove")
+async def remove_question(lid: str, body: QuestionRemove, authorization: Optional[str] = Header(None)):
+    """An owner clears a question for good, every time it was asked in the same words, since the
+    dashboard shows those as one. The question and its answer are deleted, which takes them out of
+    every list and count. Only when it was asked, and by whom, is noted in asks_removed, so nobody
+    gets their monthly or daily questions back. An answer a reader kept on their own desk stays theirs."""
+    await invite_admin(lid, authorization, owner=True)
+    k = ask_key(body.question)
+    rows = [a async for a in db.asks.find({"library_id": lid}, {"_id": 1, "sid": 1, "question": 1, "created_at": 1}) if ask_key(a["question"]) == k]
+    if not rows:
+        raise HTTPException(status_code=404, detail="That question is no longer there.")
+    await db.asks_removed.insert_many([{"library_id": lid, "created_at": a["created_at"], **({"sid": a["sid"]} if a.get("sid") else {})} for a in rows])
+    await db.asks.delete_many({"_id": {"$in": [a["_id"] for a in rows]}})
+    # the same question sent along with a request to talk to the firm
+    async for s in db.subscribers.find({"library_id": lid, "transcript.0": {"$exists": True}}, {"_id": 0, "id": 1, "transcript": 1}):
+        kept = [t for t in s["transcript"] if ask_key(t.get("q", "")) != k]
+        if len(kept) < len(s["transcript"]):
+            await db.subscribers.update_one({"library_id": lid, "id": s["id"]}, {"$set": {"transcript": kept}})
+    # themes drafted since it was first asked may repeat it: they are drafted again on request
+    cleared = await db.briefs.update_one({"library_id": lid, "themes.0": {"$exists": True}, "made_at": {"$gte": min(a["created_at"] for a in rows)}},
+                                         {"$set": {"themes": [], "made_at": ""}})
+    return {"removed": len(rows), "themes_cleared": bool(cleared.modified_count)}
 
 
 @api.get("/public/libraries/{slug}/page")

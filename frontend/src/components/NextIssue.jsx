@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Check, Loader2, MessageSquare, PenLine, Send, Sparkles } from "lucide-react";
 import { api, errMsg } from "../lib/api";
+import { RemoveQuestion } from "./RemoveQuestion";
 
 /* Before the next issue: what readers asked, commented on, read and follow, for the
    communique team to weigh; and, for Personal edition readers, a short monthly note that a
@@ -42,7 +43,8 @@ function Bars({ rows, label, value, unit }) {
 function Brief({ id }) {
   const [b, setB] = useState(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.get(`/libraries/${id}/brief`).then((r) => setB(r.data)).catch(() => setB(false)); }, [id]);
+  const load = useCallback(() => api.get(`/libraries/${id}/brief`).then((r) => setB(r.data)).catch(() => setB(false)), [id]);
+  useEffect(() => { load(); }, [load]);
   if (b === null) return <div className="h-40 grid place-items-center text-slate-500"><Loader2 className="w-5 h-5 animate-spin" /></div>;
   if (!b) return <p className="text-sm text-slate-400">Couldn't load the brief. Try again in a minute.</p>;
   const draft = async () => {
@@ -79,6 +81,7 @@ function Brief({ id }) {
                   <span className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${q.answered ? "bg-slate-600" : "bg-amber-300"}`} title={q.answered ? "The issues answered this" : "Not in the issues yet"} />
                   <span className="flex-1 text-slate-200">{q.question}</span>
                   <span className="text-xs text-slate-500 tabular-nums shrink-0">{q.times > 1 ? `${q.times} times` : fmtDay(q.last)}</span>
+                  <RemoveQuestion id={id} question={q.question} onRemoved={load} />
                 </li>))}
             </ul>
           ) : <p className="text-xs text-slate-500">No questions yet.</p>}
