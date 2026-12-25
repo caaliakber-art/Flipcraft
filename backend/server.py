@@ -1561,11 +1561,12 @@ async def library_insights(lid: str, ohash: str = Depends(require_manager)):
         for t in x.get("interests") or []:
             followed[t] = followed.get(t, 0) + 1
 
-    # who to talk to: known readers who keep coming back or asked, and nobody has contacted yet
+    # who to talk to: known readers who keep coming back or asked, and nobody has contacted yet.
+    # Never the firm's own people, who still count everywhere else and stay in the readers list
     def heat(x):
         r = reads.get(x["id"], {})
         return r.get("opens", 0) + 2 * r.get("issues", 0) + 3 * asked.get(x["id"], 0) + (5 if x.get("source") == "ask" or x.get("wants_credentials") else 0)
-    warm = sorted((x for x in subs if x.get("status", "new") == "new" and heat(x) > 0), key=heat, reverse=True)[:6]
+    warm = sorted((x for x in subs if x.get("status", "new") == "new" and heat(x) > 0 and not is_ours(x.get("email", ""))), key=heat, reverse=True)[:6]
     people = len({v["visitor"] for vs in vis.values() for v in vs})
     deep = len({v["visitor"] for vs in vis.values() for v in vs if len(v.get("pages", [])) >= 3})
     # each issue's known readers by industry, from the readers the firm knows by name

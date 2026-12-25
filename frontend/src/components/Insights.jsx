@@ -244,8 +244,8 @@ export function Insights({ id, onOpenReaders }) {
             </div>
           )}
         </section>
-        <Card title="Worth a call" hint="Known readers who come back or ask, not contacted yet." testid="insights-warm">
-          {!d.warm.length ? <p className="text-sm text-slate-500">No one yet. Readers who return or ask questions will show up here.</p> : (
+        <Card title="Worth a call" hint="Known readers outside the firm who come back or ask, not contacted yet." testid="insights-warm">
+          {!d.warm.length ? <p className="text-sm text-slate-500">No one yet. Readers outside the firm who return or ask questions will show up here.</p> : (
             <ul className="divide-y divide-white/5 -my-1">
               {d.warm.map((w) => (
                 <li key={w.id} className="py-1.5 flex items-center gap-3">
