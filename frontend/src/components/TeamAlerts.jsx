@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Check, Flag, UserPlus } from "lucide-react";
+import { Bell, Check, Flag, MessageCircleQuestion, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { api, errMsg } from "../lib/api";
 import { TeamNotify } from "./Notify";
@@ -8,12 +8,12 @@ const ago = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(i
 
 const STATE = { approve: "to approve", waiting: "waiting for a reply", answered: "answered", done: "done" };
 
-/* For owners: a milestone, or someone asking for credentials, a conversation or a login. */
+/* For owners: a milestone, a busy day on Ask, or someone asking for credentials, a conversation or a login. */
 function News({ rows }) {
   return (
     <ul className="max-h-[30vh] overflow-y-auto divide-y divide-white/5 border-b border-white/10 pb-1" data-testid="team-news">
       {rows.map((x) => {
-        const Icon = x.kind === "milestone" ? Flag : UserPlus;
+        const Icon = x.kind === "milestone" ? Flag : x.kind === "ask" ? MessageCircleQuestion : UserPlus;
         return (
           <li key={x.id}>
             <a href={x.url} className="flex gap-2.5 py-2 px-1 rounded hover:bg-white/5">

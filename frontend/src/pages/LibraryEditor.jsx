@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
+import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, MessageCircleQuestion, Trash2 } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { TeamAlerts } from "../components/TeamAlerts";
 import { Inbox } from "../components/Inbox";
@@ -289,6 +289,7 @@ export default function LibraryEditor() {
           </section>
           </div>
           <aside className="space-y-4">
+          <AskTotal id={id} />
           <BackupCard />
           <div className="rounded-xl border border-white/10 p-5 space-y-3">
             <h2 className="font-semibold flex items-center gap-2"><Link2 className="w-4 h-4" />Public link</h2>
@@ -315,6 +316,30 @@ export default function LibraryEditor() {
   );
 }
 
+
+/* How busy Ask is today, and the daily total its owners are alerted about. Readers aren't stopped at it. */
+function AskTotal({ id }) {
+  const user = useAuth()?.account?.user;
+  const owner = user?.role === "owner";
+  const [d, setD] = useState(null);
+  const [n, setN] = useState("");
+  useEffect(() => { if (owner) api.get(`/libraries/${id}/ask-total`).then((r) => { setD(r.data); setN(r.data.total); }).catch(() => {}); }, [id, owner]);
+  if (!d) return null;
+  const save = async (e) => {
+    e.preventDefault();
+    try { const r = await api.put(`/libraries/${id}/ask-total`, { total: Number(n) }); setD(r.data); toast.success("Saved. It applies straight away."); } catch (x) { toast.error(errMsg(x)); }
+  };
+  return (
+    <form onSubmit={save} className="rounded-xl border border-white/10 p-5 space-y-3" data-testid="ask-total">
+      <h2 className="font-semibold flex items-center gap-2"><MessageCircleQuestion className="w-4 h-4" />Ask SDU today</h2>
+      <p className="text-sm" data-testid="ask-today">{d.today.toLocaleString("en-IN")} of {d.total.toLocaleString("en-IN")} questions</p>
+      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden"><div className={`h-full ${d.today >= d.total * 0.8 ? "bg-amber-300" : "bg-blue-400"}`} style={{ width: `${Math.min(100, (100 * d.today) / d.total)}%` }} /></div>
+      {d.google_stopped && <p className="text-sm text-amber-200">Google stopped answering at some point today: the free plan or your spending limit there was used up. Turn on billing or raise the limit in Google AI Studio.</p>}
+      <p className="text-sm text-slate-400">You're alerted at 80% and again at the total. Readers carry on, up to {d.stops_at.toLocaleString("en-IN")} in a day.</p>
+      <div className="flex gap-2"><Input type="number" min={10} max={20000} required value={n} onChange={(e) => setN(e.target.value)} aria-label="Questions a day" data-testid="ask-total-input" /><Button type="submit" variant="secondary" disabled={!n || Number(n) === d.total} data-testid="ask-total-save">Save</Button></div>
+    </form>
+  );
+}
 
 /* Owners download everything the site knows as one zip, because the free database plan keeps no
    backups of its own. Passwords stay out of the file. */
