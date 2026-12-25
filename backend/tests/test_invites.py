@@ -242,3 +242,109 @@ def test_a_whole_office_can_join_from_one_address():
         assert all(join(c, x, f"p{i}@sdu.works").status_code == 200 for i, x in enumerate(codes))
     finally:
         server.bcrypt.gensalt = keep
+
+
+def leaders(c, O, text):
+    return c.post("/api/libraries/L1/invites/leaders", headers=O, json={"people": text}).json()
+
+
+def lead_code(c, O, email):
+    return next(m for m in c.get("/api/libraries/L1/invites", headers=O).json()["mine"] if m["kind"] == "lead" and m["email"] == email)
+
+
+def test_a_pasted_list_is_read_however_it_was_copied():
+    import invites
+    people, lost = invites.read_people("1. Meera Rao, Meera@sdu.works\nRavi Menon\travi@sdu.works\nAsha Pai <asha@sdu.works>; Dev N <dev@sdu.works>\nkiran.das@sdu.works\njo@sdu.works Jo Paul\nNo Email\n\n")
+    assert people == [("Meera Rao", "meera@sdu.works"), ("Ravi Menon", "ravi@sdu.works"), ("Asha Pai", "asha@sdu.works"), ("Dev N", "dev@sdu.works"),
+                      ("Kiran Das", "kiran.das@sdu.works"), ("Jo Paul", "jo@sdu.works")]
+    assert lost == ["No Email"]
+
+
+def test_a_leader_only_chooses_a_password():
+    for on in (False, True):  # the links work before invitations are switched on, and after
+        server, run, c, O = start(f"inv-lead-{on}", on=on)
+        r = leaders(c, O, "Meera Rao, meera@sdu.works\nOutside, x@client.com\nnobody")
+        assert r == {"links": 1, "ready": 0, "skipped": ["nobody", "x@client.com"]}
+        m = lead_code(c, O, "meera@sdu.works")
+        assert m["link"].endswith("&set=1")
+        # the address alone gets nobody in: not by registering, by a colleague's code, or by the mailing link
+        assert join(c).status_code == 409 and join(c, spare(c, O)).status_code == 409
+        assert join(c, m["code"], "other@sdu.works").status_code == 403
+        typed = c.post(f"{U}/link", json={"e": "meera@sdu.works"}).json()["token"]
+        assert bool(typed) is not on
+        look = c.get(f"{U}/invite/{m['code']}").json()
+        assert look["lead"] and not look["done"] and (look["name"], look["email"]) == ("Meera Rao", "meera@sdu.works")
+        leaders(c, O, "Meera S Rao, meera@sdu.works")                 # pasted again: the link already sent still works
+        tok = c.post(f"{U}/invite/{m['code']}/password", json={"password": PW}).json()["token"]
+        assert c.get(U, headers=R(tok)).json()["items"]
+        me = c.get(f"{U}/me", headers=R(tok)).json()
+        assert me["own"] and me["has_password"] and me["name"] == "Meera S Rao"
+        assert c.post(f"{U}/invite/{m['code']}/password", json={"password": "anotherpass"}).status_code == 409
+        assert c.get(f"{U}/invite/{m['code']}").json()["done"] is True
+        assert c.post(f"{U}/register", json={"mode": "signin", "email": "meera@sdu.works", "password": PW}).status_code == 200
+        if not on:
+            c.put("/api/libraries/L1/invites", headers=O, json={"on": True})
+        assert len(c.get(f"{U}/invites", headers=R(tok)).json()["codes"]) == 3
+        p = next(x for x in c.get("/api/libraries/L1/invites", headers=O).json()["people"] if x["email"] == "meera@sdu.works")
+        assert p["leader"] and p["in"]
+
+
+def test_a_leader_already_registered_joins_the_group_at_once():
+    server, run, c, O = start("inv-lead-old", on=False)
+    tok = join(c).json()["token"]
+    assert leaders(c, O, "Meera Rao, meera@sdu.works") == {"links": 0, "ready": 1, "skipped": []}
+    c.put("/api/libraries/L1/invites", headers=O, json={"on": True})
+    assert len(c.get(f"{U}/invites", headers=R(tok)).json()["codes"]) == 3
+    # a withdrawn link stops working and frees the address
+    leaders(c, O, "Ravi, ravi@sdu.works")
+    m = lead_code(c, O, "ravi@sdu.works")
+    c.delete(f"/api/libraries/L1/invites/{m['id']}", headers=O)
+    assert c.post(f"{U}/invite/{m['code']}/password", json={"password": PW}).status_code == 404
+    assert join(c, spare(c, O), "ravi@sdu.works").status_code == 200
+    G = {"Authorization": "Bearer " + server.make_token("u2", "1")}
+    assert c.post("/api/libraries/L1/invites/leaders", headers=G, json={"people": "A, a@sdu.works"}).status_code == 403
+
+
+def test_ask_has_a_monthly_share_except_for_the_leadership_group():
+    server, run, c, O = start("inv-ask-limit", on=False)
+
+    async def answer(**kw):
+        return {"answer": "Yes.", "sources": [], "covered": True, "handover": False}
+
+    async def plan(ohash):
+        return {"ai_search": True}
+    keep = server.ask_mod.ask, server.ask_mod.key, server.workspace_plan
+    server.ask_mod.ask, server.ask_mod.key, server.workspace_plan = answer, (lambda: "k"), plan
+    try:
+        ask = lambda tok, h={}: c.post(f"{U}/ask", headers={**(R(tok) if tok else {}), **h}, json={"question": "What changed in GST?"})
+        old = join(c, email="cfo@client.com").json()["token"]          # on the readers list before the switch
+        assert all("left" not in ask(old).json() for _ in range(3))    # nothing changes until then
+        leaders(c, O, "Meera Rao, meera@sdu.works")
+        lead = c.post(f"{U}/invite/{lead_code(c, O, 'meera@sdu.works')['code']}/password", json={"password": PW}).json()["token"]
+        c.put("/api/libraries/L1/invites", headers=O, json={"on": True})
+        assert [ask(old).json()["left"] for _ in range(10)] == list(range(9, -1, -1))
+        over = ask(old)
+        assert over.status_code == 429 and "this month" in over.json()["detail"]
+        assert all(ask(lead).status_code == 200 for _ in range(25))    # past the monthly and the hourly numbers
+        assert all(ask("", O).status_code == 200 for _ in range(5))    # the owner, reading from the dashboard
+        # a Personal edition reader has more; the owner can change both numbers
+        run(server.db.subscribers.update_one({"email": "cfo@client.com"}, {"$set": {"personal": True}}))
+        assert ask(old).json()["left"] == 39
+        c.put("/api/libraries/L1/invites", headers=O, json={"ask_personal": 11})
+        assert ask(old).status_code == 429
+        # last month's questions don't count
+        run(server.db.asks.update_many({}, {"$set": {"created_at": "2020-01-01T00:00:00+00:00"}}))
+        assert ask(old).status_code == 200
+        # out of the group, the ordinary share applies
+        sid = run(server.db.subscribers.find_one({"email": "meera@sdu.works"}))["id"]
+        c.put(f"/api/libraries/L1/invites/people/{sid}", headers=O, json={"leader": False})
+        run(server.db.hits.delete_many({}))  # an hour later
+        assert ask(lead).json()["left"] == 9
+    finally:
+        server.ask_mod.ask, server.ask_mod.key, server.workspace_plan = keep
+
+
+def test_the_month_turns_in_india():
+    import invites
+    since, opens = invites.ask_window({}, datetime(2026, 12, 31, 19, 0, tzinfo=timezone.utc))  # 00:30 on 1 January in India
+    assert since == "2026-12-31T18:30:00+00:00" and (opens.day, opens.month) == (1, 2)

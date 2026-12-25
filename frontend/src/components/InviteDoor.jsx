@@ -54,7 +54,7 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
   const [code, setCode] = useState(given);
   const [look, setLook] = useState(null);
   const [shared, setShared] = useState(null);
-  const [mode, setMode] = useState(given ? "look" : "code"); // look | code | join | signin | forgot | ask | asked
+  const [mode, setMode] = useState(given ? "look" : "code"); // look | code | join | lead | signin | forgot | ask | asked
   const [f, setF] = useState({ name: "", email: "", password: "", organisation: "", knows: "", website: "" });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -66,10 +66,16 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
   const check = async (c) => {
     setBusy(true); setErr("");
     try {
+      // a leader's personal link: they only choose a password, and later it leads to signing in
+      const { data } = await publicApi.get(`/public/libraries/${slug}/invite/${encodeURIComponent(c.trim())}`).catch((e) => { if (known) return { data: {} }; throw e; });
+      if (data.lead) {
+        if (data.done && known) { onIn(null); return; }
+        setLook(data); setCode(data.code); setF((x) => ({ ...x, name: data.name, email: data.email })); setMode(data.done ? "signin" : "lead"); setBusy(false);
+        return;
+      }
       if (known) { await publicApi.post(`/public/libraries/${slug}/invite`, { code: c }); onIn(null); return; }
-      const { data } = await publicApi.get(`/public/libraries/${slug}/invite/${encodeURIComponent(c.trim())}`);
       setLook(data); setCode(data.code); setMode("join");
-    } catch (e) { setErr(errMsg(e)); setMode("code"); }
+    } catch (e) { if (!lib.locked) { onIn(null); return; } setErr(errMsg(e)); setMode("code"); }
     setBusy(false);
   };
   useEffect(() => { if (given) check(given); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -89,6 +95,7 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
     const { data } = await publicApi.post(`/public/libraries/${slug}/register`, { mode: m, name: f.name, email: f.email, password: f.password, website: f.website, ...(m === "join" ? { code } : {}) });
     onIn({ token: data.token, name: data.name });
   });
+  const choose = run(async () => { const { data } = await publicApi.post(`/public/libraries/${slug}/invite/${encodeURIComponent(code)}/password`, { password: f.password }); onIn({ token: data.token, name: data.name }); });
   const openGuest = run(async () => { const { data } = await publicApi.post(`/public/libraries/${slug}/invite/${encodeURIComponent(code)}/open`); onIn({ token: data.token, name: data.name }); });
   const ask = run(async () => { await publicApi.post(`/public/libraries/${slug}/invite-request`, { name: f.name, email: f.email, organisation: f.organisation, knows: f.knows, website: f.website }); setMode("asked"); });
   const forgot = run(async () => {
@@ -99,13 +106,14 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
   const guest = look?.guest;
   const [title, line] = mode === "join" && guest ? [`${first(look.name)}, this is for you`, `${look.by || firm} would like you to have the ${firm} ${lib.title}: what changed this month, and what it means for you.`]
     : mode === "join" ? [look?.by ? `${first(look.by)} has invited you in` : "You're invited", "Tell us who you are and choose a password. It opens your space on any device."]
+    : mode === "lead" ? [`Welcome, ${first(look.name)}`, "Your place is ready. Choose a password and start reading. It opens your space on any device."]
     : mode === "signin" ? ["Welcome back", "Sign in and pick up where you left off."]
     : mode === "forgot" ? ["Choose a new password", "Enter the email you registered with."]
     : mode === "ask" ? ["Ask for an invitation", `Tell us who you are and someone from ${firm} will be in touch.`]
     : mode === "asked" ? ["Thank you", `Your request is with ${firm}. We'll send your invitation personally.`]
     : [shared ? "There's more inside" : "Open by invitation", `Have a code? Enter it here. If not, ask anyone you know at ${firm} for one.`];
   const link = "text-[color:var(--mist)] hover:text-white font-medium";
-  const secret = <input required minLength={8} type="password" value={f.password} onChange={set("password")} placeholder={mode === "join" ? "Choose a password (8 or more characters)" : "Password"} aria-label="Password" autoComplete={mode === "join" ? "new-password" : "current-password"} className={field} data-testid="door-password" />;
+  const secret = <input required minLength={8} type="password" value={f.password} onChange={set("password")} placeholder={["join", "lead"].includes(mode) ? "Choose a password (8 or more characters)" : "Password"} aria-label="Password" autoComplete={["join", "lead"].includes(mode) ? "new-password" : "current-password"} className={field} data-testid="door-password" />;
   const email = <input required type="email" value={f.email} onChange={set("email")} placeholder={mode === "join" && lib.colleagues_only ? `Your ${firm} email` : "Work email"} aria-label="Email" autoComplete="email" className={field} data-testid="door-email" />;
   const name = <input required value={f.name} onChange={set("name")} placeholder="Your name" aria-label="Your name" autoComplete="name" className={field} data-testid="door-name" />;
   const submit = (label) => <button disabled={busy} className={primary} data-testid="door-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{label}</button>;
@@ -133,6 +141,12 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
           )}
           {mode === "join" && guest && <div className="mt-7"><button onClick={openGuest} disabled={busy} className={primary} data-testid="door-guest">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailOpen className="w-4 h-4" />}Open the {lib.title}</button></div>}
           {mode === "join" && !guest && <form onSubmit={register("join")} className="mt-6 space-y-3">{name}{email}{secret}{submit("Join and start reading")}</form>}
+          {mode === "lead" && (
+            <form onSubmit={choose} className="mt-6 space-y-3">
+              <input readOnly type="email" value={f.email} aria-label="Your email" autoComplete="username" className={`${field} text-white/70`} data-testid="door-email" />
+              {secret}{submit("Start reading")}
+            </form>
+          )}
           {mode === "signin" && <form onSubmit={register("signin")} className="mt-6 space-y-3">{email}{secret}{submit("Sign in")}<div className="text-right"><button type="button" onClick={() => go("forgot")} className={`text-[13.5px] ${link}`}>Forgot password?</button></div></form>}
           {mode === "forgot" && <form onSubmit={forgot} className="mt-6 space-y-3">{email}{submit("Email me a link")}</form>}
           {mode === "ask" && (
@@ -149,11 +163,11 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
 
           {mode !== "look" && (
             <div className="mt-6 pt-5 border-t border-white/10 space-y-2.5 text-[14.5px] text-white/60">
-              {!["code", "asked"].includes(mode) && !(mode === "join" && guest) && <p><button onClick={() => go("code")} className={link}>Enter an invitation code</button></p>}
+              {!["code", "asked", "lead"].includes(mode) && !look?.lead && !(mode === "join" && guest) && <p><button onClick={() => go("code")} className={link}>Enter an invitation code</button></p>}
               {mode === "asked" && <p><button onClick={() => go("code")} className={link}>Back</button></p>}
-              {!["signin", "asked"].includes(mode) && !known && <p>Already reading with us? <button onClick={() => go("signin")} className={link} data-testid="door-signin">Sign in</button></p>}
-              {["code", "signin"].includes(mode) && <p>No code? <button onClick={() => go("ask")} className={link} data-testid="door-ask">Ask {firm} for an invitation</button></p>}
-              {["join", "ask"].includes(mode) && <p className="text-[12.5px] text-white/50 leading-relaxed">{lib.brand?.name || firm} uses your details only to run your reading space and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white">Privacy note</a></p>}
+              {!["signin", "asked", "lead"].includes(mode) && !known && <p>Already reading with us? <button onClick={() => go("signin")} className={link} data-testid="door-signin">Sign in</button></p>}
+              {["code", "signin"].includes(mode) && !look?.lead && <p>No code? <button onClick={() => go("ask")} className={link} data-testid="door-ask">Ask {firm} for an invitation</button></p>}
+              {["join", "ask", "lead"].includes(mode) && <p className="text-[12.5px] text-white/50 leading-relaxed">{lib.brand?.name || firm} uses your details only to run your reading space and never shares them outside the firm. <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-white">Privacy note</a></p>}
             </div>
           )}
         </section>

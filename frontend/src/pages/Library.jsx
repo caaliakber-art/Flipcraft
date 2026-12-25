@@ -467,6 +467,12 @@ function AskJoin() {
   );
 }
 
+/* Said only when a month's questions are nearly used. */
+function AsksLeft({ t, className }) {
+  if (!t?.answer || t.loading || !(t.left <= 3)) return null;
+  return <p className={className} data-testid="ask-left">{t.left ? `${t.left} more question${t.left === 1 ? "" : "s"} this month` : "That was your last question for this month"}</p>;
+}
+
 function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
   const brand = shortName(lib.brand?.name) || lib.brand?.name || "us";
   const [sent, setSentState] = useState(() => !!askThreads[`${slug}:sent`]);
@@ -506,12 +512,13 @@ function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
           )}
         </div>
       ))}
+      <AsksLeft t={last} className="text-[12.5px] text-white/60" />
       {last && !last.loading && (last.answer || last.error) && (
         talk ? <HandoverForm slug={slug} lib={lib} thread={thread} issue={current} onDone={() => setSent(true)} onCancel={() => setTalk(false)} />
           : (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
               <button onClick={() => setTalk(true)} className="text-[color:var(--mist)] hover:text-white font-medium" data-testid="ask-talk">Discuss this with {brand}</button>
-              <span className="text-white/35">or ask a follow-up</span>
+              {last.left !== 0 && !last.error && <span className="text-white/35">or ask a follow-up</span>}
               {onReset && <button onClick={() => { setTalk(false); onReset(); }} className="ml-auto h-7 px-3 rounded-full border border-white/15 text-white/75 hover:bg-white/10 flex items-center gap-1.5" data-testid="ask-reset"><X className="w-3.5 h-3.5" />New question</button>}
             </div>
           )
@@ -731,6 +738,7 @@ function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onC
             )}
           </div>
         ))}
+        <AsksLeft t={last} className="text-center text-[12.5px] text-[#4a6078]" />
         {last && !last.loading && (last.answer || last.error) && (
           talk ? <div className="rounded-2xl bg-[#0f2236] text-white p-1 [color-scheme:dark] [&_input]:text-white [&_textarea]:text-white"><HandoverForm slug={slug} lib={lib} thread={thread} issue={null} onDone={() => {}} onCancel={() => setTalk(false)} /></div>
             : <div className="flex justify-center"><button onClick={() => setTalk(true)} className="px-4 py-2 rounded-full bg-white border border-[#c9daea] text-[13.5px] text-[#1d4f7c] font-medium" data-testid="ask-talk">Discuss this with {firm}</button></div>
@@ -5531,7 +5539,7 @@ export default function Library({ embed = false }) {
   const fromEmail = useRef(false);
   const [tourWant, setTourWant] = useState(false);
   const [tour, setTour] = useState(false);
-  const [invite] = useState(() => ({ code: params.get("invite") || "", shared: params.get("s") || "" })); // an invitation, or the code of a shared item
+  const [invite] = useState(() => ({ code: params.get("invite") || "", shared: params.get("s") || "", set: params.get("set") === "1" })); // an invitation, or the code of a shared item
   const [myInvites, setMyInvites] = useState(null);
   const [invitesOpen, setInvitesOpen] = useState(false);
   const [talkAt, setTalkAt] = useState(null); // the conversation a notification or the bell opened
@@ -5626,7 +5634,7 @@ export default function Library({ embed = false }) {
       readAsStaff(r.data.invite_only);
       setLib(r.data);
       if (r.data.locked) { document.title = r.data.title + (r.data.brand.name ? ` | ${r.data.brand.name}` : ""); return; }
-      if (invite.code || invite.shared) setParams((p) => { p.delete("invite"); p.delete("s"); return p; }, { replace: true });
+      if (invite.code || invite.shared) setParams((p) => { p.delete("invite"); p.delete("s"); p.delete("set"); return p; }, { replace: true });
       document.title = r.data.title + (r.data.brand.name ? ` | ${r.data.brand.name}` : "");
       const want = params.get("issue");
       const it = r.data.items.find((i) => i.flipbook_id === want);
@@ -5848,9 +5856,9 @@ export default function Library({ embed = false }) {
     </div>
   );
 
-  if (lib.locked) return (
+  if (lib.locked || (invite.set && invite.code)) return (
     <InviteDoor slug={slug} lib={lib} firm={shortName(lib.brand.name) || lib.brand.name || "the firm"} reader={reader} profile={profile} code={invite.code} shared={invite.shared}
-      onSignOut={signOut} onIn={(r) => { if (r) remember(r); const u = new URL(window.location.href); u.searchParams.delete("invite"); u.searchParams.delete("s"); window.location.replace(u.toString()); }} />
+      onSignOut={signOut} onIn={(r) => { if (r) remember(r); const u = new URL(window.location.href); u.searchParams.delete("invite"); u.searchParams.delete("s"); u.searchParams.delete("set"); window.location.replace(u.toString()); }} />
   );
 
   const { brand } = lib;

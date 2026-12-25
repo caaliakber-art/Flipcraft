@@ -42,6 +42,7 @@ function SwitchOn({ d, onClose, onDone }) {
         <ul className="text-sm text-slate-300 list-disc pl-5 space-y-1">
           <li>Someone who only ever opened the link, without giving an email, sees the welcome page and can ask for an invitation.</li>
           <li>Shared videos and cards still open, that one item only. A shared issue shows its cover and headings.</li>
+          <li>Ask SDU: {d.settings.ask} questions a month for each reader, {d.settings.ask_personal} in a Personal edition, no monthly limit for the leadership group.</li>
           <li>Your team, signed in to the dashboard, reads as before.</li>
           <li>Codes you have already made start their {d.settings.days} days now.</li>
         </ul>
@@ -55,16 +56,61 @@ function Numbers({ d, onSave }) {
   const [f, setF] = useState(d.settings);
   useEffect(() => setF(d.settings), [d.settings]);
   const num = (k, label, min, max) => <label className="space-y-1.5"><span className="block text-xs text-slate-400">{label}</span><Input type="number" min={min} max={max} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value === "" ? "" : Number(e.target.value) })} data-testid={`set-${k}`} /></label>;
-  const dirty = ["leader", "joiner", "days", "spare", "colleagues_only"].some((k) => f[k] !== d.settings[k]);
+  const dirty = ["leader", "joiner", "days", "spare", "ask", "ask_personal", "colleagues_only"].some((k) => f[k] !== d.settings[k]);
   return (
-    <Card title="The numbers" note="New codes follow these. People keep the codes they already have; the days apply to every unused code.">
+    <Card title="The numbers" note="New codes follow these. People keep the codes they already have; the days apply to every unused code. The leadership group has no monthly limit on Ask SDU.">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 items-end">
         {num("leader", "Codes for each leader", 0, 20)}{num("joiner", "Codes for each person who joins", 0, 20)}{num("days", "Days before a code runs out", 1, 90)}{num("spare", "Spare codes you hold", 0, 500)}
+        {num("ask", "Ask SDU questions a month, each reader", 0, 1000)}{num("ask_personal", "The same, for Personal edition readers", 0, 1000)}
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-3 text-sm flex-1 min-w-[260px]"><Switch checked={f.colleagues_only} onCheckedChange={(v) => setF({ ...f, colleagues_only: v })} />Codes work only with an email at {d.domain || "the firm"}</label>
-        <Button size="sm" disabled={!dirty} onClick={() => onSave({ leader: f.leader || 0, joiner: f.joiner || 0, days: f.days || 1, spare: f.spare || 0, colleagues_only: f.colleagues_only })} data-testid="invites-save">Save</Button>
+        <Button size="sm" disabled={!dirty} onClick={() => onSave({ leader: f.leader || 0, joiner: f.joiner || 0, days: f.days || 1, spare: f.spare || 0, ask: f.ask || 0, ask_personal: f.ask_personal || 0, colleagues_only: f.colleagues_only })} data-testid="invites-save">Save</Button>
       </div>
+    </Card>
+  );
+}
+
+/* The leadership group: named by the owner, already registered, each with their own link to choose a password. */
+function Leaders({ id, d, act, title }) {
+  const [text, setText] = useState("");
+  const [skipped, setSkipped] = useState([]);
+  const waiting = d.mine.filter((m) => m.kind === "lead" && m.state !== "used").sort((a, b) => a.name.localeCompare(b.name));
+  const inside = d.people.filter((p) => p.leader).sort((a, b) => a.name.localeCompare(b.name));
+  const msg = (m) => `Dear ${m.name},\nYour place in the SDU ${title} is ready. Open this link and choose a password, that's all. The link is only for you:\n${m.link}`;
+  const add = async (e) => {
+    e.preventDefault();
+    const r = await act(() => api.post(`/libraries/${id}/invites/leaders`, { people: text }));
+    if (!r) return;
+    setSkipped(r.skipped); setText("");
+    if (r.links || r.ready) toast.success([r.links && `${r.links} link${r.links === 1 ? "" : "s"} ready to send`, r.ready && `${r.ready} already had a password`].filter(Boolean).join(", "));
+  };
+  const again = (m) => act(() => api.post(`/libraries/${id}/invites/leaders`, { people: `${m.name}, ${m.email}` }), "New link ready");
+  return (
+    <Card title={`Leadership group (${waiting.length + inside.length})`} note={`They are registered already and only choose a password. No code, no monthly limit on Ask SDU, and ${d.settings.leader} codes each to give.`} data-testid="leaders">
+      <form onSubmit={add} className="space-y-3">
+        <textarea required value={text} onChange={(e) => setText(e.target.value)} rows={4} maxLength={8000} placeholder={`One person a line: name, email\nMeera Rao, meera@${d.domain || "sdu.works"}`} aria-label="Names and emails" className="w-full rounded-md bg-transparent border border-white/10 px-3 py-2 text-sm placeholder:text-slate-500 focus:outline-none focus:border-blue-400" data-testid="leaders-paste" />
+        <Button type="submit" size="sm" disabled={!text.trim()} data-testid="leaders-add"><UserPlus className="w-4 h-4 mr-1.5" />Add to the group</Button>
+      </form>
+      {skipped.length > 0 && <p className="text-sm text-amber-200" data-testid="leaders-skipped">Not added: {skipped.join("; ")}. Each line needs an email at {d.domain}.</p>}
+      {waiting.length + inside.length > 0 && (
+        <ul className="divide-y divide-white/5">
+          {waiting.map((m) => (
+            <li key={m.id} className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="leader-waiting">
+              <div className="flex-1 min-w-[180px]"><p className="truncate">{m.name}</p><p className="text-xs text-slate-500 truncate">{m.email}, {m.state === "open" ? "hasn't chosen a password yet" : "link ran out"}</p></div>
+              {m.state === "open" ? <Button variant="ghost" size="sm" onClick={() => copyMsg(msg(m))}><Copy className="w-4 h-4 mr-1.5" />Copy message</Button> : <Button variant="ghost" size="sm" onClick={() => again(m)}>Make a new link</Button>}
+              <Button variant="ghost" size="icon" aria-label={`Remove ${m.name}`} onClick={() => act(() => api.delete(`/libraries/${id}/invites/${m.id}`), "Removed. Their link no longer works.")}><Trash2 className="w-4 h-4" /></Button>
+            </li>
+          ))}
+          {inside.map((p) => (
+            <li key={p.id} className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="leader-in">
+              <div className="flex-1 min-w-[180px]"><p className="truncate">{p.name}</p><p className="text-xs text-slate-500 truncate">{p.email}</p></div>
+              <span className="text-xs text-emerald-300">Registered</span>
+              <Button variant="ghost" size="icon" aria-label={`Take ${p.name} out of the group`} onClick={() => act(() => api.put(`/libraries/${id}/invites/people/${p.id}`, { leader: false }), `${p.name} is an ordinary reader again`)}><Trash2 className="w-4 h-4" /></Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }
@@ -111,7 +157,7 @@ function Tracker({ d, title, onPerson }) {
                   <td className="py-2 pr-3"><div style={{ paddingLeft: Math.min(p.depth, 6) * 18 }} className="flex items-center gap-2">{p.depth > 0 && <span className="w-2.5 h-3 -mt-2 border-l border-b border-white/25 shrink-0" aria-hidden="true" />}<div className="min-w-0"><p className="truncate">{p.name}{p.leader && <span className="ml-2 text-xs text-blue-300">Leader</span>}</p><p className="text-xs text-slate-500 truncate">{p.email}</p>{p.badges.length > 0 && <p className="text-xs text-amber-200/80">{p.badges.join(", ")}</p>}</div></div></td>
                   <td className="pr-3">{from(p)}</td><td className="pr-3 whitespace-nowrap">{day(p.at)}</td><td>{p.joined || ""}</td><td>{p.open || ""}</td>
                   <td className="text-right whitespace-nowrap">{d.owner && <>
-                    {p.colleague && p.in && !p.leader && <Button variant="ghost" size="sm" onClick={() => onPerson(p, { leader: true })} data-testid={`leader-${p.email}`}>Give leader codes</Button>}
+                    {p.colleague && p.in && !p.leader && <Button variant="ghost" size="sm" onClick={() => onPerson(p, { leader: true })} data-testid={`leader-${p.email}`}>Add to leadership</Button>}
                     {d.on && <Button variant="ghost" size="sm" onClick={() => onPerson(p, { access: !p.in })}>{p.in ? "Stop access" : "Let in"}</Button>}
                   </>}</td>
                 </tr>
@@ -128,7 +174,7 @@ export function Invites({ id, lib }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
   const [ask, setAsk] = useState(false);
-  const [sp, setSp] = useState({ n: 1, leader: false, note: "" });
+  const [sp, setSp] = useState({ n: 1, note: "" });
   const [g, setG] = useState({ name: "", email: "" });
   const load = useCallback(() => api.get(`/libraries/${id}/invites`).then((r) => setD(r.data)).catch((e) => setErr(errMsg(e))), [id]);
   useEffect(() => { load(); }, [load]);
@@ -175,14 +221,15 @@ export function Invites({ id, lib }) {
         </Card>
       )}
 
+      {d.owner && <Leaders id={id} d={d} act={act} title={lib.title} />}
+
       {d.owner && <Numbers d={d} onSave={save} />}
 
       <div className="grid lg:grid-cols-2 gap-5 items-start">
         {d.owner && (
           <Card title={`Your spare codes: ${d.spare.left} left`} note={d.spare.back ? `Includes ${d.spare.back} that colleagues didn't use in time.` : "Codes colleagues don't use in time come back here."}>
-            <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); if (await spare(sp)) setSp({ n: 1, leader: false, note: "" }); }}>
+            <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); if (await spare(sp)) setSp({ n: 1, note: "" }); }}>
               <div className="flex gap-2"><Input type="number" min={1} max={50} value={sp.n} onChange={(e) => setSp({ ...sp, n: Number(e.target.value) })} className="w-20" aria-label="How many" /><Input value={sp.note} maxLength={80} onChange={(e) => setSp({ ...sp, note: e.target.value })} placeholder="Who it's for (your own note)" aria-label="Note" /></div>
-              <label className="flex items-center gap-3 text-sm"><Switch checked={sp.leader} onCheckedChange={(v) => setSp({ ...sp, leader: v })} data-testid="spare-leader" />For the leadership group: they get {d.settings.leader} codes instead of {d.settings.joiner}</label>
               <Button type="submit" size="sm" disabled={!d.spare.left || !(sp.n > 0)} data-testid="spare-make"><Ticket className="w-4 h-4 mr-1.5" />Make and copy</Button>
             </form>
             {list("spare")}
@@ -197,7 +244,7 @@ export function Invites({ id, lib }) {
         </Card>
       </div>
 
-      <Tracker d={d} title={lib.title} onPerson={(p, body) => act(() => api.put(`/libraries/${id}/invites/people/${p.id}`, body), body.leader ? `${p.name} can now give leader codes${d.on ? "" : " once invitations are on"}` : body.access ? `${p.name} can read again` : `${p.name} can no longer read`)} />
+      <Tracker d={d} title={lib.title} onPerson={(p, body) => act(() => api.put(`/libraries/${id}/invites/people/${p.id}`, body), body.leader ? `${p.name} is in the leadership group` : body.access ? `${p.name} can read again` : `${p.name} can no longer read`)} />
       {ask && <SwitchOn d={d} onClose={() => setAsk(false)} onDone={save} />}
     </div>
   );

@@ -239,6 +239,12 @@ async def is_colleague(lib: dict, authorization: Optional[str]) -> bool:
                 and await db.members.find_one({"workspace_id": c["ws"], "user_id": c["uid"]}, {"_id": 1}))
 
 
+async def is_owner(lib: dict, authorization: Optional[str]) -> bool:
+    c = read_token(authorization)
+    return bool(c and c.get("uid") and ws_owner(c.get("ws", "")) == lib["owner_hash"]
+                and await db.members.find_one({"workspace_id": c["ws"], "user_id": c["uid"], "role": "owner"}, {"_id": 1}))
+
+
 async def is_in(lib: dict, reader: Optional[str], authorization: Optional[str] = None) -> bool:
     """Whether this visitor may read a library that is open by invitation."""
     if not lib.get("invite_only"):
@@ -255,7 +261,7 @@ async def is_in(lib: dict, reader: Optional[str], authorization: Optional[str] =
 # What still answers a visitor without an invitation: the way in, their own account, and the
 # one item a shared link opens. Every other reader address, new ones included, needs to be let in.
 DOOR_OPEN = {"", "/register", "/link", "/handoff", "/desk/email", "/password", "/me", "/pulse",
-             "/invite", "/invite/{code}", "/invite/{code}/open", "/invite-request", "/shared/{code}",
+             "/invite", "/invite/{code}", "/invite/{code}/open", "/invite/{code}/password", "/invite-request", "/shared/{code}",
              "/push", "/push/status", "/push/off"}
 PUBLIC_LIB = "/api/public/libraries/{slug}"
 DOOR_TTL = 15
@@ -2474,7 +2480,8 @@ async def subscribe(slug: str, body: SubscribeIn, request: Request, background: 
         background.add_task(tell_request, lib, sub["id"], "talk" if body.source == "ask" else "credentials")
     # A subscriber is remembered on this device like an archive reader, so the library can
     # put their topics first from the next visit.
-    return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": (prev or {}).get("name") or body.name.strip()}
+    own = not prev and not await lead_waiting(lib, email)
+    return {"ok": True, "token": make_reader_token(sub["id"], lib["id"], own=own), "name": (prev or {}).get("name") or body.name.strip()}
 
 
 @api.get("/libraries/{lid}/subscribers")
@@ -2878,7 +2885,8 @@ async def reader_signin(slug: str, body: ReaderIn, request: Request):
         upd["$addToSet"] = {"interests": {"$each": interests}}
     await db.subscribers.update_one({"library_id": lib["id"], "email": email}, upd, upsert=True)
     sub = await db.subscribers.find_one({"library_id": lib["id"], "email": email}, {"_id": 0, "id": 1})
-    return {"token": make_reader_token(sub["id"], lib["id"], own=not prev), "name": shown_name}
+    own = not prev and not await lead_waiting(lib, email)
+    return {"token": make_reader_token(sub["id"], lib["id"], own=own), "name": shown_name}
 
 
 class RegisterIn(BaseModel):
@@ -2929,6 +2937,8 @@ async def reader_register(slug: str, body: RegisterIn, request: Request, authori
         raise HTTPException(status_code=400, detail="Please tell us your name")
     if prev and prev.get("password_hash"):
         raise HTTPException(status_code=409, detail="You're already registered with this email. Sign in with your password.")
+    if await lead_waiting(lib, email):
+        raise HTTPException(status_code=409, detail="Your place is ready. Please open the personal link you were sent and choose your password there.")
     if prev and await has_private(lib["id"], prev["id"]):
         # someone already keeps notes under this email on another device: only they can add a password
         raise HTTPException(status_code=409, detail="This email already has a desk. Open it on the device you used before, then add a password there.")
@@ -4961,6 +4971,7 @@ class AskIn(BaseModel):
 
 ASK_PER_HOUR = int(os.environ.get("ASK_PER_HOUR", "20"))
 ASK_PER_DAY = int(os.environ.get("ASK_PER_DAY", "400"))  # whole site; keeps the free tier safe
+ASK_RUNAWAY = 100  # an hour, for people with no monthly limit: stops a script, never a person
 
 
 def firm_short(name: str) -> str:
@@ -4972,21 +4983,29 @@ def firm_short(name: str) -> str:
 
 
 @api.post("/public/libraries/{slug}/ask")
-async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Optional[str] = Header(None)):
+async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
     rd = read_reader(x_reader)
     sid = rd["sid"] if rd and rd.get("lib") == lib["id"] else None
-    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "industry": 1, "industries": 1}) if sid else None
+    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "id": 1, "industry": 1, "industries": 1, "invite_role": 1, "personal": 1}) if sid else None
     plan = await workspace_plan(lib["owner_hash"])
     if not plan.get("ai_search") or not ask_mod.key():
         raise HTTPException(status_code=503, detail="Ask isn't available on this library.")
-    if await over_limit(f"askday:{lib['id']}", ASK_PER_DAY, 86400):
+    # the leadership group (signed in themselves, not a typed address) and the owner ask freely
+    free = bool(who and who.get("invite_role") == "leader" and rd.get("own", True) is not False) or await is_owner(lib, authorization)
+    left = None
+    if lib.get("invite_only") and who is not None and not free:
+        since, opens = invites.ask_window(lib)
+        left = invites.ask_allowance(lib, who) - await db.asks.count_documents({"library_id": lib["id"], "sid": sid, "created_at": {"$gte": since}})
+        if left <= 0:
+            raise HTTPException(status_code=429, detail=f"You've asked your questions for this month. Ask again from {opens.day} {opens:%B}. Until then, search covers every issue, and our team is happy to hear from you.")
+    if not free and await over_limit(f"askday:{lib['id']}", ASK_PER_DAY, 86400):
         raise HTTPException(status_code=429, detail="Ask is taking a short break. Search still works across every issue, and Ask will be back soon.")
-    if not sid and gate_on(lib) and await over_limit(f"askfree:{lib['id']}:{client_ip(request)}", ASK_FREE, 86400):
+    if not sid and not free and gate_on(lib) and await over_limit(f"askfree:{lib['id']}:{client_ip(request)}", ASK_FREE, 86400):
         raise HTTPException(status_code=401, detail="ask_register")
-    if await over_limit(f"ask:{sid or client_ip(request)}", ASK_PER_HOUR, 3600):  # a whole office can share one address
+    if await over_limit(f"ask:{sid or client_ip(request)}", ASK_RUNAWAY if free else ASK_PER_HOUR, 3600):  # a whole office can share one address
         raise HTTPException(status_code=429, detail="Let's pause here for a little while. You can keep searching every issue in the meantime.")
 
     data = await library_pages(slug)
@@ -5022,7 +5041,7 @@ async def ask_library(slug: str, body: AskIn, request: Request, x_reader: Option
                               "covered": out["covered"], "handover": out["handover"], "sources": [[s["flipbook_id"], s["page"]] for s in sources],
                               "model": out.get("model"), "follow_up": bool(body.history), "created_at": now_iso(),
                               **({"sid": sid} if who is not None else {})})
-    return {"answer": out["answer"], "sources": sources, "covered": out["covered"], "handover": out["handover"]}
+    return {"answer": out["answer"], "sources": sources, "covered": out["covered"], "handover": out["handover"], **({"left": left - 1} if left is not None else {})}
 
 
 @api.get("/libraries/{lid}/questions")
@@ -5438,7 +5457,7 @@ async def find_invite(lib: dict, code: str, email: str, ip: str, sub: Optional[d
     if await tries(key) >= CODE_TRIES:
         raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
     inv = await db.invites.find_one({"code": invites.tidy(code), "library_id": lib["id"]}, {"_id": 0})
-    if not inv or invites.state(inv, lib) != "open":
+    if not inv or inv["kind"] == "lead" or invites.state(inv, lib) != "open":  # a leader's link only sets their own password
         await failed_try(key)
         raise HTTPException(status_code=403, detail=await invite_text(lib))
     if inv["kind"] != "guest" and invites.settings(lib)["colleagues_only"] and not is_ours(email):
@@ -5446,6 +5465,15 @@ async def find_invite(lib: dict, code: str, email: str, ip: str, sub: Optional[d
     if (sub or {}).get("access_off") and inv["kind"] == "member":  # only the firm lets back in someone it stopped
         raise HTTPException(status_code=403, detail=await invite_text(lib))
     return inv
+
+
+async def lead_waiting(lib: dict, email: str) -> bool:
+    """A leader's place is kept for whoever holds their personal link: typing their address isn't enough."""
+    rows = await db.invites.find({"library_id": lib["id"], "kind": "lead", "for_email": email, "used_by": None, "revoked": {"$ne": True}}, {"_id": 0}).to_list(5)
+    if not rows:
+        return False
+    full = await db.libraries.find_one({"id": lib["id"]}, {"_id": 0, "invite_only": 1, "invite_since": 1, "invites": 1})
+    return any(invites.state(r, full) == "open" for r in rows)
 
 
 async def claim_invite(inv: dict, sid: str) -> None:
@@ -5511,6 +5539,11 @@ async def invite_look(slug: str, code: str, request: Request):
         raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
     inv = await db.invites.find_one({"code": invites.tidy(code), "library_id": lib["id"]}, {"_id": 0})
     st = invites.state(inv, lib) if inv else "expired"
+    if inv and inv["kind"] == "lead" and st in ("open", "used"):
+        sub = await db.subscribers.find_one({"id": inv["used_by"]}, {"_id": 0, "name": 1, "email": 1}) if st == "used" else {"name": inv["for_name"], "email": inv["for_email"]}
+        if sub:  # opened again later, the same link leads to signing in
+            return {"code": invites.pretty(inv["code"]), "lead": True, "done": st == "used", "name": sub["name"], "email": sub["email"]}
+        st = "expired"
     if inv and inv["kind"] == "guest" and st == "used" and inv.get("devices", 1) < invites.GUEST_DEVICES:
         st = "open"
     if st != "open":
@@ -5560,6 +5593,31 @@ async def invite_open(slug: str, code: str, request: Request):
         "id": sid, "owner_hash": lib["owner_hash"], "created_at": now_iso(), "source": "invite", "status": "added", "newsletter": False}}, upsert=True)
     own = not (prev and await has_private(lib["id"], sid))
     return {"token": make_reader_token(sid, lib["id"], own=own), "name": (prev or {}).get("name") or inv["for_name"]}
+
+
+@api.post("/public/libraries/{slug}/invite/{code}/password")
+async def invite_password(slug: str, code: str, body: PasswordIn, request: Request):
+    """A leader's personal link: already registered by the owner, they only choose a password."""
+    lib = await invite_lib(slug)
+    key = f"invite:{client_ip(request)}"
+    if await tries(key) >= CODE_TRIES:
+        raise HTTPException(status_code=429, detail="Please wait a few minutes and try again.")
+    inv = await db.invites.find_one({"code": invites.tidy(code), "library_id": lib["id"], "kind": "lead"}, {"_id": 0})
+    st = invites.state(inv, lib) if inv else "expired"
+    if st == "used":
+        raise HTTPException(status_code=409, detail="You already have a password. Sign in with your email.")
+    if st != "open":
+        await failed_try(key)
+        raise HTTPException(status_code=404, detail=await invite_text(lib))
+    pw = (await asyncio.to_thread(bcrypt.hashpw, body.password.encode(), bcrypt.gensalt())).decode()
+    prev = await db.subscribers.find_one({"library_id": lib["id"], "email": inv["for_email"]}, {"_id": 0})
+    sid = prev["id"] if prev else uuid.uuid4().hex[:12]
+    await claim_invite(inv, sid)
+    doc = {**joined_by(inv), "name": inv["for_name"], "reader": True, "password_hash": pw, "must_change": False, "updated_at": now_iso()}
+    await db.subscribers.update_one({"library_id": lib["id"], "email": inv["for_email"]}, {"$set": doc, "$setOnInsert": {
+        "id": sid, "owner_hash": lib["owner_hash"], "created_at": now_iso(), "reader_since": now_iso(), "source": "invite", "status": "added", "newsletter": False}}, upsert=True)
+    await give_codes(lib, {**(prev or {}), **doc, "id": sid}, "leader")
+    return {"token": make_reader_token(sid, lib["id"], own=True), "name": inv["for_name"]}
 
 
 class CodeIn(BaseModel):
@@ -5662,8 +5720,9 @@ async def invite_admin(lid: str, authorization: Optional[str], owner: bool = Fal
     return await owned_library(lid, ws_owner(claims["ws"])), claims["uid"], m.get("role") == "owner"
 
 
-def link_of(lib: dict, code: str) -> str:
-    return f"{FRONTEND_URL}/library/{lib['slug']}?invite={invites.pretty(code)}"
+def link_of(lib: dict, code: str, kind: str = "") -> str:
+    # set=1: the page asks for a password even while the library is open to everyone
+    return f"{FRONTEND_URL}/library/{lib['slug']}?invite={invites.pretty(code)}" + ("&set=1" if kind == "lead" else "")
 
 
 @api.get("/libraries/{lid}/invites")
@@ -5689,7 +5748,7 @@ async def invites_board(lid: str, authorization: Optional[str] = Header(None)):
         if r["kind"] == "member" or r.get("revoked"):
             continue
         end = invites.expires(r, lib)
-        mine.append({"id": r["id"], "kind": r["kind"], "leader": bool(r.get("leader")), "code": invites.pretty(r["code"]), "link": link_of(lib, r["code"]), "state": invites.state(r, lib),
+        mine.append({"id": r["id"], "kind": r["kind"], "leader": bool(r.get("leader")), "code": invites.pretty(r["code"]), "link": link_of(lib, r["code"], r["kind"]), "state": invites.state(r, lib),
                      "name": r.get("for_name", ""), "email": r.get("for_email", ""), "note": r.get("note", ""), "used_by": r.get("used_by") or "", "by": users.get(r.get("by_uid", ""), ""),
                      "at": r["created_at"], "until": end.isoformat() if end else ""})
     asks = await db.invite_requests.find({"library_id": lid, "done": ""}, {"_id": 0, "library_id": 0}).sort("at", -1).to_list(200)
@@ -5706,6 +5765,8 @@ class InviteSettings(BaseModel):
     spare: Optional[int] = Field(None, ge=0, le=500)
     colleagues_only: Optional[bool] = None
     keep: Optional[Literal["all", "registered"]] = None
+    ask: Optional[int] = Field(None, ge=0, le=1000)
+    ask_personal: Optional[int] = Field(None, ge=0, le=1000)
 
 
 @api.put("/libraries/{lid}/invites")
@@ -5740,6 +5801,38 @@ async def invites_spare(lid: str, body: SpareIn, authorization: Optional[str] = 
         raise HTTPException(status_code=400, detail=f"You have {left} spare code{'' if left == 1 else 's'} left. Raise the number of spare codes in the settings above to make more.")
     made = await mint(lib, body.n, "spare", by_uid=uid, leader=body.leader, note=" ".join(body.note.split()), round=1)
     return {"codes": [{"code": invites.pretty(r["code"]), "link": link_of(lib, r["code"])} for r in made]}
+
+
+class LeadersIn(BaseModel):
+    people: str = Field(min_length=3, max_length=8000)
+
+
+@api.post("/libraries/{lid}/invites/leaders")
+async def invites_leaders(lid: str, body: LeadersIn, authorization: Optional[str] = Header(None)):
+    """The leadership group, from a pasted list of names and emails. Someone who already has a
+    password joins the group at once; everyone else gets a personal link to choose one."""
+    lib, uid, _ = await invite_admin(lid, authorization, owner=True)
+    people, skipped = invites.read_people(body.people)
+    links = ready = 0
+    for name, email in people[:100]:
+        if not is_ours(email):
+            skipped.append(email)
+            continue
+        sub = await db.subscribers.find_one({"library_id": lid, "email": email}, {"_id": 0})
+        if sub and sub.get("password_hash"):
+            doc = {"invite_role": "leader", "guest": False, "access_off": False}
+            if not invites.may_read(lib, {**sub, **doc}):
+                doc.update({"invited_at": now_iso(), "invited_by": f"u:{uid}"})
+            await db.subscribers.update_one({"id": sub["id"]}, {"$set": doc})
+            await give_codes(lib, {**sub, **doc}, "leader")
+            ready += 1
+            continue
+        links += 1
+        if await lead_waiting(lib, email):  # the link they were sent goes on working
+            await db.invites.update_many({"library_id": lid, "kind": "lead", "for_email": email, "used_by": None}, {"$set": {"for_name": name}})
+            continue
+        await mint(lib, 1, "lead", by_uid=uid, for_name=name, for_email=email, leader=True, round=1)
+    return {"links": links, "ready": ready, "skipped": skipped}
 
 
 class GuestIn(BaseModel):
