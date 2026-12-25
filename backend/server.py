@@ -3368,7 +3368,10 @@ async def notify_comment(lib: dict, c: dict, approved: bool = False) -> None:
     reader = c["author_kind"] == "reader"
     who = c.get("author_name") or "A reader"
     text = " ".join(c["body"].split())
-    text = text if len(text) <= 140 else text[:139].rstrip() + "…"
+    part = c.get("about") or c.get("quote", "")
+    if part and not c.get("parent"):
+        text = f"On {part if len(part) <= 60 else part[:59].rstrip() + '…'}: {text}"
+    text = text if len(text) <= 180 else text[:179].rstrip() + "…"
     tagged = {x.get("uid") for x in c.get("mentions", []) if x.get("uid")}
     owner = (root.get("assigned") or {}).get("uid")
     book = await db.flipbooks.find_one({"id": c["flipbook_id"]}, {"_id": 0, "toc": 1}) or {}
