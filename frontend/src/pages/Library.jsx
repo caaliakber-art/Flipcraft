@@ -3497,6 +3497,12 @@ function ShownAs({ slug, lib, publicView }) {
   );
 }
 
+/* The update a paragraph belongs to, by its title in the contents. Titles often run into the
+   paragraph or break across lines on the page, so the first words decide. */
+const plain = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const updateNamed = (heads, page, words) => { const w = plain(words); return heads.find((h) => { const n = plain(h.title); const k = Math.min(n.length, w.length, 40); return h.page === page && k > 7 && n.slice(0, k) === w.slice(0, k); })?.title || ""; };
+const updateBefore = (heads, page) => heads.filter((h) => h.page != null && h.page < page).pop()?.title || "";
+
 /* What a comment is about, picked the way one comments in Word: a paragraph, some words in it,
    an update from the contents, or the whole page or issue. The cover starts with the contents. */
 function WherePicker({ slug, item, pages, onPick, onClose }) {
@@ -3513,9 +3519,9 @@ function WherePicker({ slug, item, pages, onPick, onClose }) {
     Promise.all(at.map((p) => loadPage(slug, item.flipbook_id, p).catch(() => ({ paras: [] })))).then((ds) => {
       if (!live) return;
       const rows = [];
-      ds.forEach((d, k) => { let head = ""; (d.paras || []).filter((x) => !PAGE_FURNITURE.test(x)).forEach((x) => {
+      ds.forEach((d, k) => { let head = updateBefore(heads, at[k]); (d.paras || []).filter((x) => !PAGE_FURNITURE.test(x)).forEach((x) => {
         const isHead = x.startsWith("## "); const words = x.replace(/^## /, "").replace(/[\x01\x02]/g, " ").replace(/\s+/g, " ").trim();
-        if (isHead) head = words;
+        head = updateNamed(heads, at[k], words) || head || (isHead ? words : "");
         if (words) rows.push({ page: at[k], text: words, head, isHead });
       }); });
       setText(rows); if (!rows.length && heads.length) setList(true);
@@ -3527,7 +3533,7 @@ function WherePicker({ slug, item, pages, onPick, onClose }) {
     const el = s?.anchorNode?.parentElement?.closest("[data-row]");
     return q.length > 2 && el && box.current?.contains(el) ? { q, row: text[+el.dataset.row] } : null;
   };
-  const take = (r, q) => { window.getSelection()?.removeAllRanges(); onPick(r.isHead && !q ? { page: r.page, about: r.text, quote: "" } : { page: r.page, about: r.head, quote: (q || r.text).slice(0, 600) }); };
+  const take = (r, q) => { window.getSelection()?.removeAllRanges(); onPick(r.isHead && !q ? { page: r.page, about: updateNamed(heads, r.page, r.text) || r.text, quote: "" } : { page: r.page, about: r.head, quote: (q || r.text).slice(0, 600) }); };
   const row = "block w-full text-left rounded-lg px-2.5 py-2 hover:bg-white/[0.08] focus-visible:bg-white/[0.08] focus:outline-none cursor-pointer";
   return (
     <div className="rounded-xl border border-white/15 bg-black/20 p-2" data-testid="where-picker">
