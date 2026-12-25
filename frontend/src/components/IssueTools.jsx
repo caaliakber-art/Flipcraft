@@ -229,7 +229,7 @@ export function AudioQueueDialog({ libraryId, onClose }) {
 
 /* Audio briefing: Gemini drafts a spoken script from the issue; nothing is voiced until
    someone here has read, corrected and approved the words. */
-export function AudioDialog({ libraryId, item, onClose }) {
+export function AudioDialog({ libraryId, item, onClose, canRemove = true }) {
   const [a, setA] = useState(null);
   const [sections, setSections] = useState([]);
   const [busy, setBusy] = useState("");
@@ -274,7 +274,7 @@ export function AudioDialog({ libraryId, item, onClose }) {
               <div className="rounded-lg border border-emerald-400/30 bg-emerald-400/5 p-3 space-y-2" data-testid="audio-ready">
                 <p className="text-sm text-emerald-300">Live with the issue: {a.source === "upload" ? `your recording${a.file_name ? ` (${a.file_name})` : ""}` : "AI voice"}, {mins(a.duration)} long.{a.status === "ready" && a.edited_after ? " The script has changed since; approve again to remake it with the AI voice, or upload a new recording." : ""}</p>
                 <audio controls src={fileUrl(a.path)} className="w-full" preload="none" />
-                {a.status !== "generating" && <button className="text-xs text-red-300 hover:underline" disabled={!!busy} onClick={() => window.confirm("Take the audio off this issue? The script stays here.") && run("off", () => api.delete(`${base}?keep_script=1`).then(() => api.get(base)))}>Take audio off the issue</button>}
+                {canRemove && a.status !== "generating" && <button className="text-xs text-red-300 hover:underline" disabled={!!busy} onClick={() => window.confirm("Take the audio off this issue? The script stays here.") && run("off", () => api.delete(`${base}?keep_script=1`).then(() => api.get(base)))}>Take audio off the issue</button>}
               </div>
             )}
             {a.status === "generating" && <p className="rounded-lg border border-blue-400/30 bg-blue-400/5 p-3 text-sm text-blue-200 flex items-center gap-2" data-testid="audio-generating"><Loader2 className="w-4 h-4 animate-spin" />Making the audio from the approved script{a.progress?.[1] > 1 ? `: part ${a.progress[0]} of ${a.progress[1]}` : ""}. {reading ? "A whole issue takes a while, about half a minute a page" : "This takes a few minutes"}; you can close this window.{a.path ? " Readers keep hearing the current version until the new one is ready." : ""}</p>}
@@ -325,7 +325,7 @@ export function AudioDialog({ libraryId, item, onClose }) {
                   <Button variant="secondary" size="sm" onClick={() => setSections((l) => [...l, { title: "", page: 0, text: "" }])}><Plus className="w-4 h-4 mr-1.5" />Add a part</Button>
                   <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => draftKind(reading ? "reading" : "briefing")}>{busy.startsWith("draft") && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Draft again</Button>
                   <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => window.confirm(reading ? "Replace these pages with a short briefing draft?" : "Replace this briefing with a page-by-page reading of the whole issue?") && draftKind(reading ? "briefing" : "reading")}>{reading ? "Make a short briefing instead" : "Read the whole issue instead"}</Button>
-                  {a.status !== "none" && <Button variant="ghost" size="sm" className="text-red-300" disabled={!!busy} onClick={() => window.confirm("Remove the audio and script for this issue?") && api.delete(base).then(() => { setA({ status: "none" }); setSections([]); })}>Remove</Button>}
+                  {canRemove && a.status !== "none" && <Button variant="ghost" size="sm" className="text-red-300" disabled={!!busy} onClick={() => window.confirm("Remove the audio and script for this issue?") && api.delete(base).then(() => { setA({ status: "none" }); setSections([]); })}>Remove</Button>}
                   <Button variant="secondary" size="sm" className="ml-auto" disabled={!!busy} onClick={() => run("save", () => api.put(`${base}/script`, payload()))}>{busy === "save" && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save draft</Button>
                   <Button size="sm" disabled={!!busy || !payload().sections.length} data-testid="audio-approve"
                     onClick={() => window.confirm("Approve this script? The audio will read exactly these words and appear with the issue.") && run("approve", () => api.post(`${base}/approve`, payload()))}>Approve and make audio</Button>

@@ -351,7 +351,11 @@ export function Subscribers({ id, title, slug = "", start = "" }) {
   };
   const setPersonal = async (sid, on) => {
     setList((l) => l.map((x) => (x.id === sid ? { ...x, personal: on } : x)));
-    try { await api.put(`/libraries/${id}/subscribers/${sid}/personal`, { on }); setStamp((n) => n + 1); toast.success(on ? `${PRIME} on. Their next visit is written to them.` : `${PRIME} off. They'll see the standard space.`); }
+    try {
+      const { data } = await api.put(`/libraries/${id}/subscribers/${sid}/personal`, { on }); setStamp((n) => n + 1);
+      if (on && !data.proven) toast.success(`${PRIME} on. It shows once they open a personal invitation link from you, or sign in with a password you reset for them in Readers.`, { duration: 9000 });
+      else toast.success(on ? `${PRIME} on. Their next visit is written to them.` : `${PRIME} off. They'll see the standard space.`);
+    }
     catch (e) { toast.error(errMsg(e)); load(); }
   };
   const remove = async (sid) => {

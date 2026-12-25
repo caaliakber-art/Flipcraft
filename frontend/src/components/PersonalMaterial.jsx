@@ -35,6 +35,15 @@ export function ConfidentialRules({ rules }) {
   );
 }
 
+// Typed but unsaved text survives switching steps or closing a client's row, until it is saved or the page reloads.
+const kept = new Map();
+function useKept(key, init) {
+  const [v, setV] = useState(() => (kept.has(key) ? kept.get(key) : init));
+  const set = (x) => setV((old) => { const n = typeof x === "function" ? x(old) : x; kept.set(key, n); return n; });
+  const clear = () => kept.delete(key);
+  return [v, set, clear];
+}
+
 // shown where the team types about a client, company or industry; a tick is asked only for files and approvals
 export const REMINDER = "Public facts and general lines only. Nothing confidential.";
 
@@ -48,7 +57,7 @@ export function Confirm({ on, set, children, testid }) {
 }
 
 export function MaterialBox({ id, scope, k, material, onChange, placeholder, testid }) {
-  const [about, setAbout] = useState(material?.about || "");
+  const [about, setAbout, forget] = useKept(`lines:${scope}:${k}`, material?.about || "");
   const [busy, setBusy] = useState("");
   const [ok, setOk] = useState(false);
   const pick = useRef(null);
@@ -57,7 +66,7 @@ export function MaterialBox({ id, scope, k, material, onChange, placeholder, tes
   const dirty = about.trim() !== (material?.about || "").trim();
   const save = async () => {
     setBusy("save");
-    try { const { data } = await api.put(base, { about }); onChange(data.material); toast.success("Saved. Their next drafts will use it."); } catch (e) { toast.error(errMsg(e)); }
+    try { const { data } = await api.put(base, { about }); forget(); onChange(data.material); toast.success("Saved. Their next drafts will use it."); } catch (e) { toast.error(errMsg(e)); }
     setBusy("");
   };
   const upload = async (f) => {
@@ -107,7 +116,7 @@ export function MaterialBox({ id, scope, k, material, onChange, placeholder, tes
 
 const blank = { title: "", intro: "", points: [{ head: "", body: "", page: null }] };
 
-export function PreparedEditor({ id, r, canDraft, hasMaterial, onSaved }) {
+export function PreparedEditor({ id, r, canDraft, canApprove = true, hasMaterial, onSaved, missing = [], onSetup }) {
   const [p, setP] = useState(r.prepared?.title ? { title: r.prepared.title, intro: r.prepared.intro || "", points: r.prepared.points || [] } : blank);
   const [busy, setBusy] = useState("");
   const [peek, setPeek] = useState(false);
@@ -121,9 +130,10 @@ export function PreparedEditor({ id, r, canDraft, hasMaterial, onSaved }) {
     try { const { data } = await api.post(`/libraries/${id}/prepared/${r.sid}/draft`); setP(data.draft); onSaved(r.sid, data.prepared); toast.success("Draft ready. Check every point against your material before approving."); } catch (e) { toast.error(errMsg(e)); }
     setBusy("");
   };
-  const save = async (publish) => {
-    setBusy(publish ? "pub" : "save");
-    try { const { data } = await api.put(`/libraries/${id}/prepared/${r.sid}`, { ...p, publish, nothing_confidential: publish && clean }); onSaved(r.sid, data.prepared); toast.success(publish ? `Approved. ${first} sees it in their space now.` : "Saved as a draft"); } catch (e) { toast.error(errMsg(e)); }
+  const locked = !canApprove && status === "published"; // only whoever approves changes what the client sees
+  const save = async (publish, ask = false) => {
+    setBusy(publish ? "pub" : ask ? "ask" : "save");
+    try { const { data } = await api.put(`/libraries/${id}/prepared/${r.sid}`, { ...p, publish, ask_approval: ask, nothing_confidential: publish && clean }); onSaved(r.sid, data.prepared); toast.success(publish ? `Approved. ${first} sees it in their space now.` : ask ? "Sent for approval" : "Saved as a draft"); } catch (e) { toast.error(errMsg(e)); }
     setBusy("");
   };
   const ready = p.title.trim() && p.points.some((x) => x.head.trim() && x.body.trim());
@@ -131,10 +141,11 @@ export function PreparedEditor({ id, r, canDraft, hasMaterial, onSaved }) {
     <div className="space-y-2" data-testid={`prep-${r.sid}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={`text-[11px] rounded-full px-2 py-0.5 ${status === "published" ? "bg-emerald-400/10 text-emerald-300" : status === "draft" ? "bg-amber-300/10 text-amber-200" : "bg-white/5 text-slate-400"}`}>
-          {status === "published" ? `Approved by ${r.prepared.by_name}, showing` : status === "draft" ? "Draft, not shown" : "Not prepared yet"}
+          {status === "published" ? `Approved by ${r.prepared.by_name}, showing` : status === "draft" ? (r.prepared.asked_at ? `Sent for approval by ${r.prepared.asked_by}, not shown yet` : "Draft, not shown") : "Not prepared yet"}
         </span>
         {!!r.prepared?.sources?.length && <span className="text-[11px] text-slate-500 truncate">From: {r.prepared.sources.join(", ")}</span>}
       </div>
+      <fieldset disabled={locked} className="space-y-2 min-w-0">
       <input value={p.title} onChange={(e) => set("title", e.target.value)} maxLength={160} placeholder={`Title, for example: December for ${r.organisation || "their business"}`} className={field} data-testid={`prep-title-${r.sid}`} />
       <textarea value={p.intro} onChange={(e) => set("intro", e.target.value)} rows={2} maxLength={600} placeholder="One or two lines on what you looked at for them" className={field} />
       {p.points.map((pt, i) => (
@@ -148,16 +159,22 @@ export function PreparedEditor({ id, r, canDraft, hasMaterial, onSaved }) {
         </div>
       ))}
       {p.points.length < 5 && <button onClick={() => set("points", [...p.points, { head: "", body: "", page: null }])} className="text-xs text-slate-400 hover:text-slate-200 inline-flex items-center gap-1"><Plus className="w-3.5 h-3.5" />Add a point</button>}
-      <Confirm on={clean} set={setClean} testid={`prep-clean-${r.sid}`}>Before approving: I have checked every point, and it reveals nothing {first} or their company told us in confidence.</Confirm>
+      </fieldset>
+      {canApprove && <Confirm on={clean} set={setClean} testid={`prep-clean-${r.sid}`}>Before approving: I have checked every point, and it reveals nothing {first} or their company told us in confidence.</Confirm>}
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        {canDraft && <button onClick={draft} disabled={!!busy || !hasMaterial} title={hasMaterial ? "" : "Add your lines or a file first"} className={ghost} data-testid={`prep-draft-${r.sid}`}>
+        {canDraft && !locked && <button onClick={draft} disabled={!!busy || !hasMaterial} title={hasMaterial ? "" : "Add your lines or a file first"} className={ghost} data-testid={`prep-draft-${r.sid}`}>
           {busy === "draft" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}Draft from our material</button>}
         <button onClick={() => setPeek(true)} disabled={!ready} className={ghost} data-testid={`prep-preview-${r.sid}`}><FileText className="w-3.5 h-3.5" />Preview as {first}</button>
-        <button onClick={() => save(false)} disabled={!!busy} className={ghost}>{busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}Save draft</button>
-        <button onClick={() => save(true)} disabled={!!busy || !ready || !clean} className={solid} data-testid={`prep-publish-${r.sid}`}>
-          {busy === "pub" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "published" ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}{status === "published" ? "Update what they see" : "Approve and show"}</button>
+        {!locked && <button onClick={() => save(false)} disabled={!!busy} className={ghost}>{busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}Save draft</button>}
+        {!canApprove && !locked && <button onClick={() => save(false, true)} disabled={!!busy || !ready} className={solid} data-testid={`prep-ask-${r.sid}`}>
+          {busy === "ask" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}{r.prepared?.asked_at ? "Send again" : "Send for approval"}</button>}
+        {canApprove && <button onClick={() => save(true)} disabled={!!busy || !ready || !clean} className={solid} data-testid={`prep-publish-${r.sid}`}>
+          {busy === "pub" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "published" ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}{status === "published" ? "Update what they see" : "Approve and show"}</button>}
       </div>
-      {!hasMaterial && <p className="text-[11px] text-slate-500">The draft is built from the client profile, so fill it in first. You can also write it by hand.</p>}
+      {locked && <p className="text-[11px] text-slate-500">This is with the client now. Ask {r.prepared.by_name} if it needs a change.</p>}
+      {!hasMaterial && <p className="text-[11px] text-slate-500" data-testid={`prep-missing-${r.sid}`}>
+        The draft is built from the client profile. Still needed{missing.length ? `: ${missing.join("; ")}` : ""}.
+        {onSetup && <button onClick={onSetup} className="ml-1.5 text-sky-300 hover:text-sky-200 underline underline-offset-2">Go to step 1</button>} You can also write it by hand.</p>}
       {status === "published" && <p className="text-[11px] text-slate-500">{r.prepared.seen_at ? `${first} opened it on ${new Date(r.prepared.seen_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}${r.prepared.opens > 1 ? `, ${r.prepared.opens} times so far` : ""}.` : `${first} hasn't opened it yet.`}</p>}
       {peek && <ClientPreview p={p} name={first} by={r.prepared?.by_name} onClose={() => setPeek(false)} />}
     </div>
@@ -197,16 +214,16 @@ export { label };
    after them, and a short guided profile in the team's own words. */
 const COMPANY_KEYS = ["earns", "operates"];
 
-export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
-  const [who, setWho] = useState({ organisation: r.organisation || "", designation: r.designation || "", industries: r.industries || [] });
-  const [owner, setOwner] = useState(r.material?.owner_uid || "");
+export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged, saver }) {
+  const [who, setWho, forgetWho] = useKept(`who:${r.sid}`, { organisation: r.organisation || "", designation: r.designation || "", industries: r.industries || [] });
+  const [owner, setOwner, forgetOwner] = useKept(`owner:${r.sid}`, r.material?.owner_uid || "");
   // what is saved for this client and their company; the form shows it, and only answers someone typed are sent back
   const saved = () => {
     const mine = r.material?.profile || {}, co = r.company?.profile || {};
     return Object.fromEntries(d.questions.map((q) => [q.key, (COMPANY_KEYS.includes(q.key) && r.company_key ? co[q.key] || mine[q.key] : mine[q.key]) || ""]));
   };
-  const [prof, setProf] = useState(saved);
-  const [dirty, setDirty] = useState(() => new Set());
+  const [prof, setProf, forgetProf] = useKept(`prof:${r.sid}`, saved());
+  const [dirty, setDirty, forgetDirty] = useKept(`dirty:${r.sid}`, new Set());
   const savedKey = JSON.stringify([r.company_key, r.company?.profile, r.material?.profile]);
   // after Save details puts them in a company that already has answers, or a colleague saves, show what is saved
   useEffect(() => {
@@ -216,40 +233,41 @@ export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
   const [busy, setBusy] = useState("");
   const inds = d.all_industries_for_setup || [];
   const toggle = (i) => setWho((w) => ({ ...w, industries: w.industries.includes(i) ? w.industries.filter((x) => x !== i) : w.industries.length < 3 ? [...w.industries, i] : w.industries }));
-  const saveWho = async () => {
-    setBusy("who");
+  // one Save for the whole step: details first (the company decides where company answers go), then the answers typed
+  const whoDirty = who.organisation !== (r.organisation || "") || who.designation !== (r.designation || "") || JSON.stringify(who.industries) !== JSON.stringify(r.industries || []);
+  const ownerDirty = owner !== (r.material?.owner_uid || "");
+  const unsaved = whoDirty || ownerDirty || dirty.size > 0;
+  const saveAll = async ({ quiet = false } = {}) => {
+    setBusy("save");
     try {
-      const { data } = await api.put(`/libraries/${id}/prime/${r.sid}/reader`, who);
-      onReader(r.sid, data.reader);
-      if (owner !== (r.material?.owner_uid || "")) { const m = await api.put(`/libraries/${id}/material/reader/${r.sid}`, { owner_uid: owner }); onMaterial(r.sid, m.data.material); }
-      toast.success("Saved");
-      onChanged?.();
-    } catch (e) { toast.error(errMsg(e)); }
-    setBusy("");
-  };
-  const saveProf = async () => {
-    setBusy("prof");
-    try {
-      // only the answers typed here: a blank form never wipes what a colleague saved for the company
-      const typed = Object.fromEntries(Object.entries(prof).filter(([k]) => dirty.has(k)));
-      const isShared = (k) => r.company_key && COMPANY_KEYS.includes(k);
-      const shared = Object.fromEntries(Object.entries(typed).filter(([k]) => isShared(k)));
-      const own = Object.fromEntries(Object.entries(typed).filter(([k]) => !isShared(k)));
-      if (Object.keys(shared).length) await api.put(`/libraries/${id}/material/company/${encodeURIComponent(r.company_key)}`, { profile: shared });
-      if (Object.keys(own).length || !Object.keys(shared).length) {
-        const { data } = await api.put(`/libraries/${id}/material/reader/${r.sid}`, { profile: own });
+      if (whoDirty) { const { data } = await api.put(`/libraries/${id}/prime/${r.sid}/reader`, who); onReader(r.sid, data.reader); }
+      if (ownerDirty) { const m = await api.put(`/libraries/${id}/material/reader/${r.sid}`, { owner_uid: owner }); onMaterial(r.sid, m.data.material); }
+      if (dirty.size) {
+        // only the answers typed here: a blank form never wipes what a colleague saved; the server files company answers with the company
+        const typed = Object.fromEntries(Object.entries(prof).filter(([k]) => dirty.has(k)));
+        const { data } = await api.put(`/libraries/${id}/material/reader/${r.sid}`, { profile: typed });
         onMaterial(r.sid, data.material);
+        setDirty(new Set());
       }
-      setDirty(new Set());
-      toast.success("Profile saved. Every draft from now on uses it.");
-      onChanged?.();
-    } catch (e) { toast.error(errMsg(e)); }
-    setBusy("");
+      forgetWho(); forgetOwner(); forgetProf(); forgetDirty();
+      if (!quiet) toast.success("Saved. Every draft from now on uses it.");
+      await onChanged?.();
+      setBusy("");
+      return true;
+    } catch (e) { toast.error(errMsg(e)); setBusy(""); return false; }
   };
+  // the row asks before leaving this step, so typed answers are never lost
+  if (saver) saver.current = { unsaved, save: () => saveAll({ quiet: true }) };
   const mate = d.colleagues.find((c) => c.uid === owner);
   const need = ["earns", "decides"].filter((k) => !(prof[k] || "").trim());
   return (
     <div className="space-y-4" data-testid={`setup-${r.sid}`}>
+      {d.own_only ? (
+        <div className="text-xs text-slate-400" data-testid={`setup-facts-${r.sid}`}>
+          <p className="text-sm text-slate-200">{[r.designation, r.organisation].filter(Boolean).join(", ") || "Company and role not set yet"}</p>
+          <p className="mt-0.5">{(r.industries || []).join(", ") || "Industry not set yet"}. Ask the owner if any of this needs a change.</p>
+        </div>
+      ) : <>
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="text-xs text-slate-400 space-y-1"><span>Company</span><input value={who.organisation} onChange={(e) => setWho({ ...who, organisation: e.target.value })} className={`${field} py-2`} data-testid={`setup-org-${r.sid}`} /></label>
         <label className="text-xs text-slate-400 space-y-1"><span>Their role</span><input value={who.designation} onChange={(e) => setWho({ ...who, designation: e.target.value })} placeholder="As they describe it, for example CFO" className={`${field} py-2`} /></label>
@@ -265,9 +283,9 @@ export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
           <option value="">Choose a colleague</option>
           {d.colleagues.map((c) => <option key={c.uid} value={c.uid}>{c.name}{c.title ? `, ${c.title}` : ""}</option>)}
         </select>
-        {mate && !mate.can_open && <span className="text-amber-200/80">Gets the reminders. Until team access is turned on, a Manager or Senior leadership colleague prepares it.</span>}
+        {mate && !mate.can_open && <span className="text-amber-200/80">Gets the reminders. They can open this client once the Team page gives them the Preparer level.</span>}
       </label>
-      <button onClick={saveWho} disabled={!!busy} className={ghost}>{busy === "who" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Save details</button>
+      </>}
       <div className="pt-1 space-y-2">
         <p className={label}>Client profile, in your own words</p>
         <ConfidentialRules rules={d.rules} />
@@ -281,8 +299,9 @@ export function ClientSetup({ id, r, d, onReader, onMaterial, onChanged }) {
         ))}
         <p className="text-[11px] text-slate-500" data-testid={`prof-reminder-${r.sid}`}>{REMINDER}</p>
         <div className="flex flex-wrap items-center gap-2">
-          <button onClick={saveProf} disabled={!!busy} className={solid} data-testid={`prof-save-${r.sid}`}>{busy === "prof" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Save profile</button>
-          {!!need.length && <span className="text-[11px] text-slate-500">Drafts can start once the first and third questions are answered, or a file is added.</span>}
+          <button onClick={() => saveAll()} disabled={!!busy || !unsaved} className={solid} data-testid={`prof-save-${r.sid}`}>{busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}{unsaved ? "Save" : "Saved"}</button>
+          {unsaved && <span className="text-[11px] text-amber-200/80">Not saved yet. Moving to step 2 saves it too.</span>}
+          {!unsaved && !!need.length && <span className="text-[11px] text-slate-500">Drafts can start once "{d.questions.find((q) => q.key === need[0])?.q}" is answered{need.length > 1 ? `, and "${d.questions.find((q) => q.key === need[1])?.q}"` : ""}, or a file is added.</span>}
         </div>
       </div>
     </div>
@@ -316,7 +335,7 @@ export function ClientPreview({ p, name, by, onClose }) {
 /* What the colleague who knows the client wants to tell them this month. Optional, kept with the issue,
    and the first thing the draft builds on. Typed lines need no tick; a file does. */
 export function MonthBox({ id, r, onChange }) {
-  const [text, setText] = useState(r.month?.text || "");
+  const [text, setText, forget] = useKept(`month:${r.sid}:${r.month?.updated_at || ""}`, r.month?.text || "");
   const [busy, setBusy] = useState("");
   const [ok, setOk] = useState(false);
   const pick = useRef(null);
@@ -326,7 +345,7 @@ export function MonthBox({ id, r, onChange }) {
   const files = r.month?.files || [];
   const save = async () => {
     setBusy("save");
-    try { const { data } = await api.put(base, { text }); onChange(data.month); toast.success("Saved. The next draft starts from it."); } catch (e) { toast.error(errMsg(e)); }
+    try { const { data } = await api.put(base, { text }); forget(); onChange(data.month); toast.success("Saved. The next draft starts from it."); } catch (e) { toast.error(errMsg(e)); }
     setBusy("");
   };
   const upload = async (f) => {

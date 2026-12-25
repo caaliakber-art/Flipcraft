@@ -3,12 +3,16 @@ import { Copy, KeyRound, Loader2, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Switch } from "./ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { api, copyText, errMsg } from "../lib/api";
 import { PRIME } from "../lib/prime";
 
 // Access to internal comments, separate from anyone's job title.
-const LEVELS = [["comments", "Answers comments only"], ["staff", "Team member"], ["manager", "Manager"], ["partner", "Senior leadership"]];
+const LEVELS = [["comments", "Answers comments only"], ["preparer", "Preparer"], ["staff", "Team member"], ["manager", "Manager"], ["partner", "Senior leadership"]];
+
+const levelOf = (m) => (m.comments_only ? "comments" : m.preparer ? "preparer" : m.level);
+const asLevel = (k) => (k === "comments" ? { comments_only: true, preparer: false, level: "staff" } : k === "preparer" ? { preparer: true, comments_only: false, level: "staff" } : { level: k, comments_only: false, preparer: false });
 
 /* A designation typed once and saved when the field is left. */
 function TitleField({ m, onSave }) {
@@ -101,6 +105,10 @@ export function Team({ account }) {
     if (!window.confirm(`Remove ${m.name}? They won't be able to sign in any more.`)) return;
     try { await api.delete(`/team/${m.user_id}`); load(); } catch (err) { toast.error(errMsg(err)); }
   };
+  const switchPreparers = async (on) => {
+    if (!on && t.members.some((m) => m.preparer) && !window.confirm(`Switch preparers off? The ${PRIME} clients close for every preparer. They keep the issues and comments.`)) return;
+    try { await api.put("/team/preparers", { on }); toast.success(on ? "Preparers are on. Choose the level for each person below." : "Preparers are off"); load(); } catch (err) { toast.error(errMsg(err)); }
+  };
   if (t === false) return null;
   return (
     <section className="space-y-4" data-testid="team-section">
@@ -110,6 +118,13 @@ export function Team({ account }) {
       </div>
       {!t ? <p className="text-sm text-slate-500">Loading...</p> : (
         <div className="rounded-xl border border-white/10 divide-y divide-white/5">
+          {t.can_switch_preparers && (
+            <label className="p-3 flex items-start gap-3 cursor-pointer" data-testid="preparers-switch">
+              <Switch checked={t.preparers_on} onCheckedChange={switchPreparers} aria-label="Preparers" />
+              <span><span className="block text-sm font-medium">Preparers {t.preparers_on ? "on" : "off"}</span>
+                <span className="block text-xs text-slate-400 max-w-[80ch]">A preparer uploads and edits issues, answers comments, and writes {PRIME} pieces for the clients you give them. They never see the reader list, the full {PRIME} list, downloads or settings, and can't delete an issue. {t.preparers_on ? "" : "While this is off, nobody can be given the level."}</span></span>
+            </label>
+          )}
           {t.members.map((m) => (
             <div key={m.user_id} className="p-3 flex items-center gap-3">
               <div className="flex-1 min-w-0">
@@ -118,19 +133,22 @@ export function Team({ account }) {
               </div>
               {t.can_manage || m.user_id === t.me ? <TitleField m={m} onSave={(v) => setTitle(m, v)} /> : m.title ? <span className="text-xs text-slate-300">{m.title}</span> : null}
               {m.role === "owner" ? <span className="text-xs text-slate-500">Full access, moderator</span> : t.can_manage ? <>
-                <select value={m.comments_only ? "comments" : m.level} onChange={(e) => setRole(m, e.target.value === "comments" ? { comments_only: true, level: "staff" } : { level: e.target.value, comments_only: false })} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs" aria-label={`${m.name}'s level`} data-testid={`level-${m.email}`}>
-                  {LEVELS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+                <select value={levelOf(m)} onChange={(e) => setRole(m, asLevel(e.target.value))} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs" aria-label={`${m.name}'s level`} data-testid={`level-${m.email}`}>
+                  {LEVELS.filter(([k]) => k !== "preparer" || t.preparers_on || m.preparer).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
                 </select>
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Moderators approve reader comments before everyone can see them">
                   <input type="checkbox" checked={!!m.moderator} onChange={(e) => setRole(m, { moderator: e.target.checked })} data-testid={`mod-${m.email}`} />Moderator
                 </label>
-              </> : <span className="text-xs text-slate-500">{LEVELS.find(([k]) => k === (m.comments_only ? "comments" : m.level))?.[1]}{m.moderator ? ", moderator" : ""}</span>}
+              </> : <span className="text-xs text-slate-500">{LEVELS.find(([k]) => k === levelOf(m))?.[1]}{m.moderator ? ", moderator" : ""}</span>}
               {t.can_manage && m.user_id !== t.me && (
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Owners add and remove people, reset passwords and download backups. Have at least two.">
                   <input type="checkbox" checked={m.role === "owner"} onChange={(e) => { if (window.confirm(e.target.checked ? `Make ${m.name} an owner? They will be able to add and remove people and download backups.` : `Make ${m.name} a regular member again?`)) setRole(m, { owner: e.target.checked, role: e.target.checked ? "owner" : "member" }); }} data-testid={`owner-${m.email}`} />Owner
                 </label>
               )}
-              {t.can_grant_prime && (m.user_id === t.me ? <span className="text-xs text-slate-500">Sees {PRIME}</span> : (
+              {t.can_grant_prime && (m.user_id === t.me ? <span className="text-xs text-slate-500">Sees {PRIME}</span> : m.preparer ? (
+                <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title={`Can approve ${PRIME} pieces for the clients they look after, without waiting for you.`}>
+                  <input type="checkbox" checked={!!m.approves_prime} onChange={(e) => { if (window.confirm(e.target.checked ? `Let ${m.name} approve pieces for their own clients? They will reach the client without you seeing them first.` : `Stop ${m.name} approving pieces?`)) setRole(m, { approves_prime: e.target.checked }); }} data-testid={`approves-${m.email}`} />Approves their own clients
+                </label>) : (
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title={`Sees which readers are ${PRIME} clients and prepares their pieces. Everyone else sees them as ordinary readers.`}>
                   <input type="checkbox" checked={!!m.sees_prime} onChange={(e) => { if (window.confirm(e.target.checked ? `Let ${m.name} see which readers are ${PRIME} clients?` : `Stop ${m.name} seeing which readers are ${PRIME} clients?`)) setRole(m, { sees_prime: e.target.checked }); }} data-testid={`prime-${m.email}`} />Sees {PRIME}
                 </label>))}
@@ -149,7 +167,7 @@ export function Team({ account }) {
           )}
         </div>
       )}
-      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate. Someone who answers comments only can reply as SDU but can't open or change an issue. Team members also work on the issues. Managers and senior leadership also see readers' details and comments for "Managers and above". Moderators approve reader comments before every reader sees them. Keep at least two owners, so the workspace never depends on one login.</p>}
+      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate. Someone who answers comments only can reply as SDU but can't open or change an issue. {t.preparers_on ? "A preparer works on issues, comments and their own clients only. " : ""}Team members also work on the issues, the settings and the rest of the dashboard. Managers and senior leadership also see readers' details and comments for "Managers and above". Moderators approve reader comments before every reader sees them. Keep at least two owners, so the workspace never depends on one login.</p>}
       {requests && requests.length > 0 && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" id="access-requests" data-testid="access-requests">
           <p className="text-sm font-medium text-amber-200">Access requests</p>

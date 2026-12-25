@@ -59,7 +59,7 @@ def test_prime_routine(monkeypatch):
     assert c.put("/api/libraries/L1/prepared/s1", headers=G, json=ok).json()["prepared"]["status"] == "published"
     assert c.get("/api/libraries/L1/notes", headers=G).json()["readers"][0]["state"] == "shown"
     # the client opens it
-    R = {"X-Reader": server.make_reader_token("s1", "L1")}
+    R = {"X-Reader": server.make_reader_token("s1", "L1", via="invite")}
     assert c.post("/api/public/libraries/c/prepared/seen", headers=R).json()["ok"]
     r = c.get("/api/libraries/L1/notes", headers=G).json()["readers"][0]
     assert r["state"] == "seen" and r["prepared"]["opens"] == 1
@@ -81,7 +81,7 @@ def test_approved_piece_shows_without_industries():
                                        "points": [{"head": "A", "body": "B", "page": None}]}))
     server.lens_mod.key = lambda: "k"
     c = TestClient(server.app)
-    sp = c.get("/api/public/libraries/c/space", headers={"X-Reader": server.make_reader_token("s1", "L1")}).json()
+    sp = c.get("/api/public/libraries/c/space", headers={"X-Reader": server.make_reader_token("s1", "L1", via="invite")}).json()
     assert sp["status"] == "pick" and sp["prepared"]["title"] == "December for you"
 
 
@@ -235,7 +235,7 @@ def test_approved_piece_shows_when_cards_are_off():
     run(server.db.prepared.insert_one({"library_id": "L1", "flipbook_id": "F12", "sid": "s1", "status": "published", "title": "December for you",
                                        "intro": "", "points": [{"head": "A", "body": "B"}], "by_name": "Gita"}))
     c = TestClient(server.app)
-    R = {"X-Reader": server.make_reader_token("s1", "L1")}
+    R = {"X-Reader": server.make_reader_token("s1", "L1", via="invite")}
     sp = c.get("/api/public/libraries/c/space", headers=R).json()
     assert sp["status"] == "off" and sp["prepared"]["title"] == "December for you"
 
@@ -282,3 +282,17 @@ def test_this_month_from_the_team(monkeypatch):
     run(server.erase_reader("L1", "s1"))
     assert len(gone) == 1 and run(server.db.prime_input.count_documents({})) == 0
     assert f["name"] == "m.docx"
+
+
+def test_one_save_routes_company_answers():
+    server, run = setup("prime10")
+    from fastapi.testclient import TestClient
+    run(server.db.subscribers.update_one({"id": "s1"}, {"$set": {"personal": True, "organisation": "Example Foods Ltd"}}))
+    c = TestClient(server.app)
+    O = {"Authorization": "Bearer " + server.make_token("u1", "1")}
+    # the whole step is saved to the client; answers about the company land with the company
+    c.put("/api/libraries/L1/material/reader/s1", headers=O, json={"profile": {"earns": "Packaged foods.", "decides": "Tax filings"}})
+    co = run(server.db.material.find_one({"scope": "company", "key": "example foods"}))
+    me = run(server.db.material.find_one({"scope": "reader", "key": "s1"}))
+    assert co["profile"]["earns"] == "Packaged foods." and "earns" not in me["profile"] and me["profile"]["decides"] == "Tax filings"
+    assert c.get("/api/libraries/L1/notes", headers=O).json()["readers"][0]["state"] == "draft"

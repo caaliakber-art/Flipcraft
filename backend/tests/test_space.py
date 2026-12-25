@@ -102,6 +102,7 @@ def test_space(monkeypatch):
         # the firm switches on the personal edition: written once for this reader, editable by staff
         sid = run(server.db.subscribers.find_one({"email": "arjun@example.com"}))["id"]
         assert c.put(f"/api/libraries/L1/subscribers/{sid}/personal", json={"on": True}).json()["personal"]
+        run(server.db.subscribers.update_many({}, {"$set": {"proven_from": 1}}))  # shown to be who they are (their personal link, say)
         r = space(tok).json()
         assert r["edition"] == "personal" and r["note"] == "Note for Arjun Menon" and r["cards"][0]["headline"] == "E-way for Arjun Menon"
         n = calls.count("Arjun Menon")

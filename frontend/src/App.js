@@ -10,6 +10,8 @@ import LibraryEditor from "./pages/LibraryEditor";
 import { Forgot, Login, RequestAccess, Reset } from "./pages/Auth";
 import { Terms, Privacy } from "./pages/Legal";
 import Responder from "./pages/Responder";
+import PreparerHome from "./pages/PreparerHome";
+import { ChangePassword } from "./components/Team";
 import { AuthProvider, useAuth } from "./lib/auth";
 import { loginFor } from "./lib/api";
 
@@ -18,7 +20,14 @@ function RequireAuth({ children }) {
   if (account === undefined) return <div className="min-h-screen bg-[#0B0F17] grid place-items-center"><Loader2 className="w-6 h-6 text-slate-500 animate-spin" /></div>;
   if (!account) return <Navigate to={loginFor()} replace />;
   if (account.comments_only) return <Responder account={account} />;
+  // a preparer's pages have no Team section, where others choose their own password
+  if (account.preparer && account.user.must_change) return <>{children}<ChangePassword open forced onClose={(ok) => ok && window.location.reload()} /></>;
   return children;
+}
+
+/* The start page: a preparer goes to the issues, everyone else to the full dashboard. */
+function Home() {
+  return useAuth().account.preparer ? <PreparerHome /> : <Dashboard />;
 }
 
 function NotFound() {
@@ -39,7 +48,7 @@ function App() {
     <AuthProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<RequireAuth><Dashboard /></RequireAuth>} />
+          <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
           <Route path="/edit/:id" element={<RequireAuth><Editor /></RequireAuth>} />
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<RequestAccess />} />

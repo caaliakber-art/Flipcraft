@@ -13,6 +13,7 @@ def look(c, tok):
 def test_each_group_has_its_own_look():
     server, run, c, O = start("looks", on=False)
     client, colleague = join(c, email="cfo@client.com").json()["token"], join(c).json()["token"]
+    run(server.db.subscribers.update_many({}, {"$set": {"proven_from": 1}}))  # shown to be who they are (their personal link, say)
     assert (look(c, client), look(c, colleague)) == ("reader", "colleague")
 
     def set_(email, **kw):

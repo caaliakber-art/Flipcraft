@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Check, Loader2, MessageSquare, PenLine, Send, Sparkles } from "lucide-react";
 import { api, errMsg } from "../lib/api";
@@ -124,7 +124,7 @@ const STATE = {
 };
 const STEPS = [["setup", "1. Client details and profile"], ["piece", "2. Prepared for you"], ["note", "3. Short note"]];
 
-function NoteBox({ id, r, canDraft, onSaved }) {
+function NoteBox({ id, r, canDraft, canApprove, onSaved }) {
   const [text, setText] = useState(r.note?.text || "");
   const [busy, setBusy] = useState("");
   const status = r.note?.status;
@@ -139,6 +139,7 @@ function NoteBox({ id, r, canDraft, onSaved }) {
     setBusy("");
   };
   const ctx = r.context;
+  const locked = !canApprove && status === "published"; // only whoever approves changes what the client sees
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
       <div className="text-xs text-slate-400 space-y-2">
@@ -148,16 +149,17 @@ function NoteBox({ id, r, canDraft, onSaved }) {
       </div>
       <div>
         <p className="text-[11px] text-slate-500 mb-1.5">{status === "published" ? `Showing since ${fmtDay(r.note.published_at)}, signed ${r.note.by_name}` : status === "draft" ? "Draft, not shown" : "Optional. A few lines from you, shown above their piece."}</p>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} maxLength={1200} placeholder={`A few lines to ${r.name.split(" ")[0] || "them"}, in your own words.`}
+        <textarea value={text} readOnly={locked} onChange={(e) => setText(e.target.value)} rows={4} maxLength={1200} placeholder={`A few lines to ${r.name.split(" ")[0] || "them"}, in your own words.`}
           className="w-full rounded-lg bg-black/20 border border-white/10 p-3 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-white/30" data-testid={`note-text-${r.sid}`} />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        {!canApprove && <p className="mt-1.5 text-[11px] text-slate-500">{locked ? "Ask whoever signed it if it needs a change." : "Save it as a draft. Whoever approves the piece signs this and shows it."}</p>}
+        {!locked && <div className="mt-2 flex flex-wrap items-center gap-2">
           {canDraft && <button onClick={draft} disabled={!!busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 h-8 text-xs text-slate-200 hover:bg-white/5 disabled:opacity-50" data-testid={`note-draft-${r.sid}`}>
             {busy === "draft" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}Draft a note</button>}
           <button onClick={() => save(false)} disabled={!!busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 h-8 text-xs text-slate-200 hover:bg-white/5 disabled:opacity-50">
             {busy === "save" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PenLine className="w-3.5 h-3.5" />}Save draft</button>
-          <button onClick={() => save(true)} disabled={!!busy || !text.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-white text-slate-900 px-3 h-8 text-xs font-medium hover:bg-slate-200 disabled:opacity-50" data-testid={`note-publish-${r.sid}`}>
-            {busy === "pub" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "published" ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}{status === "published" ? "Update what they see" : "Sign and show"}</button>
-        </div>
+          {canApprove && <button onClick={() => save(true)} disabled={!!busy || !text.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-white text-slate-900 px-3 h-8 text-xs font-medium hover:bg-slate-200 disabled:opacity-50" data-testid={`note-publish-${r.sid}`}>
+            {busy === "pub" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "published" ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}{status === "published" ? "Update what they see" : "Sign and show"}</button>}
+        </div>}
       </div>
     </div>
   );
@@ -165,7 +167,16 @@ function NoteBox({ id, r, canDraft, onSaved }) {
 
 function ClientRow({ id, r, d, open, onOpen, patch, industries, reload }) {
   const [step, setStep] = useState(r.state === "setup" ? "setup" : "piece");
-  const [label, cls] = STATE[r.state] || STATE.setup;
+  const saver = useRef(null);
+  // leaving step 1 with answers typed saves them first, so nothing is lost on the way to the draft
+  const go = async (k) => {
+    if (step === "setup" && k !== "setup" && saver.current?.unsaved && !(await saver.current.save())) return;
+    setStep(k);
+  };
+  const q = (key) => d.questions.find((x) => x.key === key)?.q || key;
+  const has = (key) => ((r.company?.profile || {})[key] || (r.material?.profile || {})[key] || "").trim();
+  const missing = ["earns", "decides"].filter((k) => !has(k)).map((k) => `"${q(k)}"`);
+  const [label, cls] = r.state === "check" && r.prepared?.asked_at ? [d.can_approve ? `Sent by ${r.prepared.asked_by} to approve` : "Waiting for approval", "bg-violet-400/15 text-violet-200"] : STATE[r.state] || STATE.setup;
   const who = [r.designation, r.organisation].filter(Boolean).join(", ");
   return (
     <li className={`rounded-xl border ${r.overdue ? "border-rose-400/30" : "border-white/10"} bg-white/[0.015]`} data-testid={`note-${r.sid}`}>
@@ -174,7 +185,7 @@ function ClientRow({ id, r, d, open, onOpen, patch, industries, reload }) {
           <span className="block text-sm text-slate-100 font-medium truncate">{r.name || "Reader"}</span>
           <span className="block text-xs text-slate-500 truncate">{[who, (r.industries || []).join(", ")].filter(Boolean).join(" · ") || "Company, role and industry not set yet"}</span>
         </span>
-        <span className="text-xs text-slate-400">{r.owner_name ? r.owner_name : <span className="text-amber-200/80">Nobody assigned</span>}</span>
+        {!d.own_only && <span className="text-xs text-slate-400">{r.owner_name ? r.owner_name : <span className="text-amber-200/80">Nobody assigned</span>}</span>}
         {!r.month && ["draft", "check"].includes(r.state) && <span className="text-[11px] rounded-full px-2 py-0.5 bg-white/5 text-slate-400" data-testid={`no-input-${r.sid}`}>No word from the team yet</span>}
         {r.overdue && <span className="text-[11px] rounded-full px-2 py-0.5 bg-rose-400/10 text-rose-200">Overdue</span>}
         <span className={`text-[11px] rounded-full px-2 py-0.5 ${cls}`} data-testid={`state-${r.sid}`}>{label}</span>
@@ -182,30 +193,30 @@ function ClientRow({ id, r, d, open, onOpen, patch, industries, reload }) {
       {open && (
         <div className="px-4 pb-4 border-t border-white/10">
           <div className="flex flex-wrap gap-1 pt-3 pb-4" role="tablist">
-            {STEPS.map(([k, n]) => <button key={k} role="tab" aria-selected={step === k} onClick={() => setStep(k)} data-testid={`step-${k}-${r.sid}`}
+            {STEPS.map(([k, n]) => <button key={k} role="tab" aria-selected={step === k} onClick={() => go(k)} data-testid={`step-${k}-${r.sid}`}
               className={`h-8 px-3 rounded-md text-xs ${step === k ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}>{n}</button>)}
           </div>
           {step === "setup" && (
             <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
-              <ClientSetup id={id} r={r} d={d} onReader={(sid, b) => patch(sid, b)} onMaterial={(sid, m) => patch(sid, { material: m })} onChanged={reload} />
+              <ClientSetup id={id} r={r} d={d} onReader={(sid, b) => patch(sid, b)} onMaterial={(sid, m) => patch(sid, { material: m })} onChanged={reload} saver={saver} />
               <div>
                 <p className="text-slate-500 uppercase tracking-wider text-[10px] mb-1.5">Anything else, and files</p>
                 <MaterialBox id={id} scope="reader" k={r.sid} material={r.material} onChange={(m) => { patch(r.sid, { material: m }); reload(); }} testid={`mat-${r.sid}`}
                   placeholder="Other notes: recent conversations, what the team has learned about them, links to public sources." />
-                {!!industries.length && <p className="mt-2 text-[11px] text-slate-500">Drafts also use what you keep for {industries.join(", ")} at the bottom of this page.</p>}
+                {!!industries.length && <p className="mt-2 text-[11px] text-slate-500">Drafts also use what you keep for {industries.join(", ")}{d.own_only ? "." : " at the bottom of this page."}</p>}
               </div>
             </div>
           )}
           {step === "piece" && <div className="mb-4"><MonthBox id={id} r={r} onChange={(m) => patch(r.sid, { month: m })} /></div>}
-          {step === "piece" && <PreparedEditor id={id} r={r} canDraft={d.can_draft} hasMaterial={r.state !== "setup"} onSaved={(sid, p) => { patch(sid, { prepared: p }); reload(); }} />}
-          {step === "note" && <NoteBox id={id} r={r} canDraft={d.can_draft} onSaved={(sid, note) => patch(sid, { note })} />}
+          {step === "piece" && <PreparedEditor id={id} r={r} canDraft={d.can_draft} canApprove={d.can_approve} hasMaterial={r.state !== "setup"} missing={missing} onSetup={() => setStep("setup")} onSaved={(sid, p) => { patch(sid, { prepared: p }); reload(); }} />}
+          {step === "note" && <NoteBox id={id} r={r} canDraft={d.can_draft} canApprove={d.can_approve} onSaved={(sid, note) => patch(sid, { note })} />}
         </div>
       )}
     </li>
   );
 }
 
-function Notes({ id }) {
+export function PrimeClients({ id }) {
   const [d, setD] = useState(null);
   const [open, setOpen] = useState("");
   const [only, setOnly] = useState("all");
@@ -245,8 +256,9 @@ function Notes({ id }) {
       <div className="rounded-xl border border-white/10 bg-white/[0.015] p-4 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="text-sm font-medium text-slate-100">{PRIME} clients for {d.issue || "this issue"}</h3>
-            <p className="text-xs text-slate-500 mt-0.5 max-w-[70ch]">Each month: draft every client's piece from their profile and the new issue, check it, approve it. The colleague who looks after a client hears on the bell when an issue is out{d.due ? `, and again if it isn't approved by ${fmtDay(d.due)}` : ""}.</p>
+            <h3 className="text-sm font-medium text-slate-100">{d.own_only ? `Your ${PRIME} clients` : `${PRIME} clients`} for {d.issue || "this issue"}</h3>
+            <p className="text-xs text-slate-500 mt-0.5 max-w-[70ch]">{d.own_only ? `The clients you look after. Say what matters to them this month, draft their piece, check it${d.can_approve ? ", then approve it" : " and send it for approval. Nothing reaches a client before that"}${d.due ? `. Due by ${fmtDay(d.due)}` : ""}.`
+              : `Each month: draft every client's piece from their profile and the new issue, check it, approve it. The colleague who looks after a client hears on the bell when an issue is out${d.due ? `, and again if it isn't approved by ${fmtDay(d.due)}` : ""}.`}</p>
           </div>
           {d.can_draft && <button onClick={draftAll} disabled={!waiting || running} className="inline-flex items-center gap-1.5 rounded-lg bg-white text-slate-900 px-3 h-8 text-xs font-medium hover:bg-slate-200 disabled:opacity-50" data-testid="draft-all">
             {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}{running ? `Drafting, ${bulk?.done || 0} done` : `Draft all ${waiting ? `${waiting} ready` : "ready"}`}</button>}
@@ -256,7 +268,7 @@ function Notes({ id }) {
           {!!late && <span className="rounded-full px-2.5 py-1 bg-rose-400/10 text-rose-200">{late} overdue</span>}
         </div>
         {!!bulk?.failed?.length && <ul className="text-xs text-amber-200/90 space-y-0.5">{bulk.failed.map((f) => <li key={f.sid}>{f.name}: {f.why}</li>)}</ul>}
-        {d.readers.length > 1 && (
+        {d.readers.length > 1 && !d.own_only && (
           <label className="text-xs text-slate-400 flex items-center gap-2">Show
             <select value={only} onChange={(e) => setOnly(e.target.value)} className="h-8 rounded-lg bg-black/20 border border-white/10 px-2 text-xs text-slate-200" data-testid="prime-filter">
               <option value="all">Everyone</option>{!!late && <option value="late">Overdue</option>}<option value="none">Nobody assigned</option>
@@ -267,8 +279,8 @@ function Notes({ id }) {
       </div>
       <FreePlanWarning paid={d.paid_ai} />
       {list.length ? <ul className="space-y-2">{list.map((r) => <ClientRow key={r.sid} id={id} r={r} d={d} open={open === r.sid} onOpen={() => setOpen(open === r.sid ? "" : r.sid)} patch={patch} industries={keysOf(r).filter(has)} reload={load} />)}</ul>
-        : <p className="text-sm text-slate-500 flex items-center gap-2"><MessageSquare className="w-4 h-4" />{d.readers.length ? "Nobody matches." : `No reader is on ${PRIME} yet. Switch it on for a reader in Readers.`}</p>}
-      <IndustryMaterial id={id} d={d} onChange={indMat} />
+        : <p className="text-sm text-slate-500 flex items-center gap-2"><MessageSquare className="w-4 h-4" />{d.readers.length ? "Nobody matches." : d.own_only ? "No client is with you yet. They show here once you are given one." : `No reader is on ${PRIME} yet. Switch it on for a reader in Readers.`}</p>}
+      {!d.own_only && <IndustryMaterial id={id} d={d} onChange={indMat} />}
     </div>
   );
 }
@@ -285,7 +297,7 @@ export function NextIssue({ id }) {
             className={`h-8 px-3 rounded-md text-xs ${part === k ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}>{n}</button>
         ))}
       </div>
-      {part === "brief" || !prime ? <Brief id={id} /> : <Notes id={id} />}
+      {part === "brief" || !prime ? <Brief id={id} /> : <PrimeClients id={id} />}
     </div>
   );
 }

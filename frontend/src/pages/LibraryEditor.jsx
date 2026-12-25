@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, MessageCircleQuestion, Trash2 } from "lucide-react";
+import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, LogOut, MessageCircleQuestion, Trash2 } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { TeamAlerts } from "../components/TeamAlerts";
 import { Inbox } from "../components/Inbox";
@@ -12,8 +12,9 @@ import { api, copyText, errMsg, fileUrl } from "../lib/api";
 import { Comments, Questions, Subscribers } from "../components/LibraryInsights";
 import { Insights } from "../components/Insights";
 import { Invites } from "../components/Invites";
-import { NextIssue } from "../components/NextIssue";
+import { NextIssue, PrimeClients } from "../components/NextIssue";
 import { SpotVideos } from "../components/SpotVideos";
+import { PRIME } from "../lib/prime";
 import { RemoveLibrary } from "../components/RemoveLibrary";
 import EmailLink from "../components/EmailLink";
 import { AudioDialog, AudioQueueDialog, DatesDialog, LensDialog, datesLabel } from "../components/IssueTools";
@@ -51,8 +52,14 @@ const shelfOf = (i) => i.shelf || (i.special ? "special" : "monthly");
 
 const TABS = [["issues", "Issues"], ["readers", "Readers"], ["invites", "Invitations"], ["stats", "Insights"], ["next", "Next issue"], ["videos", "Spots videos"], ["conversations", "Questions and comments"], ["settings", "Settings and sharing"]];
 
+// a preparer's small dashboard: the same tab names in the address, so links on the bell open the right one
+const prepTabs = (prime) => [["issues", "Issues"], ...(prime ? [["next", `My ${PRIME} clients`]] : []), ["conversations", "Comments"]];
+
 export default function LibraryEditor() {
   const { id } = useParams();
+  const { account, logout } = useAuth();
+  const prep = !!account?.preparer;
+  const tabs = prep ? prepTabs(account.prepares_prime) : TABS;
   const nav = useNavigate();
   const [lib, setLib] = useState(null);
   const [form, setForm] = useState({ title: "", subtitle: "", pitch_title: "", pitch_text: "", offer_credentials: false });
@@ -67,7 +74,7 @@ export default function LibraryEditor() {
   const [upShelf, setUpShelf] = useState("");
   const [view, setView] = useState("all");
   const [params, setParams] = useSearchParams();
-  const tab = TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "issues";
+  const tab = tabs.some(([k]) => k === params.get("tab")) ? params.get("tab") : "issues";
   const setTab = (k) => setParams((p) => { p.set("tab", k); return p; }, { replace: true });
   const fileRef = useRef(null);
 
@@ -121,9 +128,9 @@ export default function LibraryEditor() {
   const remove = (fid) => { setItems((l) => l.filter((i) => i.flipbook_id !== fid)); setDirty(true); };
   const save = async () => {
     try {
-      const { data } = await api.put(`/libraries/${id}`, { ...form, items: items.map((i) => ({ flipbook_id: i.flipbook_id, ...pick(i) })) });
+      const { data } = await api.put(`/libraries/${id}`, { ...(prep ? {} : form), items: items.map((i) => ({ flipbook_id: i.flipbook_id, ...pick(i) })) });
       apply(data);
-      toast.success("Library saved");
+      toast.success(prep ? "Saved" : "Library saved");
     } catch (e) { toast.error(errMsg(e)); }
   };
 
@@ -135,19 +142,20 @@ export default function LibraryEditor() {
     <div className="min-h-screen bg-[#0B0F17] text-slate-50">
       <header className="border-b border-white/10 sticky top-0 bg-[#0B0F17]/90 backdrop-blur z-10">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center gap-3">
-          <Button asChild variant="ghost" size="icon"><Link to="/" aria-label="Back to dashboard"><ArrowLeft className="w-4 h-4" /></Link></Button>
+          {!prep && <Button asChild variant="ghost" size="icon"><Link to="/" aria-label="Back to dashboard"><ArrowLeft className="w-4 h-4" /></Link></Button>}
           <span className="font-display font-semibold truncate">{lib.title}</span>
           <div className="ml-auto flex gap-2">
             <EditorBell onWaiting={(w) => setWaiting(w[id] || 0)} />
-            <Button variant="secondary" asChild><a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink className="w-4 h-4 mr-2" />Open library</a></Button>
-            <Button onClick={save} disabled={!dirty} data-testid="library-save">Save changes</Button>
+            <Button variant="secondary" asChild><a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink className="w-4 h-4 sm:mr-2" /><span className={prep ? "hidden sm:inline" : ""}>{prep ? "Read" : "Open library"}</span></a></Button>
+            {(!prep || tab === "issues" || dirty) && <Button onClick={save} disabled={!dirty} data-testid="library-save">Save changes</Button>}
+            {prep && <Button variant="ghost" size="icon" onClick={logout} title="Sign out" aria-label="Sign out"><LogOut className="w-4 h-4" /></Button>}
           </div>
         </div>
       </header>
 
       <nav className="border-b border-white/10 bg-[#0B0F17]">
         <div className="max-w-6xl mx-auto px-6 flex gap-6 overflow-x-auto" role="tablist" aria-label="Library sections">
-          {TABS.map(([k, n]) => (
+          {tabs.map(([k, n]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`editor-tab-${k}`}
               className={`relative h-11 text-sm whitespace-nowrap shrink-0 transition-colors ${tab === k ? "text-white font-medium" : "text-slate-400 hover:text-slate-200"}`}>
               {n}{k === "issues" && <span className="ml-1.5 text-xs text-slate-500">{items.length}</span>}
@@ -193,12 +201,12 @@ export default function LibraryEditor() {
             )}
           </section>
 
-          <SharpenPages id={id} />
+          {!prep && <SharpenPages id={id} />}
 
           <section className="space-y-3">
             <div className="flex items-center gap-3">
               <h2 className="font-display font-semibold">Issues <span className="text-slate-500 text-sm ml-1">{items.length}</span></h2>
-              {items.some((i) => i.status === "ready") && <Button variant="ghost" size="sm" onClick={() => setAudioQueue(true)} data-testid="audio-queue"><Headphones className="w-4 h-4 mr-1.5" />Read every issue aloud</Button>}
+              {!prep && items.some((i) => i.status === "ready") && <Button variant="ghost" size="sm" onClick={() => setAudioQueue(true)} data-testid="audio-queue"><Headphones className="w-4 h-4 mr-1.5" />Read every issue aloud</Button>}
               {items.some((i) => i.status === "failed") && (
                 <Button variant="secondary" size="sm" className="ml-auto" data-testid="remove-failed"
                   onClick={() => { setItems((l) => l.filter((i) => i.status !== "failed")); setDirty(true); toast.message("Interrupted uploads removed. Save changes, then upload those PDFs again."); }}>
@@ -237,7 +245,7 @@ export default function LibraryEditor() {
                     className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs shrink-0 max-w-[150px]" aria-label="Shelf" data-testid={`shelf-${it.flipbook_id}`}>
                     {SHELF_OPTS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
                   </select>
-                  <Button variant="ghost" size="icon" onClick={() => remove(it.flipbook_id)} aria-label="Remove from library"><Trash2 className="w-4 h-4" /></Button>
+                  {(!prep || it.status === "failed") && <Button variant="ghost" size="icon" onClick={() => remove(it.flipbook_id)} aria-label="Remove from library"><Trash2 className="w-4 h-4" /></Button>}
                 </div>
               ))}
             </div>
@@ -251,7 +259,7 @@ export default function LibraryEditor() {
 
         {tab === "invites" && <Invites id={id} lib={lib} />}
         {tab === "stats" && <Insights id={id} onOpenReaders={() => setTab("readers")} />}
-        {tab === "next" && <NextIssue id={id} />}
+        {tab === "next" && (prep ? <PrimeClients id={id} /> : <NextIssue id={id} />)}
         {tab === "videos" && <SpotVideos id={id} items={items} />}
 
         {tab === "conversations" && (
@@ -260,14 +268,14 @@ export default function LibraryEditor() {
             <h2 className="font-display font-semibold">Comments</h2>
             <Inbox id={id} lib={lib} focus={params.get("c")} />
           </section>
-          <section className="space-y-3">
+          {!prep && <><section className="space-y-3">
             <h2 className="font-display font-semibold">Readers to follow up, and the team</h2>
             <Comments id={id} lib={lib} />
           </section>
           <section className="space-y-3">
             <h2 className="font-display font-semibold">Questions readers typed into Ask</h2>
             <Questions id={id} lib={lib} />
-          </section>
+          </section></>}
         </div>
         )}
 
@@ -313,7 +321,7 @@ export default function LibraryEditor() {
       {datesFor && <DatesDialog libraryId={id} item={datesFor} onClose={() => setDatesFor(null)} onChange={(ds) => setItem(datesFor.flipbook_id, { deadlines: ds })} />}
       {lensFor && <LensDialog libraryId={id} item={lensFor} onClose={() => setLensFor(null)} />}
       {audioQueue && <AudioQueueDialog libraryId={id} onClose={() => { setAudioQueue(false); load(true); }} />}
-      {audioFor && <AudioDialog libraryId={id} item={audioFor} onClose={() => { setAudioFor(null); load(true); }} />}
+      {audioFor && <AudioDialog libraryId={id} item={audioFor} canRemove={!prep} onClose={() => { setAudioFor(null); load(true); }} />}
     </div>
   );
 }
