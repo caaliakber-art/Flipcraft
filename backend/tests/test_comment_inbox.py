@@ -161,6 +161,13 @@ def test_each_video_has_its_own_conversation(world):
     assert w.threads(w.owner)[c["id"]]["topic"] == "Overseas listing"
 
 
+def test_notification_says_what_the_comment_is_about(world):
+    w = world
+    w.on(w.owner, "o"), w.sent.clear()
+    w.post(w.arjun, "Does this change our books?", about="TDS on rent", quote="Rent above 50,000 a month")
+    assert w.sent[0][1]["body"] == "On TDS on rent: Does this change our books?"
+
+
 def test_private_replies_need_the_readers_own_sign_in(world):
     w = world
     q = w.post(w.arjun, "Private question")
