@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, CalendarPlus, Code2, Download, ExternalLink, Factory, FileUp, Headphones, Link2, Loader2, Trash2 } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { TeamAlerts } from "../components/TeamAlerts";
+import { Inbox } from "../components/Inbox";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -55,6 +56,7 @@ export default function LibraryEditor() {
   const [form, setForm] = useState({ title: "", subtitle: "", pitch_title: "", pitch_text: "", offer_credentials: false });
   const [items, setItems] = useState([]);
   const [dirty, setDirty] = useState(false);
+  const [waiting, setWaiting] = useState(0);
   const [queue, setQueue] = useState([]);
   const [datesFor, setDatesFor] = useState(null);
   const [audioFor, setAudioFor] = useState(null);
@@ -134,7 +136,7 @@ export default function LibraryEditor() {
           <Button asChild variant="ghost" size="icon"><Link to="/" aria-label="Back to dashboard"><ArrowLeft className="w-4 h-4" /></Link></Button>
           <span className="font-display font-semibold truncate">{lib.title}</span>
           <div className="ml-auto flex gap-2">
-            <EditorBell />
+            <EditorBell onWaiting={(w) => setWaiting(w[id] || 0)} />
             <Button variant="secondary" asChild><a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink className="w-4 h-4 mr-2" />Open library</a></Button>
             <Button onClick={save} disabled={!dirty} data-testid="library-save">Save changes</Button>
           </div>
@@ -147,6 +149,7 @@ export default function LibraryEditor() {
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-testid={`editor-tab-${k}`}
               className={`relative h-11 text-sm transition-colors ${tab === k ? "text-white font-medium" : "text-slate-400 hover:text-slate-200"}`}>
               {n}{k === "issues" && <span className="ml-1.5 text-xs text-slate-500">{items.length}</span>}
+              {k === "conversations" && waiting > 0 && <span className="ml-1.5 inline-grid place-items-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400/20 text-amber-300 text-[11px]" title="Waiting for a reply" data-testid="tab-waiting">{waiting}</span>}
               <span className={`absolute inset-x-0 bottom-0 h-0.5 rounded-full ${tab === k ? "bg-white" : "bg-transparent"}`} />
             </button>
           ))}
@@ -251,7 +254,11 @@ export default function LibraryEditor() {
         {tab === "conversations" && (
         <div className="space-y-8">
           <section className="space-y-3">
-            <h2 className="font-display font-semibold">Comments from readers</h2>
+            <h2 className="font-display font-semibold">Comments</h2>
+            <Inbox id={id} lib={lib} focus={params.get("c")} />
+          </section>
+          <section className="space-y-3">
+            <h2 className="font-display font-semibold">Readers to follow up, and the team</h2>
             <Comments id={id} lib={lib} />
           </section>
           <section className="space-y-3">
@@ -335,7 +342,7 @@ function BackupCard() {
   );
 }
 
-function EditorBell() {
+function EditorBell({ onWaiting }) {
   const id = useAuth()?.account?.user?.id;
-  return id ? <TeamAlerts me={id} /> : null;
+  return id ? <TeamAlerts me={id} onWaiting={onWaiting} /> : null;
 }

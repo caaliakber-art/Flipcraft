@@ -1,5 +1,6 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useState } from "react";
 import { api, getToken, setToken } from "./api";
+import { pushOff } from "./push";
 
 const AuthCtx = createContext(null);
 
@@ -34,7 +35,7 @@ export function AuthProvider({ children }) {
     account,
     login: (email, password) => signIn("/auth/login", { email, password }),
     signup: (form) => signIn("/auth/signup", form),
-    logout: () => { setToken(null); setAccount(null); window.location.assign("/login"); },
+    logout: async () => { await pushOff("/team/push"); setToken(null); setAccount(null); window.location.assign("/login"); },
   };
   return createElement(AuthCtx.Provider, { value }, children);
 }

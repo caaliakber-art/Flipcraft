@@ -435,90 +435,32 @@ export function Subscribers({ id, title, slug = "" }) {
   );
 }
 
-/* Reader comments that need the firm: public ones waiting for a moderator, and private
-   questions readers sent to SDU from a page. Replies go back to the reader's page. */
-function ReplyBox({ slug, c, onDone }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const send = async () => {
-    if (!text.trim()) return;
-    setBusy(true);
-    try { await api.post(`/public/libraries/${slug}/comments`, { flipbook_id: c.flipbook_id, page: c.page, body: text.trim(), parent: c.id }); toast.success("Reply sent. The reader sees it on that page."); onDone(); }
-    catch (err) { toast.error(errMsg(err)); } finally { setBusy(false); }
-  };
-  return (
-    <div className="mt-2 flex gap-2">
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder="Reply to the reader" className="flex-1 rounded-md bg-black/30 border border-white/10 px-2.5 py-1.5 text-sm resize-none" data-testid={`reply-${c.id}`} />
-      <Button size="sm" onClick={send} disabled={busy || !text.trim()}>Send</Button>
-    </div>
-  );
-}
-
+/* Readers who spoke up, to follow up with, and who on the team is helping them. The
+   conversations themselves are in Inbox. */
 export function Comments({ id, lib }) {
   const [d, setD] = useState(null);
-  const [tab, setTab] = useState(null);
-  const [replying, setReplying] = useState(null);
-  const load = () => api.get(`/libraries/${id}/comments`).then((r) => setD(r.data)).catch(() => setD(false));
-  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (d === false) return <p className="text-sm text-slate-400">Comments couldn't be loaded.</p>;
-  if (!d) return <p className="text-sm text-slate-500">Loading comments...</p>;
-  const moderate = async (c, action) => {
-    try { await api.post(`/libraries/${id}/comments/${c.id}/moderate`, { action }); toast.success(action === "approve" ? "Published for all readers" : "Declined. It stays hidden."); load(); }
-    catch (err) { toast.error(errMsg(err)); }
-  };
-  const open = d.shared.filter((c) => !c.answered).length;
+  const [tab, setTab] = useState("leads");
+  useEffect(() => {
+    const load = () => api.get(`/libraries/${id}/comments`).then((r) => setD(r.data)).catch(() => setD((o) => o || false));
+    load(); window.addEventListener("comments-changed", load);
+    return () => window.removeEventListener("comments-changed", load);
+  }, [id]);
+  if (d === false) return <p className="text-sm text-slate-400">This couldn't be loaded.</p>;
+  if (!d) return <p className="text-sm text-slate-500">Loading...</p>;
   const leads = d.leads || [];
   const toCall = leads.filter((x) => !x.followed_up).length;
-  const tabs = [["shared", `Questions to SDU ${d.shared.length}${open ? ` (${open} waiting)` : ""}`], ["leads", `Leads ${leads.length}${toCall ? ` (${toCall} to follow up)` : ""}`], ["team", "Team recognition"]];
-  if (d.viewer.moderator) tabs.unshift(["pending", `Waiting for approval ${d.pending.length}`]);
-  const cur = d.viewer.moderator && (tab === "pending" || (!tab && d.pending.length)) ? "pending" : tab && tab !== "pending" ? tab : "shared";
   const follow = async (x) => {
     try { const { data } = await api.post(`/libraries/${id}/comments/${x.id}/followup`, { done: !x.followed_up }); setD((o) => ({ ...o, leads: o.leads.map((y) => (y.id === x.id ? { ...y, followed_up: data.followed_up } : y)) })); }
     catch (err) { toast.error(errMsg(err)); }
   };
-  const rows = cur === "pending" ? d.pending : d.shared;
   return (
     <div className="space-y-3" data-testid="library-comments">
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        {tabs.map(([k, l]) => (
-          <button key={k} onClick={() => setTab(k)} className={`h-8 px-3 rounded-full ${cur === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"}`}>{l}</button>
+        {[["leads", `Leads ${leads.length}${toCall ? ` (${toCall} to follow up)` : ""}`], ["team", "Team recognition"]].map(([k, l]) => (
+          <button key={k} onClick={() => setTab(k)} className={`h-8 px-3 rounded-full ${tab === k ? "bg-white text-slate-900" : "border border-white/10 text-slate-300 hover:bg-white/5"}`}>{l}</button>
         ))}
-        <span className="text-xs text-slate-500 ml-auto">You are signed in with {{ staff: "team member", manager: "manager", partner: "full" }[d.viewer.level] || "team"} access{d.viewer.moderator ? ", as a moderator" : ""}. Team roles are set under Team.</span>
       </div>
-      {cur === "leads" ? <Leads leads={leads} lib={lib} onFollow={follow} denied={d.can_see_leads === false} />
-        : cur === "team" ? <Leaders rows={d.leaders || []} />
-        : !rows.length ? (
-        <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">
-          {cur === "pending" ? "Nothing waiting. Comments readers want to share with everyone appear here for approval first." : "No questions yet. When a reader comments on a page and picks \"Ask SDU privately\", it appears here."}
-        </p>
-      ) : (
-        <div className="divide-y divide-white/5 rounded-xl border border-white/10">
-          {rows.slice(0, 100).map((c) => (
-            <div key={c.id} className="p-3" data-testid={`dash-comment-${c.id}`}>
-              <div className="flex items-start gap-3">
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs text-slate-500">{c.author_name}{c.author_title ? `, ${c.author_title}` : ""} · {c.label}, page {c.page + 1} · {fmtDate(c.created_at)}</div>
-                  {c.quote && <div className="mt-1 text-xs text-slate-400 border-l-2 border-amber-300/50 pl-2 italic">"{c.quote}"</div>}
-                  <div className="mt-1 text-sm whitespace-pre-line">{c.body}</div>
-                </div>
-                {cur === "shared" && (c.answered
-                  ? <span className="shrink-0 text-[11px] rounded-full bg-emerald-400/15 text-emerald-300 px-2 py-0.5">Answered</span>
-                  : <span className="shrink-0 text-[11px] rounded-full bg-amber-400/15 text-amber-300 px-2 py-0.5">Waiting</span>)}
-              </div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {cur === "pending" ? <>
-                  <Button size="sm" onClick={() => moderate(c, "approve")} data-testid={`approve-${c.id}`}>Publish</Button>
-                  <Button size="sm" variant="ghost" onClick={() => moderate(c, "reject")}>Decline</Button>
-                </> : <>
-                  <Button size="sm" variant="secondary" onClick={() => setReplying(replying === c.id ? null : c.id)}>Reply</Button>
-                  <a className="h-9 px-3 inline-flex items-center rounded-md text-sm text-slate-300 hover:bg-white/5" href={`/library/${lib.slug}?issue=${c.flipbook_id}&page=${c.page + 1}`} target="_blank" rel="noreferrer">Open the page</a>
-                </>}
-              </div>
-              {replying === c.id && <ReplyBox slug={lib.slug} c={c} onDone={() => { setReplying(null); load(); }} />}
-            </div>
-          ))}
-        </div>
-      )}
+      {tab === "leads" ? <Leads leads={leads} lib={lib} onFollow={follow} denied={d.can_see_leads === false} /> : <Leaders rows={d.leaders || []} />}
     </div>
   );
 }
@@ -530,8 +472,8 @@ function Leads({ leads, lib, onFollow, denied }) {
   if (!leads.length) return <p className="text-sm text-slate-500 rounded-xl border border-dashed border-white/10 p-6 text-center">Readers who comment or ask SDU about a page appear here, with their role, company and topic, so the right person at SDU can follow up.</p>;
   const shown = only === "open" ? leads.filter((x) => !x.followed_up) : only === "feature" ? leads.filter((x) => x.feature_ok) : leads;
   const csv = () => {
-    const head = ["Date", "Name", "Designation", "Company", "Sector", "Email", "Topic", "Issue", "Page", "Comment", "Seen by", "Answered", "OK to feature", "Followed up by"];
-    const rows = leads.map((x) => [x.created_at.slice(0, 10), x.name, x.designation, x.organisation, x.industry, x.email, x.topic, x.label, x.page + 1, x.body, x.audience === "public" ? "All readers" : "SDU only", x.answered ? "Yes" : "No", x.feature_ok ? "Yes" : "No", x.followed_up?.by || ""]);
+    const head = ["Date", "Name", "Designation", "Company", "Sector", "Email", "Topic", "Where", "Comment", "Seen by", "Answered", "OK to feature", "Followed up by"];
+    const rows = leads.map((x) => [x.created_at.slice(0, 10), x.name, x.designation, x.organisation, x.industry, x.email, x.topic, x.label, x.body, x.audience === "public" ? "All readers" : "SDU only", x.answered ? "Yes" : "No", x.feature_ok ? "Yes" : "No", x.followed_up?.by || ""]);
     const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const blob = new Blob([[head, ...rows].map((r) => r.map(esc).join(",")).join("\n")], { type: "text/csv" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "reader-leads.csv"; a.click();
@@ -549,7 +491,7 @@ function Leads({ leads, lib, onFollow, denied }) {
           <div key={x.id} className="p-3 flex items-start gap-3">
             <div className="flex-1 min-w-0">
               <div className="text-sm"><span className="font-medium">{x.name}</span>{x.designation && <span className="text-slate-400">, {x.designation}</span>}{x.organisation && <span className="text-slate-400">, {x.organisation}</span>}</div>
-              <div className="text-xs text-slate-500">{[x.industry, x.email, `${x.label} p${x.page + 1}`, fmtDate(x.created_at)].filter(Boolean).join(" · ")}</div>
+              <div className="text-xs text-slate-500">{[x.industry, x.email, x.label, fmtDate(x.created_at)].filter(Boolean).join(" · ")}</div>
               <div className="mt-1 text-sm text-slate-300 line-clamp-2">{x.body}</div>
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
                 {x.topic && <span className="rounded-full bg-blue-400/15 text-blue-300 px-2 py-0.5">{x.topic}</span>}
@@ -562,7 +504,7 @@ function Leads({ leads, lib, onFollow, denied }) {
             <div className="shrink-0 flex flex-col items-end gap-1.5">
               <Button size="sm" variant={x.followed_up ? "ghost" : "secondary"} onClick={() => onFollow(x)} data-testid={`follow-${x.id}`}>{x.followed_up ? "Followed up" : "Mark followed up"}</Button>
               {x.followed_up && <span className="text-[11px] text-slate-500">by {x.followed_up.by}</span>}
-              <a className="text-xs text-slate-400 hover:text-white" href={`/library/${lib.slug}?issue=${x.flipbook_id}&page=${x.page + 1}`} target="_blank" rel="noreferrer">Open the page</a>
+              <a className="text-xs text-slate-400 hover:text-white" href={x.url} target="_blank" rel="noreferrer">{x.reel ? "Open the video" : "Open the page"}</a>
             </div>
           </div>
         ))}

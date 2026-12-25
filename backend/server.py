@@ -24,6 +24,7 @@ from toc import parse_toc
 import ask as ask_mod
 import lens as lens_mod
 import personal
+import push
 from covermask import cover_mask
 from readtext import paragraphs
 import bcrypt
@@ -778,6 +779,7 @@ async def team_remove(uid: str, authorization: Optional[str] = Header(None)):
     if not mem or mem.get("role") == "owner":
         raise HTTPException(status_code=404, detail="Not in your team")
     await db.members.delete_one({"workspace_id": m["workspace_id"], "user_id": uid})
+    await db.push_subs.delete_many({"kind": "team", "ws": m["workspace_id"], "uid": uid})
     if not await db.members.find_one({"user_id": uid}, {"_id": 1}):
         await db.users.delete_one({"id": uid})
     return {"ok": True}
@@ -1554,11 +1556,19 @@ async def reader_notices(slug: str, x_reader: Optional[str] = Header(None)):
             out.append({"kind": "issue", "at": at, "flipbook_id": it["flipbook_id"], "page": 0,
                         "text": f"{issue_name(it)} is now available in {the}" if it.get("special") else f"The {it.get('label', '')} edition of {the} is now available",
                         "detail": detail, "who": ""})
-    mine = [c["id"] async for c in db.comments.find({"library_id": lib["id"], "sid": sub["id"], "parent": None}, {"_id": 0, "id": 1})]
+    # replies can be private, so a token that only came from a typed or mailed address doesn't show them
+    mine = [c["id"] async for c in db.comments.find({"library_id": lib["id"], "sid": sub["id"], "parent": None}, {"_id": 0, "id": 1})] if sub["_own"] else []
+    if sub["_own"]:
+        async for c in db.comments.find({"library_id": lib["id"], "mentions.sid": sub["id"], "sid": {"$ne": sub["id"]}, "status": "live", "created_at": {"$gte": since}}, {"_id": 0}):
+            if c["author_kind"] == "staff" and c.get("parent") in mine:
+                continue  # already listed as a reply
+            staff = c["author_kind"] == "staff"
+            who = ", ".join(x for x in (c.get("author_name"), c.get("author_title")) if x) if staff else short_name(c.get("author_name", ""))
+            out.append({"kind": "mention", "at": c["created_at"], "flipbook_id": c["flipbook_id"], "page": c.get("page", 0), "reel": c.get("reel"), "text": c["body"][:160], "who": who})
     if mine:
         async for c in db.comments.find({"parent": {"$in": mine}, "author_kind": "staff", "status": "live", "created_at": {"$gte": since}},
-                                        {"_id": 0, "flipbook_id": 1, "page": 1, "body": 1, "author_name": 1, "author_title": 1, "created_at": 1}):
-            out.append({"kind": "reply", "at": c["created_at"], "flipbook_id": c["flipbook_id"], "page": c.get("page", 0),
+                                        {"_id": 0, "flipbook_id": 1, "page": 1, "reel": 1, "body": 1, "author_name": 1, "author_title": 1, "created_at": 1}):
+            out.append({"kind": "reply", "at": c["created_at"], "flipbook_id": c["flipbook_id"], "page": c.get("page", 0), "reel": c.get("reel"),
                         "text": c["body"][:160], "who": ", ".join(x for x in (c.get("author_name"), c.get("author_title")) if x)})
     out.sort(key=lambda n: n["at"], reverse=True)
     for n in out:
@@ -1576,7 +1586,8 @@ async def reader_notices_seen(slug: str, x_reader: Optional[str] = Header(None))
 # ---------------------------------------------------------------- team alerts by area
 # Each colleague picks the areas they look after (GST, Income tax...). Their dashboard bell
 # shows readers' comments and private questions on pages in those areas that no colleague
-# has answered yet. With no areas picked, they see every area.
+# has answered yet, plus anything given to them or tagging them. With no areas picked, they
+# see every area.
 class AreasIn(BaseModel):
     areas: List[str] = Field(default_factory=list, max_length=20)
 
@@ -1606,27 +1617,31 @@ async def team_set_areas(uid: str, body: AreasIn, authorization: Optional[str] =
 
 @api.get("/team/alerts")
 async def team_alerts(authorization: Optional[str] = Header(None)):
+    """What waits for a colleague: comments to approve, readers without an answer, and team
+    comments they haven't seen. Nothing drops off with age, only once it is dealt with."""
     user, m = await caller(authorization)
-    ohash = ws_owner(m["workspace_id"])
+    v = member_viewer(m, user["name"])
     areas = {a.lower() for a in m.get("areas", [])}
-    libs = {x["id"]: x async for x in db.libraries.find({"owner_hash": ohash, "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "title": 1})}
-    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-    roots = await db.comments.find({"library_id": {"$in": list(libs)}, "author_kind": "reader", "parent": None, "created_at": {"$gte": since},
-                                    "status": {"$in": ["live", "pending"]}}, {"_id": 0}).sort("created_at", -1).to_list(300)
-    answered = {c["parent"] async for c in db.comments.find({"parent": {"$in": [r["id"] for r in roots]}, "author_kind": "staff"}, {"_id": 0, "parent": 1})}
-    tocs = {b["id"]: b.get("toc", []) async for b in db.flipbooks.find({"id": {"$in": list({r["flipbook_id"] for r in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
     seen = m.get("alerts_seen", "")
-    out = []
-    for r in roots:
-        if r["id"] in answered:
-            continue
-        sec, title = section_at(tocs.get(r["flipbook_id"], []), r.get("page", 0))
-        if areas and (sec or "").lower() not in areas:
-            continue
-        out.append({"id": r["id"], "library_id": r["library_id"], "slug": libs[r["library_id"]]["slug"], "flipbook_id": r["flipbook_id"], "page": r.get("page", 0),
-                    "area": sec, "topic": title, "text": r["body"][:200], "who": ", ".join(x for x in (r.get("author_name"), r.get("author_company")) if x),
-                    "audience": r.get("audience"), "status": r.get("status"), "at": r["created_at"], "new": r["created_at"] > seen})
-    return {"items": out[:50], "unread": sum(1 for x in out if x["new"]), "areas": m.get("areas", [])}
+    out, waiting = [], {}
+    async for lib in db.libraries.find({"owner_hash": ws_owner(m["workspace_id"]), "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "items": 1}):
+        for t in await comment_threads(lib, v):
+            new = t["last_at"] > seen and not t["last_mine"]
+            todo = t["state"] in ("approve", "waiting") or t["for_me"]
+            if todo:
+                waiting[lib["id"]] = waiting.get(lib["id"], 0) + 1
+            if not todo and not (new and t["root"]["author_kind"] == "staff"):
+                continue
+            if areas and t["area"] and t["area"].lower() not in areas and not t["for_me"] and t["state"] != "approve":
+                continue
+            r, last = t["root"], t["last"]
+            out.append({"id": r["id"], "library_id": lib["id"], "slug": lib["slug"], "flipbook_id": r["flipbook_id"], "page": r.get("page", 0),
+                        "area": t["area"], "topic": t["topic"], "place": t["place"], "text": last["body"][:200],
+                        "who": ", ".join(x for x in (last.get("author_name"), last.get("author_company")) if x),
+                        "audience": r.get("audience"), "status": last.get("status"), "state": t["state"], "for_me": t["for_me"],
+                        "assigned": (t["assigned"] or {}).get("name", ""), "team": r["author_kind"] == "staff", "at": t["last_at"], "new": new})
+    out.sort(key=lambda x: x["at"], reverse=True)
+    return {"items": out[:50], "unread": sum(1 for x in out if x["new"]), "waiting": waiting, "areas": m.get("areas", [])}
 
 
 @api.post("/team/alerts/seen")
@@ -2400,6 +2415,7 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.readlog.delete_many({"sid": sid})
     await db.asks.delete_many({"library_id": lid, "sid": sid})
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
+    await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
 
 
 # The library page is the same for every reader, and on an issue day hundreds open it within
@@ -3057,16 +3073,20 @@ OLD_LEVEL_TITLES = {"SDU team", "Manager", "Partner"}
 AUDIENCES = {"reader": {"firm", "public"}, "staff": {"firm", "managers", "public"}}
 
 
+def member_viewer(m: dict, name: str) -> dict:
+    owner = m.get("role") == "owner"
+    level = "partner" if owner else (m.get("level") if m.get("level") in LEVELS else "staff")
+    return {"kind": "staff", "uid": m["user_id"], "name": name, "level": level, "moderator": owner or bool(m.get("moderator")),
+            "title": m.get("title", ""), "reader_data": sees_reader_data(m)}
+
+
 async def viewer_of(lib: dict, x_reader: Optional[str], authorization: Optional[str]) -> dict:
     claims = read_token(authorization)
     if claims and ws_owner(claims.get("ws", "")) == lib["owner_hash"]:
         m = await db.members.find_one({"workspace_id": claims["ws"], "user_id": claims["uid"]}, {"_id": 0})
         u = await db.users.find_one({"id": claims["uid"]}, {"_id": 0, "name": 1})
         if m and u:
-            owner = m.get("role") == "owner"
-            level = "partner" if owner else (m.get("level") if m.get("level") in LEVELS else "staff")
-            return {"kind": "staff", "uid": claims["uid"], "name": u["name"], "level": level, "moderator": owner or bool(m.get("moderator")),
-                    "title": m.get("title", ""), "reader_data": sees_reader_data(m)}
+            return member_viewer(m, u["name"])
     rd = read_reader(x_reader)
     if rd and rd.get("lib") == lib["id"]:
         sub = await db.subscribers.find_one({"library_id": lib["id"], "id": rd["sid"]}, {"_id": 0, "name": 1, "designation": 1, "industry": 1, "organisation": 1, "show_company": 1})
@@ -3109,7 +3129,7 @@ def reader_key(v: dict) -> str:
 
 
 def comment_view(c: dict, v: dict, badges: Optional[Dict[str, List[str]]] = None) -> dict:
-    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at")}
+    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at", "reel", "about")}
     if c.get("author_kind") == "reader":
         out["author_role"] = c.get("author_role", "")
         out["author_sector"] = c.get("author_sector", "")
@@ -3120,6 +3140,7 @@ def comment_view(c: dict, v: dict, badges: Optional[Dict[str, List[str]]] = None
         out["author_badges"] = (badges or {}).get(c.get("uid", ""), [])
         if out.get("author_title") in OLD_LEVEL_TITLES:
             out["author_title"] = ""  # early comments carried an access level, not the person's designation
+    out["mentions"] = [x["name"] for x in c.get("mentions", [])]
     out["helpful"] = len(c.get("helpful_by", []))
     out["helped"] = v["kind"] in ("staff", "reader") and reader_key(v) in c.get("helpful_by", [])
     out["endorsed_by"] = [e["name"] for e in c.get("endorsed_by", [])]
@@ -3136,17 +3157,17 @@ def viewer_view(v: dict) -> dict:
 
 
 async def comments_lib(slug: str) -> dict:
-    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "items": 1, "owner_hash": 1, "title": 1})
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "items": 1, "owner_hash": 1, "title": 1})
     if not lib:
         raise HTTPException(status_code=404, detail="Library not found")
     return lib
 
 
 @api.get("/public/libraries/{slug}/comments")
-async def comments_list(slug: str, flipbook_id: str, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+async def comments_list(slug: str, flipbook_id: str = "", reel: str = "", x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     lib = await comments_lib(slug)
     v = await viewer_of(lib, x_reader, authorization)
-    rows = await db.comments.find({"library_id": lib["id"], "flipbook_id": flipbook_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    rows = await db.comments.find({"library_id": lib["id"], **({"reel": reel} if reel else {"flipbook_id": flipbook_id, "reel": None})}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     roots = {c["id"]: c for c in rows if not c.get("parent")}
     badges = await staff_badges(lib["id"])
     out = [comment_view(c, v, badges) for c in rows if can_see(c, v, roots.get(c.get("parent")) if c.get("parent") else None)
@@ -3155,37 +3176,47 @@ async def comments_list(slug: str, flipbook_id: str, x_reader: Optional[str] = H
 
 
 class CommentIn(BaseModel):
-    flipbook_id: str = Field(max_length=40)
-    page: int = Field(ge=0, le=5000)
+    flipbook_id: str = Field("", max_length=40)
+    page: int = Field(0, ge=0, le=5000)
+    reel: str = Field("", max_length=60)  # a comment on a Spots video belongs to the video, not to the issue it goes with
+    about: str = Field("", max_length=300)  # the Spots card it was written on
     quote: str = Field("", max_length=600)
     body: str = Field(min_length=1, max_length=2000)
     audience: Literal["firm", "managers", "public"] = "firm"
     parent: str = Field("", max_length=20)
+    mentions: List[str] = Field(default_factory=list, max_length=10)  # keys from /mentions
     feature_ok: bool = False  # the reader agrees SDU may feature the question in an issue, with name and company
 
 
 @api.post("/public/libraries/{slug}/comments")
-async def comment_add(slug: str, body: CommentIn, request: Request, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+async def comment_add(slug: str, body: CommentIn, background: BackgroundTasks, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     lib = await comments_lib(slug)
     v = await viewer_of(lib, x_reader, authorization)
     if v["kind"] == "guest":
         raise HTTPException(status_code=401, detail="reader")
     if v["kind"] == "reader" and not v["own"]:
         raise HTTPException(status_code=403, detail="desk_confirm")
-    if body.flipbook_id not in {i["flipbook_id"] for i in lib.get("items", [])}:
-        raise HTTPException(status_code=404, detail="Not found")
+    fid, reel, about = body.flipbook_id, body.reel, " ".join(body.about.split())
     if v["kind"] == "reader" and await over_limit(f"comment:{v['sid']}", 30, 3600):
         raise HTTPException(status_code=429, detail="Please wait a little before commenting again.")
-    audience, page, quote = body.audience, body.page, " ".join(body.quote.split())
+    audience, page, quote, root = body.audience, body.page, " ".join(body.quote.split()), None
     if body.parent:
         root = await db.comments.find_one({"id": body.parent, "library_id": lib["id"]}, {"_id": 0})
         if not root or root.get("parent") or not can_see(root, v) or root.get("status") != "live":
             raise HTTPException(status_code=404, detail="That conversation isn't available.")
         audience, page, quote = root["audience"], root["page"], ""  # a reply is seen by the same people as the thread
+        fid, reel, about = root["flipbook_id"], root.get("reel"), ""
     elif audience not in AUDIENCES[v["kind"]]:
         raise HTTPException(status_code=400, detail="Please choose who can see this comment.")
+    elif reel:
+        vid = await db.reels.find_one({"id": reel, "lid": lib["id"], "deleted": {"$ne": True}, "hidden": {"$ne": True}}, {"_id": 0, "flipbook_id": 1, "page": 1})
+        if not vid:
+            raise HTTPException(status_code=404, detail="Not found")
+        fid, page, quote, about = vid.get("flipbook_id") or "", vid.get("page") or 0, "", ""
+    elif fid not in {i["flipbook_id"] for i in lib.get("items", [])}:
+        raise HTTPException(status_code=404, detail="Not found")
     status = "pending" if audience == "public" and not (v["kind"] == "staff" and v.get("moderator")) else "live"
-    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": body.flipbook_id, "page": page, "quote": quote,
+    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": fid, "page": page, "reel": reel or None, "about": about, "quote": quote,
            "body": body.body.strip(), "audience": audience, "status": status, "parent": body.parent or None,
            "author_kind": v["kind"], "author_name": v.get("name") or "A reader", "created_at": now_iso(), "endorsed_by": []}
     if v["kind"] == "staff":
@@ -3194,8 +3225,188 @@ async def comment_add(slug: str, body: CommentIn, request: Request, x_reader: Op
         doc.update({"sid": v["sid"], "author_role": v.get("designation", ""), "author_company": v.get("company", ""),
                     "author_sector": v.get("industry", "") if v.get("industry") in personal.INDUSTRIES and v.get("industry") != "Other" else "",
                     "feature_ok": bool(body.feature_ok) and not body.parent})
+    if body.mentions:
+        people = {p["key"]: p for p in await mentionable(lib, v, root, audience)}
+        tagged = {(p.get("uid"), p.get("sid")): {k: p[k] for k in ("name", "uid", "sid") if p.get(k)}
+                  for p in (people.get(k) for k in body.mentions) if p and f"@{p['name']}" in doc["body"]}
+        doc["mentions"] = list(tagged.values())
     await db.comments.insert_one(doc)
+    background.add_task(notify_comment, lib, doc)
     return comment_view(doc, v)
+
+
+# ---------------------------------------------------------------- tagging
+# A colleague can tag any colleague who may see the comment, and the readers already in that
+# conversation. A reader can tag only people already in the conversation, by the name shown
+# there: nobody can look up who else reads the Communique.
+async def workspace_team(ws: str) -> List[dict]:
+    ms = await db.members.find({"workspace_id": ws}, {"_id": 0}).to_list(500)
+    names = {u["id"]: u["name"] async for u in db.users.find({"id": {"$in": [m["user_id"] for m in ms]}}, {"_id": 0, "id": 1, "name": 1})}
+    return [{"m": m, "v": member_viewer(m, names[m["user_id"]])} for m in ms if m["user_id"] in names]
+
+
+async def mentionable(lib: dict, v: dict, root: Optional[dict], audience: str) -> List[dict]:
+    out, seen = [], set()
+    if root:
+        rows = [root] + await db.comments.find({"library_id": lib["id"], "parent": root["id"]}, {"_id": 0}).sort("created_at", 1).to_list(500)
+        for c in rows:
+            who = c.get("uid") or c.get("sid")
+            if is_author(c, v) or who in seen or c.get("status") != "live" or (v["kind"] == "staff" and c["author_kind"] == "staff"):
+                continue
+            seen.add(who)
+            reader = c["author_kind"] == "reader"
+            name = c.get("author_name", "")
+            out.append({"key": f"c:{c['id']}", "name": short_name(name) if reader and root["audience"] == "public" else name,
+                        "title": c.get("author_role", "") if reader else c.get("author_title", ""), "team": not reader,
+                        "uid": c.get("uid"), "sid": c.get("sid")})
+    if v["kind"] == "staff":
+        for p in await workspace_team(lib["owner_hash"][3:]):
+            if p["v"]["uid"] != v["uid"] and (audience != "managers" or LEVELS[p["v"]["level"]] >= 2):
+                out.append({"key": f"s:{p['v']['uid']}", "name": p["v"]["name"], "title": p["v"]["title"], "team": True, "uid": p["v"]["uid"], "sid": None})
+    return [p for p in out if p["name"]]
+
+
+@api.get("/public/libraries/{slug}/mentions")
+async def mentions_list(slug: str, parent: str = "", audience: Literal["firm", "managers", "public"] = "firm",
+                        x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib = await comments_lib(slug)
+    v = await viewer_of(lib, x_reader, authorization)
+    if v["kind"] == "guest" or (v["kind"] == "reader" and not v["own"]):
+        return []
+    root = await db.comments.find_one({"id": parent, "library_id": lib["id"], "parent": None}, {"_id": 0}) if parent else None
+    if parent and (not root or not can_see(root, v)):
+        return []
+    return [{k: p[k] for k in ("key", "name", "title", "team")} for p in await mentionable(lib, v, root, root["audience"] if root else audience)]
+
+
+# ---------------------------------------------------------------- notifications
+# Sent to browsers where the person switched them on: colleagues hear of readers' comments in
+# their areas, team comments, tags and anything given to them; readers hear of SDU's replies.
+class PushIn(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    p256dh: str = Field(pattern=r"^[A-Za-z0-9_=-]{80,100}$")
+    auth: str = Field(pattern=r"^[A-Za-z0-9_=-]{16,40}$")
+
+
+class PushOff(BaseModel):
+    endpoint: str = Field(max_length=1000)
+
+
+async def push_save(body: PushIn, device: dict, person: dict) -> None:
+    """One person per browser and role: whoever switched it on last."""
+    if not push.allowed(body.endpoint):
+        raise HTTPException(status_code=400, detail="This browser can't receive notifications.")
+    await db.push_subs.delete_many({"endpoint": body.endpoint, **device})
+    await db.push_subs.insert_one({"endpoint": body.endpoint, "keys": {"p256dh": body.p256dh, "auth": body.auth}, **device, **person, "created_at": now_iso()})
+    old = await db.push_subs.find({**device, **person}, {"endpoint": 1}).sort("created_at", -1).skip(push.PER_PERSON).to_list(50)
+    if old:
+        await db.push_subs.delete_many({"_id": {"$in": [x["_id"] for x in old]}})
+
+
+async def push_to(q: dict, title: str, body: str, url: str, tag: str) -> int:
+    subs = await db.push_subs.find(q, {"_id": 0}).to_list(200)
+    return await push.send(db, subs, {"title": title, "body": body, "url": url, "tag": tag}, FRONTEND_URL)
+
+
+@api.get("/push/key")
+async def push_key():
+    return {"key": (await push.keys(db))["public"]}
+
+
+@api.post("/team/push")
+async def team_push_on(body: PushIn, background: BackgroundTasks, authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    await push_save(body, {"kind": "team"}, {"ws": m["workspace_id"], "uid": user["id"]})
+    background.add_task(push_to, {"kind": "team", "uid": user["id"], "endpoint": body.endpoint}, "Notifications are on",
+                        "You'll hear on this device when someone comments.", "/", "welcome")
+    return {"on": True}
+
+
+@api.post("/team/push/status")
+async def team_push_status(body: PushOff, authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    return {"on": bool(await db.push_subs.find_one({"kind": "team", "uid": user["id"], "endpoint": body.endpoint}, {"_id": 1}))}
+
+
+@api.post("/team/push/off")
+async def team_push_off(body: PushOff, authorization: Optional[str] = Header(None)):
+    user, m = await caller(authorization)
+    await db.push_subs.delete_many({"kind": "team", "uid": user["id"], "endpoint": body.endpoint})
+    return {"on": False}
+
+
+@api.post("/public/libraries/{slug}/push")
+async def reader_push_on(slug: str, body: PushIn, background: BackgroundTasks, x_reader: Optional[str] = Header(None)):
+    lib, sub = await desk_owner(slug, x_reader)
+    await push_save(body, {"kind": "reader", "library_id": lib["id"]}, {"sid": sub["id"]})
+    background.add_task(push_to, {"kind": "reader", "sid": sub["id"], "endpoint": body.endpoint}, "Notifications are on",
+                        "We'll let you know here when SDU replies to you.", f"/library/{slug}", "welcome")
+    return {"on": True}
+
+
+@api.post("/public/libraries/{slug}/push/status")
+async def reader_push_status(slug: str, body: PushOff, x_reader: Optional[str] = Header(None)):
+    lib, sub = await reader_of(slug, x_reader)
+    return {"on": bool(await db.push_subs.find_one({"kind": "reader", "sid": sub["id"], "endpoint": body.endpoint}, {"_id": 1}))}
+
+
+@api.post("/public/libraries/{slug}/push/off")
+async def reader_push_off(slug: str, body: PushOff, x_reader: Optional[str] = Header(None)):
+    lib, sub = await reader_of(slug, x_reader)
+    await db.push_subs.delete_many({"kind": "reader", "sid": sub["id"], "endpoint": body.endpoint})
+    return {"on": False}
+
+
+async def notify_comment(lib: dict, c: dict, approved: bool = False) -> None:
+    """Tells the people a new comment concerns. A comment waiting for approval goes to the
+    moderators first, and to everyone else once it is approved."""
+    root = await db.comments.find_one({"id": c["parent"]}, {"_id": 0}) if c.get("parent") else c
+    if not root:
+        return
+    reader = c["author_kind"] == "reader"
+    who = c.get("author_name") or "A reader"
+    text = " ".join(c["body"].split())
+    text = text if len(text) <= 140 else text[:139].rstrip() + "…"
+    tagged = {x.get("uid") for x in c.get("mentions", []) if x.get("uid")}
+    owner = (root.get("assigned") or {}).get("uid")
+    book = await db.flipbooks.find_one({"id": c["flipbook_id"]}, {"_id": 0, "toc": 1}) or {}
+    area = (section_at(book.get("toc", []), c.get("page", 0))[0] or "").lower()
+    talking = {root.get("uid")} | {x.get("uid") async for x in db.comments.find({"parent": root["id"], "author_kind": "staff"}, {"_id": 0, "uid": 1})}
+    direct, general = {}, {}
+    for p in await workspace_team(lib["owner_hash"][3:]):
+        m, v = p["m"], p["v"]
+        uid = v["uid"]
+        if uid == c.get("uid") or not can_see(c, v, root) or not can_see(root, v) or (approved and v["moderator"]):
+            continue
+        if c["status"] == "pending":
+            direct[uid] = f"{who}'s comment needs your approval"
+        elif uid in tagged:
+            direct[uid] = f"{who} tagged you"
+        elif uid == owner:
+            direct[uid] = f"{who} replied on a comment you are answering"
+        elif reader:
+            title = f"{who} replied" if c.get("parent") else f"{who} asked SDU a question" if c["audience"] == "firm" else f"{who} commented"
+            general[uid] = (title, {a.lower() for a in m.get("areas", [])})
+        elif not c.get("parent") and c["audience"] != "public":
+            general[uid] = (f"{who} commented for the team", {a.lower() for a in m.get("areas", [])})
+        elif c.get("parent") and uid in talking:
+            direct[uid] = f"{who} replied"
+    match = {u: t for u, (t, areas) in general.items() if not areas or not area or area in areas}
+    if general and not match and not direct:
+        match = {u: t for u, (t, _) in general.items()}  # nobody looks after this area: better everyone than no one
+    url = f"/libraries/{lib['id']}?tab=conversations&c={root['id']}"
+    for uid, title in {**match, **direct}.items():
+        await push_to({"kind": "team", "ws": lib["owner_hash"][3:], "uid": uid}, title, text, url, c["id"])
+    if c["status"] != "live":
+        return
+    sids = {x["sid"]: "tagged you" for x in c.get("mentions", []) if x.get("sid")}
+    if not reader and c.get("parent") and root.get("sid"):
+        sids[root["sid"]] = "replied to your comment"
+    name = short_name(who) if reader else f"{who}, SDU,"
+    page = talk_url(lib["slug"], c)
+    for sid, did in sids.items():
+        if sid != c.get("sid"):
+            await push_to({"kind": "reader", "library_id": lib["id"], "sid": sid}, f"{name} {did}", text, page, c["id"])
 
 
 async def comment_for(slug: str, cid: str, x_reader, authorization) -> tuple:
@@ -3286,16 +3497,129 @@ async def staff_viewer(lid: str, authorization: Optional[str]) -> tuple:
     return lib, v
 
 
+async def places(lib: dict) -> tuple:
+    """Names for where comments were written: issues by id, and videos by id (removed ones too)."""
+    return ({i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])},
+            {r["id"]: r.get("title", "") async for r in db.reels.find({"lid": lib["id"]}, {"_id": 0, "id": 1, "title": 1})})
+
+
+def place_of(c: dict, issues: Dict[str, str], videos: Dict[str, str]) -> str:
+    if c.get("reel"):
+        return f"Video: {videos.get(c['reel'], 'removed')}"
+    return f"{issues.get(c['flipbook_id'], 'Removed issue')}, page {c.get('page', 0) + 1}"
+
+
+def talk_url(slug: str, c: dict) -> str:
+    """Opens the reader's site on the conversation a comment belongs to."""
+    if c.get("reel"):
+        return f"/library/{slug}?view=spots&reel={c['reel']}&talk=1"
+    return f"/library/{slug}?issue={c['flipbook_id']}&page={c.get('page', 0) + 1}&talk=1"
+
+
+def thread_state(root: dict, replies: List[dict], v: dict) -> str:
+    """approve: a moderator has to look at something; waiting: a reader wrote last; answered;
+    done: marked as needing nothing more; team: colleagues talking among themselves."""
+    rows = [root] + replies
+    if v["moderator"] and any(c["status"] == "pending" for c in rows):
+        return "approve"
+    asked = max((c["created_at"] for c in rows if c["author_kind"] == "reader" and c["status"] == "live"), default="")
+    told = max((c["created_at"] for c in rows if c["author_kind"] == "staff" and c["status"] == "live"), default="")
+    if (root.get("closed") or {}).get("at", "") > max(asked, told):
+        return "done"
+    if asked > told:
+        return "waiting"
+    return "team" if root["author_kind"] == "staff" and root["audience"] != "public" else "answered"
+
+
+async def comment_threads(lib: dict, v: dict) -> List[dict]:
+    """Every conversation in a library that this colleague may see, latest first."""
+    rows = await db.comments.find({"library_id": lib["id"]}, {"_id": 0}).sort("created_at", 1).to_list(20000)
+    kids: Dict[str, list] = {}
+    for c in rows:
+        if c.get("parent"):
+            kids.setdefault(c["parent"], []).append(c)
+    issues, videos = await places(lib)
+    tocs = {b["id"]: b.get("toc", []) async for b in db.flipbooks.find({"id": {"$in": list({c["flipbook_id"] for c in rows})}}, {"_id": 0, "id": 1, "toc": 1})}
+    out = []
+    for r in rows:
+        if r.get("parent") or r["status"] == "rejected" or not can_see(r, v):
+            continue
+        replies = [c for c in kids.get(r["id"], []) if c["status"] != "rejected" and can_see(c, v, r)]
+        state = thread_state(r, replies, v)
+        last = (replies or [r])[-1]
+        said = max((c["created_at"] for c in [r] + replies if c.get("uid") == v["uid"]), default="")
+        tagged = any(c["created_at"] > said and any(x.get("uid") == v["uid"] for x in c.get("mentions", [])) for c in [r] + replies)
+        given = (r.get("assigned") or {}).get("uid") == v["uid"]
+        area, topic = section_at(tocs.get(r["flipbook_id"], []), r.get("page", 0))
+        out.append({"root": r, "replies": replies, "state": state, "last": last, "last_at": last["created_at"], "last_mine": is_author(last, v),
+                    "for_me": state != "done" and (tagged or (given and state in ("waiting", "approve"))),
+                    "assigned": r.get("assigned"), "closed": r.get("closed") if state == "done" else None,
+                    "area": area, "topic": r.get("about") or ("" if r.get("reel") else topic), "place": place_of(r, issues, videos), "url": talk_url(lib["slug"], r)})
+    out.sort(key=lambda t: t["last_at"], reverse=True)
+    return out
+
+
+@api.get("/libraries/{lid}/threads")
+async def threads_dashboard(lid: str, authorization: Optional[str] = Header(None)):
+    lib, v = await staff_viewer(lid, authorization)
+    threads = await comment_threads(lib, v)
+    team = [{"uid": p["v"]["uid"], "name": p["v"]["name"], "senior": LEVELS[p["v"]["level"]] >= 2} for p in await workspace_team(lib["owner_hash"][3:])]
+    return {"viewer": viewer_view(v), "me": v["uid"], "team": sorted(team, key=lambda x: x["name"].lower()),
+            "threads": [{"root": comment_view(t["root"], v), "replies": [comment_view(c, v) for c in t["replies"]],
+                         **{k: t[k] for k in ("state", "for_me", "assigned", "closed", "area", "topic", "place", "url", "last_at")}} for t in threads[:500]]}
+
+
+async def staff_thread(lid: str, cid: str, authorization: Optional[str]) -> tuple:
+    lib, v = await staff_viewer(lid, authorization)
+    c = await db.comments.find_one({"id": cid, "library_id": lid, "parent": None}, {"_id": 0})
+    if not c or c["status"] == "rejected" or not can_see(c, v):
+        raise HTTPException(status_code=404, detail="Not found")
+    return lib, v, c
+
+
+class AssignIn(BaseModel):
+    uid: str = Field("", max_length=60)
+
+
+@api.post("/libraries/{lid}/comments/{cid}/assign")
+async def comment_assign(lid: str, cid: str, body: AssignIn, background: BackgroundTasks, authorization: Optional[str] = Header(None)):
+    """Says who is answering. Empty clears it."""
+    lib, v, c = await staff_thread(lid, cid, authorization)
+    val = None
+    if body.uid:
+        p = next((x["v"] for x in await workspace_team(lib["owner_hash"][3:]) if x["v"]["uid"] == body.uid), None)
+        if not p or not can_see(c, p):
+            raise HTTPException(status_code=400, detail="That colleague can't see this comment.")
+        val = {"uid": p["uid"], "name": p["name"], "by": v["name"], "at": now_iso()}
+        if p["uid"] != v["uid"]:
+            background.add_task(push_to, {"kind": "team", "ws": lib["owner_hash"][3:], "uid": p["uid"]}, f"{v['name']} asked you to answer a comment",
+                                " ".join(c["body"].split())[:140], f"/libraries/{lid}?tab=conversations&c={cid}", cid)
+    await db.comments.update_one({"id": cid}, {"$set": {"assigned": val}})
+    return {"assigned": val}
+
+
+class DoneIn(BaseModel):
+    done: bool = True
+
+
+@api.post("/libraries/{lid}/comments/{cid}/done")
+async def comment_done(lid: str, cid: str, body: DoneIn, authorization: Optional[str] = Header(None)):
+    """Nothing more to say here, e.g. a thank you. A new message from a reader opens it again."""
+    lib, v, c = await staff_thread(lid, cid, authorization)
+    await db.comments.update_one({"id": cid}, {"$set": {"closed": {"by": v["name"], "at": now_iso()} if body.done else None}})
+    return {"ok": True}
+
+
 @api.get("/libraries/{lid}/comments")
 async def comments_dashboard(lid: str, authorization: Optional[str] = Header(None)):
     """For the SDU team: public comments waiting for approval (moderators), and what readers
     shared with the firm, newest first."""
     lib, v = await staff_viewer(lid, authorization)
-    labels = {i["flipbook_id"]: issue_name(i) for i in lib.get("items", [])}
+    issues, videos = await places(lib)
     rows = await db.comments.find({"library_id": lid, "$or": [{"status": "pending"}, {"author_kind": "reader", "audience": "firm", "parent": None}]}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    pending = [{**comment_view(c, v), "label": labels.get(c["flipbook_id"], "")} for c in rows if c["status"] == "pending"] if v["moderator"] else []
-    shared = [{**comment_view(c, v), "label": labels.get(c["flipbook_id"], "")} for c in rows if c["status"] == "live"]
-    replied = {c["parent"] async for c in db.comments.find({"library_id": lid, "author_kind": "staff", "parent": {"$in": [x["id"] for x in shared]}}, {"_id": 0, "parent": 1})}
+    pending = [{**comment_view(c, v), "label": place_of(c, issues, videos)} for c in rows if c["status"] == "pending"] if v["moderator"] else []
+    shared = [{**comment_view(c, v), "label": place_of(c, issues, videos)} for c in rows if c["status"] == "live"]
+    replied = {t["root"]["id"] for t in await comment_threads(lib, v) if t["state"] in ("answered", "done")}
     for x in shared:
         x["answered"] = x["id"] in replied
     # every reader who spoke up, with who they are: a warm lead for a partner to follow up
@@ -3303,16 +3627,15 @@ async def comments_dashboard(lid: str, authorization: Optional[str] = Header(Non
     subs = {s["id"]: s async for s in db.subscribers.find({"library_id": lid, "id": {"$in": list({c["sid"] for c in roots})}},
                                                           {"_id": 0, "id": 1, "name": 1, "email": 1, "organisation": 1, "designation": 1, "industry": 1})}
     tocs = {f["id"]: personal.page_topics(f.get("toc") or []) async for f in db.flipbooks.find({"id": {"$in": list({c["flipbook_id"] for c in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
-    answered = {c["parent"] async for c in db.comments.find({"library_id": lid, "author_kind": "staff", "parent": {"$in": [c["id"] for c in roots]}}, {"_id": 0, "parent": 1})}
     leads = []
     for c in (roots if v.get("reader_data") else []):  # who readers are: owner and managers only
         s = subs.get(c["sid"], {})
         topic = tocs.get(c["flipbook_id"], {}).get(c["page"]) or next(iter(personal.topics_in(c.get("quote", "") + " " + c["body"])), "")
-        leads.append({"id": c["id"], "body": c["body"], "quote": c.get("quote", ""), "audience": c["audience"], "status": c["status"],
-                      "flipbook_id": c["flipbook_id"], "page": c["page"], "label": labels.get(c["flipbook_id"], ""), "created_at": c["created_at"],
+        leads.append({"id": c["id"], "reel": c.get("reel"), "body": c["body"], "quote": c.get("quote", ""), "audience": c["audience"], "status": c["status"],
+                      "flipbook_id": c["flipbook_id"], "page": c["page"], "label": place_of(c, issues, videos), "url": talk_url(lib["slug"], c), "created_at": c["created_at"],
                       "topic": topic, "name": s.get("name", c.get("author_name", "")), "email": s.get("email", ""), "organisation": s.get("organisation", ""),
                       "designation": s.get("designation", ""), "industry": s.get("industry", ""), "feature_ok": bool(c.get("feature_ok")),
-                      "answered": c["id"] in answered, "helpful": len(c.get("helpful_by", [])), "followed_up": c.get("followed_up")})
+                      "answered": c["id"] in replied, "helpful": len(c.get("helpful_by", [])), "followed_up": c.get("followed_up")})
     stats = await staff_stats(lid)
     badges = await staff_badges(lid)
     leaders = sorted(({**x, "badges": badges.get(x["uid"], [])} for x in stats.values()), key=lambda x: (-x["helpful"], -x["answers"], -x["endorsed"]))
@@ -3339,7 +3662,7 @@ class ModerateIn(BaseModel):
 
 
 @api.post("/libraries/{lid}/comments/{cid}/moderate")
-async def comment_moderate(lid: str, cid: str, body: ModerateIn, authorization: Optional[str] = Header(None)):
+async def comment_moderate(lid: str, cid: str, body: ModerateIn, background: BackgroundTasks, authorization: Optional[str] = Header(None)):
     lib, v = await staff_viewer(lid, authorization)
     if not v["moderator"]:
         raise HTTPException(status_code=403, detail="Only moderators can approve comments.")
@@ -3347,6 +3670,8 @@ async def comment_moderate(lid: str, cid: str, body: ModerateIn, authorization: 
                                        {"$set": {"status": "live" if body.action == "approve" else "rejected", "moderated_by": v["name"], "moderated_at": now_iso()}})
     if not res.matched_count:
         raise HTTPException(status_code=404, detail="This comment was already handled.")
+    if body.action == "approve":
+        background.add_task(notify_comment, lib, await db.comments.find_one({"id": cid}, {"_id": 0}), True)
     return {"ok": True}
 
 
@@ -3837,13 +4162,17 @@ async def brief_inputs(lib: dict) -> dict:
         x["answered"] = x["answered"] and a.get("covered") is not False
         x["last"] = max(x["last"], a.get("created_at", ""))
     questions = sorted(asked.values(), key=lambda q: (q["answered"], -q["times"], q["last"]))[:25]
+    _, videos = await places({"id": lid})
     roots = await db.comments.find({"library_id": lid, "author_kind": "reader", "parent": None, "created_at": {"$gte": since},
-                                    "status": {"$in": ["live", "pending"]}}, {"_id": 0, "id": 1, "flipbook_id": 1, "page": 1, "body": 1, "created_at": 1}).sort("created_at", -1).to_list(200)
+                                    "status": {"$in": ["live", "pending"]}}, {"_id": 0, "id": 1, "flipbook_id": 1, "page": 1, "reel": 1, "about": 1, "body": 1, "created_at": 1}).sort("created_at", -1).to_list(200)
     answered = {c["parent"] async for c in db.comments.find({"parent": {"$in": [r["id"] for r in roots]}, "author_kind": "staff"}, {"_id": 0, "parent": 1})}
     tocs = {b["id"]: b.get("toc", []) async for b in db.flipbooks.find({"id": {"$in": list({r["flipbook_id"] for r in roots} | {pub} if pub else {r["flipbook_id"] for r in roots})}}, {"_id": 0, "id": 1, "toc": 1})}
     comments, areas = [], {}
     for r in roots:
         sec, title = section_at(tocs.get(r["flipbook_id"], []), r.get("page", 0))
+        if r.get("reel"):
+            sec, title = "Spots videos", videos.get(r["reel"], "")
+        title = r.get("about") or title
         areas[sec or "Other"] = areas.get(sec or "Other", 0) + 1
         comments.append({"area": sec, "topic": title, "text": r["body"][:240], "answered": r["id"] in answered, "at": r["created_at"]})
     read_most = []
@@ -4790,6 +5119,8 @@ async def startup():
     await db.desk.create_index("id", unique=True)
     await db.comments.create_index([("library_id", 1), ("flipbook_id", 1), ("created_at", 1)])
     await db.comments.create_index("id", unique=True)
+    await db.push_subs.create_index([("kind", 1), ("uid", 1)])
+    await db.push_subs.create_index([("kind", 1), ("sid", 1)])
     await db.handoffs.create_index("jti", unique=True)
     await db.handoffs.create_index("at", expireAfterSeconds=7200)
     await db.hits.create_index("at", expireAfterSeconds=90000)

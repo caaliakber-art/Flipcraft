@@ -1,0 +1,11 @@
+{
+  "name": "SDU Monthly Communique team",
+  "short_name": "Communique",
+  "id": "/team",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B0F17",
+  "theme_color": "#0B0F17",
+  "icons": [{ "src": "/notify-192.png", "sizes": "192x192", "type": "image/png" }]
+}
