@@ -6,7 +6,7 @@ import { TeamNotify } from "./Notify";
 
 const ago = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 
-const STATE = { approve: "to approve", waiting: "waiting for a reply" };
+const STATE = { approve: "to approve", waiting: "waiting for a reply", answered: "answered", done: "done" };
 
 /* For owners: a milestone, or someone asking for credentials, a conversation or a login. */
 function News({ rows }) {
@@ -77,7 +77,7 @@ export function TeamAlerts({ me, onWaiting }) {
           </div>
           {pick ? (
             <div className="space-y-2">
-              <p className="text-xs text-slate-400">Pick the areas you look after. You'll see readers' comments on those pages until a colleague replies. Anything given to you or tagging you always shows.</p>
+              <p className="text-xs text-slate-400">Pick the areas you look after. You'll see readers' comments on those pages. Anything given to you or tagging you always shows.</p>
               <div className="flex flex-wrap gap-1.5">
                 {pick.all.map((a) => {
                   const on = pick.mine.includes(a);
@@ -87,11 +87,11 @@ export function TeamAlerts({ me, onWaiting }) {
               </div>
               <button onClick={() => save(pick.mine)} className="h-8 px-3 rounded-md bg-blue-500 text-white text-xs" data-testid="team-areas-save">Save</button>
             </div>
-          ) : !d.items.length ? <p className="text-sm text-slate-400 py-2">Nothing waiting. Comments in your areas show here until someone replies.</p> : (
+          ) : !d.items.length ? <p className="text-sm text-slate-400 py-2">No comments yet. Readers' comments in your areas show here.</p> : (
             <ul className="max-h-[60vh] overflow-y-auto divide-y divide-white/5">
               {d.items.map((x) => (
                 <li key={x.id}>
-                  <a href={`/libraries/${x.library_id}?tab=conversations&c=${x.id}`} className="block py-2 px-1 rounded hover:bg-white/5">
+                  <a href={`/libraries/${x.library_id}?tab=conversations&c=${x.id}`} className={`block py-2 px-1 rounded hover:bg-white/5 ${x.past ? "opacity-60" : ""}`}>
                     <span className="flex items-center gap-2 text-xs text-slate-400">
                       {x.new && <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />}
                       <span className="truncate">{[x.place, x.topic || x.area].filter(Boolean).join(" · ")}</span>

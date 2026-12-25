@@ -64,7 +64,9 @@ def test_waiting_reopens_when_the_reader_writes_again(world):
     assert w.threads(w.owner)[q["id"]]["state"] == "waiting"
     d = f"/api/libraries/L1/comments/{q['id']}/done"
     assert w.c.post(d, headers=w.owner, json={}).status_code == 200
-    assert w.threads(w.owner)[q["id"]]["state"] == "done" and w.c.get("/api/team/alerts", headers=w.owner).json()["items"] == []
+    assert w.threads(w.owner)[q["id"]]["state"] == "done"
+    al = w.c.get("/api/team/alerts", headers=w.owner).json()  # dealt with, so it stays in sight but nothing waits
+    assert [(x["id"], x["state"], x["past"], x["new"]) for x in al["items"]] == [(q["id"], "done", True, False)] and al["unread"] == 0 and al["waiting"] == {}
     w.post(w.arjun, "One more thing", parent=q["id"])
     assert w.threads(w.owner)[q["id"]]["state"] == "waiting"
     assert w.c.post(d, headers=w.arjun, json={}).status_code == 404
@@ -306,3 +308,48 @@ def test_owner_finds_a_colleague_who_already_reads(world):
     assert w.c.delete(f"/api/team/{uid}", headers=w.owner).status_code == 200
     assert signin().status_code == 401 and w.c.get("/api/team", headers=bela).status_code == 401
     assert w.run(w.db.subscribers.find_one({"id": "s2"}))
+
+
+def test_someone_who_answers_comments_cannot_touch_issues(world):
+    w = world
+    r = w.c.post("/api/team", headers=w.owner, json={"name": "Bela Nair", "email": "b@example.com", "comments_only": True}).json()
+    got = w.c.post("/api/auth/login", json={"email": "b@example.com", "password": r["password"]}).json()
+    bela = {"Authorization": f"Bearer {got['token']}"}
+    assert got["comments_only"] and got["library"]["slug"] == "c"
+    # the comments, the bell and replying as SDU
+    q = w.post(w.arjun, "Rent TDS?")
+    assert [t["root"]["id"] for t in w.c.get("/api/libraries/L1/threads", headers=bela).json()["threads"]] == [q["id"]]
+    assert w.c.get("/api/team/alerts", headers=bela).status_code == 200
+    assert w.post(bela, "Yes, at two per cent.", parent=q["id"])["author_kind"] == "staff"
+    # every request that works on an issue
+    calls = [(m, rt.path) for rt in w.server.app.router.routes for m in getattr(rt, "methods", None) or [] if any(
+        d.call in (w.server.require_owner, w.server.require_manager) for d in getattr(getattr(rt, "dependant", None), "dependencies", []))]
+    assert len(calls) > 30
+    for m, path in calls:
+        assert w.c.request(m, path.replace("{lid}", "L1").replace("{fid}", "F12").replace("{sid}", "s1").replace("{rid}", "v1"), headers=bela).status_code == 403, (m, path)
+    w.run(w.server.db.flipbooks.update_many({"title": {"$exists": False}}, {"$set": {"title": "Communique"}}))
+    # the owner can widen it, and a team member added on the Team page is not limited
+    assert w.c.get("/api/libraries/L1", headers=w.gita).status_code == 200
+    assert w.c.put(f"/api/team/{r['user_id']}", headers=bela, json={"comments_only": False}).status_code == 403
+    assert w.c.put(f"/api/team/{r['user_id']}", headers=w.owner, json={"comments_only": False, "level": "staff"}).status_code == 200
+    assert w.c.get("/api/libraries/L1", headers=bela).status_code == 200
+
+
+def test_the_same_words_twice_on_a_page_are_told_apart(world):
+    w = world
+    a = w.post(w.owner, "Here", quote="the rent", spot=41, audience="public")
+    assert (a["quote"], a["spot"]) == ("the rent", 41)
+    d = w.c.post("/api/public/libraries/c/desk", headers=w.arjun, json={"kind": "highlight", "flipbook_id": "F12", "page": 1, "quote": "the rent", "spot": 41}).json()
+    assert d["spot"] == 41
+
+
+def test_the_bell_keeps_answered_questions_below_waiting_ones(world):
+    w = world
+    old = w.post(w.arjun, "Does this affect accounting?")
+    w.post(w.gita, "Yes, from April.", parent=old["id"])
+    new = w.post(w.arjun, "And the audit report?")
+    w.post(w.arjun, "Thanks", parent=old["id"])  # the reader wrote again, so it waits again
+    bell = lambda: [(x["id"], x["state"], x["text"]) for x in w.c.get("/api/team/alerts", headers=w.owner).json()["items"]]
+    assert bell() == [(old["id"], "waiting", "Thanks"), (new["id"], "waiting", "And the audit report?")]
+    w.post(w.gita, "Glad to help.", parent=old["id"])
+    assert bell() == [(new["id"], "waiting", "And the audit report?"), (old["id"], "answered", "Does this affect accounting?")]

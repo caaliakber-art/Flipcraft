@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Checkbox } from "../components/ui/checkbox";
-import { api, errMsg } from "../lib/api";
+import { afterLogin, api, errMsg } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 const Field = ({ label, children }) => (

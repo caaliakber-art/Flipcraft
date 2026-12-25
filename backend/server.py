@@ -142,7 +142,15 @@ async def member_of(authorization: Optional[str]) -> tuple:
     m = await db.members.find_one({"workspace_id": claims["ws"], "user_id": claims["uid"]}, {"_id": 0})
     if not m:
         raise HTTPException(status_code=401, detail="Please sign in again")
+    issues_only(m)
     return claims, m
+
+
+def issues_only(m: dict) -> None:
+    """Someone who responds for SDU answers comments; the issues themselves are for the team
+    that makes them. Every request that reads or changes an issue in the dashboard passes here."""
+    if m.get("comments_only") and m.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Your access is for answering comments. Ask the owner if you need to work on issues.")
 
 
 async def require_owner(authorization: Optional[str] = Header(None)) -> str:
@@ -260,9 +268,12 @@ class LoginIn(BaseModel):
 
 async def account_view(user: dict, ws: dict) -> dict:
     plan = PLANS.get(ws.get("plan", "free"), PLANS["free"])
-    m = await db.members.find_one({"workspace_id": ws["id"], "user_id": user["id"]}, {"_id": 0, "role": 1})
+    m = await db.members.find_one({"workspace_id": ws["id"], "user_id": user["id"]}, {"_id": 0, "role": 1, "comments_only": 1}) or {}
+    only = bool(m.get("comments_only")) and m.get("role") != "owner"
+    lib = await db.libraries.find_one({"owner_hash": ws_owner(ws["id"]), "is_deleted": False}, {"_id": 0, "id": 1, "slug": 1, "title": 1}) if only else None
     return {
-        "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": (m or {}).get("role", "member"),
+        "comments_only": only, "library": lib,  # all that someone who only answers comments can open
+        "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": m.get("role", "member"),
                  "is_admin": user["email"] in DEMO_ACCOUNTS, "must_change": bool(user.get("must_change"))},
         "workspace": {"id": ws["id"], "name": ws["name"], "slug": ws["slug"], "plan": ws.get("plan", "free"), "plan_label": plan["label"], "limits": plan},
     }
@@ -693,6 +704,7 @@ def temp_password() -> str:
 class MemberIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     email: str = Field(max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    comments_only: bool = False  # responds for SDU: answers comments, but can't open or edit issues
 
 
 @api.get("/team")
@@ -702,7 +714,7 @@ async def team_list(authorization: Optional[str] = Header(None)):
     async for x in db.members.find({"workspace_id": m["workspace_id"]}, {"_id": 0}):
         u = await db.users.find_one({"id": x["user_id"]}, {"_id": 0, "id": 1, "name": 1, "email": 1})
         if u:
-            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"), "title": x.get("title", ""),
+            rows.append({"user_id": u["id"], "name": u["name"], "email": u["email"], "role": x.get("role", "member"), "created_at": x.get("created_at"), "title": x.get("title", ""), "comments_only": bool(x.get("comments_only")) and x.get("role") != "owner",
                          "level": "partner" if x.get("role") == "owner" else x.get("level", "staff"), "moderator": x.get("role") == "owner" or bool(x.get("moderator"))})
     return {"members": rows, "can_manage": m.get("role") == "owner", "me": user["id"]}
 
@@ -719,7 +731,7 @@ async def team_add(body: MemberIn, authorization: Optional[str] = Header(None)):
     uid = uuid.uuid4().hex
     await db.users.insert_one({"id": uid, "name": body.name.strip(), "email": email, "password_hash": bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(),
                                "terms_version": TERMS_VERSION, "created_at": now_iso(), "added_by": user["id"], "must_change": True})
-    await db.members.insert_one({"workspace_id": m["workspace_id"], "user_id": uid, "role": "member", "created_at": now_iso()})
+    await db.members.insert_one({"workspace_id": m["workspace_id"], "user_id": uid, "role": "member", "created_at": now_iso(), **({"comments_only": True} if body.comments_only else {})})
     return {"user_id": uid, "email": email, "password": pw}
 
 
@@ -755,6 +767,7 @@ class MemberRoleIn(BaseModel):
     level: Optional[Literal["staff", "manager", "partner"]] = None
     moderator: Optional[bool] = None
     title: Optional[str] = Field(None, max_length=60)
+    comments_only: Optional[bool] = None
     owner: Optional[bool] = None  # a second owner, so the workspace never rests on one login
 
 
@@ -780,7 +793,12 @@ async def team_role(uid: str, body: MemberRoleIn, authorization: Optional[str] =
     if not mem:
         raise HTTPException(status_code=404, detail="Member not found")
     upd = {} if mem.get("role") == "owner" else {k: v for k, v in (("level", body.level), ("moderator", body.moderator)) if v is not None}
+    if body.comments_only is not None and mem.get("role") != "owner":
+        upd["comments_only"] = body.comments_only
+        if body.comments_only:
+            upd["level"] = "staff"  # readers' details are for managers
     if body.owner is not None and uid != user["id"]:
+        upd["comments_only"] = False
         upd["role"] = "owner" if body.owner else "member"
         if not body.owner:
             upd["level"] = "partner"
@@ -1659,7 +1677,8 @@ async def team_set_areas(uid: str, body: AreasIn, authorization: Optional[str] =
 @api.get("/team/alerts")
 async def team_alerts(authorization: Optional[str] = Header(None)):
     """What waits for a colleague: comments to approve, readers without an answer, and team
-    comments they haven't seen. Nothing drops off with age, only once it is dealt with."""
+    comments they haven't seen. Nothing that waits drops off with age. Readers' comments that were
+    dealt with stay below, marked so and never as new, for a colleague to see that it happened."""
     user, m = await caller(authorization)
     v = member_viewer(m, user["name"])
     areas = {a.lower() for a in m.get("areas", [])}
@@ -1672,19 +1691,21 @@ async def team_alerts(authorization: Optional[str] = Header(None)):
             todo = t["state"] in ("approve", "waiting") or t["for_me"]
             if todo:
                 waiting[lib["id"]] = waiting.get(lib["id"], 0) + 1
-            if not todo and not (new and t["root"]["author_kind"] == "staff"):
+            past = not todo and t["root"]["author_kind"] == "reader"
+            if not todo and not past and not new:
                 continue
             if areas and t["area"] and t["area"].lower() not in areas and not t["for_me"] and t["state"] != "approve":
                 continue
-            r, last = t["root"], t["last"]
+            r, last = t["root"], t["root"] if past else t["last"]
             out.append({"id": r["id"], "library_id": lib["id"], "slug": lib["slug"], "flipbook_id": r["flipbook_id"], "page": r.get("page", 0), "reel": r.get("reel"),
                         "area": t["area"], "topic": t["topic"], "place": t["place"], "text": last["body"][:200],
                         "who": ", ".join(x for x in (last.get("author_name"), last.get("author_company")) if x),
                         "audience": r.get("audience"), "status": last.get("status"), "state": t["state"], "for_me": t["for_me"],
-                        "assigned": (t["assigned"] or {}).get("name", ""), "team": r["author_kind"] == "staff", "at": t["last_at"], "new": new})
+                        "assigned": (t["assigned"] or {}).get("name", ""), "team": r["author_kind"] == "staff", "at": t["last_at"], "past": past, "new": new and not past})
     out.sort(key=lambda x: x["at"], reverse=True)
+    out = [x for x in out if not x["past"]][:50] + [x for x in out if x["past"]][:20]
     news = await notices_for(user, m, seen)
-    return {"items": out[:50], "news": news, "unread": sum(1 for x in out + news if x["new"]), "waiting": waiting, "areas": m.get("areas", []),
+    return {"items": out, "news": news, "unread": sum(1 for x in out + news if x["new"]), "waiting": waiting, "areas": m.get("areas", []),
             "owner": m.get("role") == "owner"}
 
 
@@ -2946,12 +2967,13 @@ async def desk_owner(slug: str, token: Optional[str]) -> tuple:
 
 
 def desk_view(d: dict) -> dict:
-    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "quote", "q", "a", "act", "sources", "created_at", "updated_at") if d.get(k) is not None}
+    return {k: d.get(k) for k in ("id", "kind", "flipbook_id", "page", "title", "note", "quote", "spot", "q", "a", "act", "sources", "created_at", "updated_at") if d.get(k) is not None}
 
 
 class DeskIn(BaseModel):
     kind: Literal["page", "note", "answer", "highlight", "card"]
     quote: str = Field("", max_length=600)
+    spot: Optional[int] = Field(None, ge=0, le=6000)  # the quote's first word on the page, as the same words may come twice
     flipbook_id: str = Field("", max_length=40)
     page: Optional[int] = Field(None, ge=0, le=5000)
     title: str = Field("", max_length=300)
@@ -3003,7 +3025,7 @@ async def desk_add(slug: str, body: DeskIn, x_reader: Optional[str] = Header(Non
     if body.kind in ("page", "note", "highlight"):
         doc.update({"flipbook_id": body.flipbook_id, "page": body.page, "title": body.title.strip()})
         if quote:
-            doc["quote"] = quote
+            doc.update({"quote": quote, "spot": body.spot})
     if body.kind == "note":
         doc["note"] = body.note.strip()
     if body.kind == "card":
@@ -3179,7 +3201,7 @@ def reader_key(v: dict) -> str:
 
 
 def comment_view(c: dict, v: dict, badges: Optional[Dict[str, List[str]]] = None) -> dict:
-    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at", "reel", "about")}
+    out = {k: c.get(k) for k in ("id", "flipbook_id", "page", "quote", "spot", "body", "audience", "status", "parent", "author_name", "author_kind", "author_title", "created_at", "reel", "about")}
     if c.get("author_kind") == "reader":
         out["author_role"] = c.get("author_role", "")
         out["author_sector"] = c.get("author_sector", "")
@@ -3232,6 +3254,7 @@ class CommentIn(BaseModel):
     reel: str = Field("", max_length=60)  # a comment on a Spots video belongs to the video, not to the issue it goes with
     about: str = Field("", max_length=300)  # the Spots card it was written on
     quote: str = Field("", max_length=600)
+    spot: Optional[int] = Field(None, ge=0, le=6000)  # the quote's first word on the page, as the same words may come twice
     body: str = Field(min_length=1, max_length=2000)
     audience: Literal["firm", "managers", "public", "mine"] = "firm"
     internal: bool = False  # a colleague's reply that stays inside SDU
@@ -3270,7 +3293,7 @@ async def comment_add(slug: str, body: CommentIn, background: BackgroundTasks, x
     # only a conversation a reader can see needs telling apart; the others are SDU's own already
     internal = bool(body.internal and root and v["kind"] == "staff" and (root["author_kind"] == "reader" or root["audience"] == "public"))
     status = "pending" if audience == "public" and not internal and not (v["kind"] == "staff" and v.get("moderator")) else "live"
-    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": fid, "page": page, "reel": reel or None, "about": about, "quote": quote,
+    doc = {"id": uuid.uuid4().hex[:12], "library_id": lib["id"], "flipbook_id": fid, "page": page, "reel": reel or None, "about": about, "quote": quote, "spot": body.spot if quote else None,
            "body": body.body.strip(), "audience": audience, "status": status, "parent": body.parent or None,
            "author_kind": v["kind"], "author_name": v.get("name") or "A reader", "created_at": now_iso(), "endorsed_by": [], **({"internal": True} if internal else {})}
     if v["kind"] == "staff":

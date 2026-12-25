@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { api, copyText, errMsg } from "../lib/api";
 
 // Access to internal comments, separate from anyone's job title.
-const LEVELS = [["staff", "Team member"], ["manager", "Manager"], ["partner", "Senior leadership"]];
+const LEVELS = [["comments", "Answers comments only"], ["staff", "Team member"], ["manager", "Manager"], ["partner", "Senior leadership"]];
 
 /* A designation typed once and saved when the field is left. */
 function TitleField({ m, onSave }) {
@@ -117,13 +117,13 @@ export function Team({ account }) {
               </div>
               {t.can_manage || m.user_id === t.me ? <TitleField m={m} onSave={(v) => setTitle(m, v)} /> : m.title ? <span className="text-xs text-slate-300">{m.title}</span> : null}
               {m.role === "owner" ? <span className="text-xs text-slate-500">Full access, moderator</span> : t.can_manage ? <>
-                <select value={m.level} onChange={(e) => setRole(m, { level: e.target.value })} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs" aria-label={`${m.name}'s level`} data-testid={`level-${m.email}`}>
+                <select value={m.comments_only ? "comments" : m.level} onChange={(e) => setRole(m, e.target.value === "comments" ? { comments_only: true, level: "staff" } : { level: e.target.value, comments_only: false })} className="h-9 rounded-md bg-black/30 border border-white/10 px-2 text-xs" aria-label={`${m.name}'s level`} data-testid={`level-${m.email}`}>
                   {LEVELS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
                 </select>
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Moderators approve reader comments before everyone can see them">
                   <input type="checkbox" checked={!!m.moderator} onChange={(e) => setRole(m, { moderator: e.target.checked })} data-testid={`mod-${m.email}`} />Moderator
                 </label>
-              </> : <span className="text-xs text-slate-500">{LEVELS.find(([k]) => k === m.level)?.[1]}{m.moderator ? ", moderator" : ""}</span>}
+              </> : <span className="text-xs text-slate-500">{LEVELS.find(([k]) => k === (m.comments_only ? "comments" : m.level))?.[1]}{m.moderator ? ", moderator" : ""}</span>}
               {t.can_manage && m.user_id !== t.me && (
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer" title="Owners add and remove people, reset passwords and download backups. Have at least two.">
                   <input type="checkbox" checked={m.role === "owner"} onChange={(e) => { if (window.confirm(e.target.checked ? `Make ${m.name} an owner? They will be able to add and remove people and download backups.` : `Make ${m.name} a regular member again?`)) setRole(m, { owner: e.target.checked, role: e.target.checked ? "owner" : "member" }); }} data-testid={`owner-${m.email}`} />Owner
@@ -144,7 +144,7 @@ export function Team({ account }) {
           )}
         </div>
       )}
-      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate and only decides which team comments they see: comments for "Managers and above" are hidden from team members. Moderators approve reader comments before every reader sees them. Keep at least two owners, so the workspace never depends on one login.</p>}
+      {t?.can_manage && <p className="text-xs text-slate-500">People you add share this workspace: its libraries, flipbooks and brand. Nobody else can create a FlipCraft account; others can only request access. The designation is shown beside a person's comments, for example "SDU, Director". The access level is separate. Someone who answers comments only can reply as SDU but can't open or change an issue. Team members also work on the issues. Managers and senior leadership also see readers' details and comments for "Managers and above". Moderators approve reader comments before every reader sees them. Keep at least two owners, so the workspace never depends on one login.</p>}
       {requests && requests.length > 0 && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-2" id="access-requests" data-testid="access-requests">
           <p className="text-sm font-medium text-amber-200">Access requests</p>
