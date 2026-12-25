@@ -1932,12 +1932,54 @@ function VideoSpot({ slug, x, active, muted, wide, onOpen, onProgress, onBlocked
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted]);
   const toggle = () => { const el = ref.current; if (!el) return; if (onWake()) { el.muted = false; if (el.paused) { el.play().catch(() => {}); setPaused(false); } return; } if (el.paused) { el.play().catch(() => {}); setPaused(false); } else { el.pause(); setPaused(true); } };
+  const clipEl = (cls, style) => (
+    <video ref={ref} src={fileUrl(v.video)} poster={v.poster ? fileUrl(v.poster) : undefined} muted={muted} loop playsInline preload={active ? "auto" : "metadata"}
+      onTimeUpdate={(e) => { const d = e.currentTarget.duration || v.duration || 1; setT(e.currentTarget.currentTime / d); onProgress?.(e.currentTarget.currentTime / d); }}
+      onClick={toggle} className={`absolute ${cls} ${upright ? "object-cover" : "object-contain"}`} style={style} />
+  );
+  const pausedMark = paused && <span aria-hidden="true" className="absolute inset-0 grid place-items-center pointer-events-none"><span className="w-16 h-16 rounded-full bg-black/45 grid place-items-center"><Play className="w-7 h-7 text-white ml-1" fill="currentColor" /></span></span>;
+  if (!wide) {
+    // Phone: edge to edge between the top of the screen and the tab bar. The reels carry their own
+    // logo, titles and captions, so nothing is written over them: our title has its own line below,
+    // and the picture is only trimmed by the little (2% top, 6% foot, 2.5% a side) that never holds words.
+    const r = v.width && v.height ? v.width / v.height : 9 / 16;
+    const w = `min(max(100cqw, 100cqh * ${r}), 105cqw, 100cqh * ${r} / 0.92)`;
+    const spare = `(100cqh - (${w}) / ${r})`;
+    const fit = upright ? { width: `calc(${w})`, height: `calc((${w}) / ${r})`, maxWidth: "none", left: `calc((100cqw - ${w}) / 2)`, top: `max(${spare} * 0.25, ${spare} * 0.5)` } : undefined;
+    const page = it ? `${issueName(it)}${v.page ? `, page ${v.page + 1}` : ""}` : "";
+    return (
+      <div className="h-full relative overflow-hidden flex flex-col bg-[#071120] md:rounded-[24px]" data-testid="spot-video">
+        {v.poster && <img src={fileUrl(v.poster)} alt="" aria-hidden="true" className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-[0.55] pointer-events-none" />}
+        <div className="relative flex-1 min-h-0 overflow-hidden" style={{ containerType: "size" }} data-testid="video-stage">
+          {clipEl("inset-0 w-full h-full", fit)}
+          {pausedMark}
+        </div>
+        <div className="relative shrink-0 h-10 bg-[#0b1828]" data-testid="video-line">
+          <span aria-hidden="true" className="absolute left-0 top-0 h-[2px] bg-white/80" style={{ width: `${t * 100}%` }} />
+          <div className="h-full pl-4 pr-3 flex items-center gap-3">
+            <button onClick={() => setFull(true)} aria-expanded={full} className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left text-[14.5px]" data-testid="video-caption">
+              <span className="truncate font-medium text-white">{v.title}</span>
+              {v.caption && <span className="shrink-0 text-white/60">more</span>}
+            </button>
+            {it && <button onClick={() => onOpen(it, v.page || 0)} aria-label={`Read ${page}`} className="shrink-0 h-full text-[13.5px] font-medium text-[color:var(--mist)] flex items-center gap-0.5" data-testid="video-read">{page}<ChevronRight className="w-4 h-4" /></button>}
+          </div>
+        </div>
+        {full && (
+          // everything about the video, over its lower part; a tap folds it away
+          <button onClick={() => setFull(false)} className="absolute inset-x-0 bottom-0 z-20 max-h-[60%] overflow-y-auto lib-scroll px-4 pt-4 pb-4 text-left bg-[#0b1828] border-t border-white/10 lib-fade" style={{ touchAction: "pan-y" }} data-testid="video-about">
+            <Signal kind={sig.reels[v.id]} className="mb-1 text-[13px] text-white" />
+            <span className="block text-[18px] leading-snug font-medium text-white">{v.title}</span>
+            {v.caption && <span className="block mt-1.5 text-[14.5px] leading-relaxed text-white/85">{v.caption}</span>}
+            <span className="block mt-2 text-[14px] text-white/60 font-medium">less</span>
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className={`h-full ${wide ? "mx-auto aspect-[9/16] max-w-full" : ""} relative rounded-[24px] overflow-hidden bg-black shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]`} data-testid="spot-video">
-      <video ref={ref} src={fileUrl(v.video)} poster={v.poster ? fileUrl(v.poster) : undefined} muted={muted} loop playsInline preload={active ? "auto" : "metadata"}
-        onTimeUpdate={(e) => { const d = e.currentTarget.duration || v.duration || 1; setT(e.currentTarget.currentTime / d); onProgress?.(e.currentTarget.currentTime / d); }}
-        onClick={toggle} className={`absolute inset-0 w-full h-full ${upright ? "object-cover" : "object-contain"}`} />
-      {paused && <span aria-hidden="true" className="absolute inset-0 grid place-items-center pointer-events-none"><span className="w-16 h-16 rounded-full bg-black/45 grid place-items-center"><Play className="w-7 h-7 text-white ml-1" fill="currentColor" /></span></span>}
+    <div className="h-full mx-auto aspect-[9/16] max-w-full relative rounded-[24px] overflow-hidden bg-black shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]" data-testid="spot-video">
+      {clipEl("inset-0 w-full h-full")}
+      {pausedMark}
       <div className={`absolute inset-x-0 bottom-0 pt-24 pb-5 pl-5 pr-[76px] bg-gradient-to-t ${full ? "from-black/95 via-black/75" : "from-black/85 via-black/45"} to-transparent pointer-events-none transition-colors`}>
         <div className="flex items-center gap-3"><SpotMark lib={x.lib || {}} light /><Signal kind={sig.reels[v.id]} className="text-[13px] text-white" /></div>
         <p className="mt-2 text-[19px] leading-snug font-medium text-white">{v.title}</p>
@@ -2041,10 +2083,10 @@ function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
     );
   }
   return (
-    <div className={`${shell} bg-[color:var(--paper)] text-[color:var(--ink)] pl-6 pr-9 pt-5 pb-6 flex flex-col`} data-testid="spot-card">
+    <div className={`${shell} bg-[color:var(--paper)] text-[color:var(--ink)] pl-5 pr-[58px] pt-5 pb-6 flex flex-col`} data-testid="spot-card">
       <div className="flex items-center justify-between gap-3">
         <p className="lib-cond text-[13px] text-[#5b6b7d] truncate">{issueName(it)} · page {(c.page ?? 0) + 1}</p>
-        <SpotMark lib={lib} className="shrink-0" />
+        <SpotMark lib={lib} className="shrink-0 -mr-9" />
       </div>
       <div className="spot-body my-auto py-4">
         {chips}
@@ -2277,10 +2319,10 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
         </div>
       )}
       {inline && x && x.it && x.kind !== "video" && (
-        <p className={`absolute z-20 ${wide ? "top-[22px] right-8" : "top-0 right-4"} lib-cond text-[12.5px] text-white/55 tabular-nums`} aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>
+        <p className={`absolute z-20 ${wide ? "top-[22px] right-8" : "top-[8px] right-4"} lib-cond text-[12.5px] text-white/55 tabular-nums`} aria-live="polite">{monthOf(x.it)}{run.length ? ` · ${run.findIndex((r) => r.j === i) + 1 || "–"} of ${run.length}` : ""}</p>
       )}
       {run.length > 1 && (
-        <div className={`absolute z-20 left-1/2 -translate-x-1/2 ${wide ? "w-[min(820px,calc(100%-160px))]" : "w-[calc(100%-32px)]"} flex gap-1`} style={{ top: inline ? (wide ? "14px" : "22px") : "calc(max(10px,env(safe-area-inset-top)) + 46px)" }} aria-hidden="true">
+        <div className={`absolute z-20 left-1/2 -translate-x-1/2 ${wide ? "w-[min(820px,calc(100%-160px))]" : "w-[calc(100%-32px)]"} flex gap-1`} style={{ top: inline ? (wide ? "14px" : "30px") : "calc(max(10px,env(safe-area-inset-top)) + 46px)" }} aria-hidden="true">
           {run.map(({ j }) => <span key={j} className={`h-[3px] flex-1 rounded-full transition-colors duration-300 ${j <= i ? "bg-white/85" : "bg-white/20"}`} />)}
         </div>
       )}
@@ -2292,9 +2334,10 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
           if (Math.abs(k - i) > 1) return null;
           const tools = s.kind === "card" && !s.c?.locked && k === i;
           const vtools = s.kind === "video" && k === i;
+          const bleed = inline && !wide && s.kind === "video"; // a video on a phone takes the whole screen
           return (
             <section key={s.key} data-k={k} aria-hidden={k !== i} className="absolute inset-0"
-              style={{ paddingTop: inline ? (wide ? "44px" : "36px") : top, paddingBottom: inline ? "12px" : "max(18px, env(safe-area-inset-bottom))",
+              style={{ paddingTop: bleed ? 0 : inline ? (wide ? "44px" : "42px") : top, paddingBottom: bleed ? 0 : inline ? "12px" : "max(18px, env(safe-area-inset-bottom))",
                 transform: `translateY(calc(${(k - i) * 100}% + ${dy}px))`, transition: anim ? "transform 600ms cubic-bezier(0.16, 1.18, 0.3, 1)" : "none" }}>
               {wide ? (
                 <div className="h-full mx-auto px-8 flex items-center justify-center gap-6 max-w-[1040px]">
@@ -2304,11 +2347,11 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
                   <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}{vtools && vrail}</div>
                 </div>
               ) : (
-                <div className="h-full pl-3 pr-4 relative">
+                <div className={`h-full relative ${s.kind === "video" ? "md:max-w-[560px] md:mx-auto" : "mx-2"}`}>
                   {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} active={k === i} muted={muted} sound={sound} />}
-                  {/* the rail floats over the card's right edge, the way reels do, so the card keeps its width */}
-                  {tools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{rail}</div>}
-                  {vtools && <div className="absolute right-[7px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{vrail}</div>}
+                  {/* the rail sits inside the right edge, the way reels do */}
+                  {tools && <div className="spot-rail-text absolute right-[8px] bottom-[64px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{rail}</div>}
+                  {vtools && <div className="spot-rail-video absolute right-[10px] bottom-[56px] flex flex-col items-center gap-3 z-10" data-testid="spot-rail">{vrail}</div>}
                 </div>
               )}
             </section>
@@ -5970,7 +6013,8 @@ export default function Library({ embed = false }) {
       <div className={`lib-floor-wrap ${browsing && !leaving ? "opacity-100" : "opacity-0"}`} aria-hidden="true"><div className="lib-floor" /><div className="lib-horizon" /></div>
 
       {/* header */}
-      <header className="relative z-30 shrink-0">
+      {/* Spots on a phone have the whole screen; the other tabs bring the header back */}
+      <header className={`relative z-30 shrink-0 ${mobile && !open && view === "spots" && items.length > 0 ? "hidden" : ""}`}>
         <div className="lib-headrow h-16 px-4 sm:px-8 flex items-center gap-3 sm:gap-4">
           {brand.website ? <LeaveSite href={brand.website} name={shortName(brand.name) || "the firm"}>{logo}</LeaveSite> : <span className="shrink-0">{logo}</span>}
           <span className="w-px h-6 bg-white/20 shrink-0" aria-hidden="true" />
@@ -6039,7 +6083,7 @@ export default function Library({ embed = false }) {
           ) : !open && mobile ? (
             <main ref={browseRef} className={`min-h-0 ${view === "spots" ? "overflow-hidden" : "overflow-y-auto pb-24"} lib-noscroll transition-opacity duration-300 ${leaving ? "opacity-0" : ""}`} data-testid="library-mobile">
               {view === "spots" ? (
-                <div key="spots" className="h-full" style={{ paddingBottom: `calc(${listen ? 68 : 0}px + 56px + env(safe-area-inset-bottom))` }}>
+                <div key="spots" className="h-full" style={{ paddingBottom: "calc(57px + env(safe-area-inset-bottom))" }}>
                   <div className="relative h-full">
                     <SpotsTab key={spotsRun} slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} start={spotsFrom} onAt={(j) => { spotsLast.current = j; }} onOpen={(x, p) => openIssue(x, p)} onAsk={openSpot} onJoin={() => desk.need("lens")} onTune={tuneIt}
                       onSide={(dir) => { const i = TAB_ORDER.indexOf("spots") + (dir === "left" ? 1 : -1); if (TAB_ORDER[i]) swipe.slideTo(TAB_ORDER[i], dir); }} />
