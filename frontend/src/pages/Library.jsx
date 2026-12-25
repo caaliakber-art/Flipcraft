@@ -1,13 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, List, Volume2, VolumeX, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, List, Volume2, VolumeX, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, TrendingUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
 import { ToolbarButton, ViewerToolbar } from "../components/viewer/ViewerToolbar";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../components/ui/sheet";
-import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, loginFor, setReaderToken, staffHeaders, track, visitorId } from "../lib/api";
+import { API, api, copyText, errMsg, fileUrl, getReaderToken, getToken, publicApi, pulse, loginFor, setReaderToken, staffHeaders, track, visitorId } from "../lib/api";
 import { playFlip } from "../lib/flipSound";
 import { pushOff } from "../lib/push";
 import { showIn } from "../lib/scroll";
@@ -1848,6 +1848,31 @@ function SpotMark({ lib, light = false, className = "" }) {
   );
 }
 
+/* What other readers are drawn to, as a word and never a number. Most items have none, and then nothing shows. */
+const SIGNAL = {
+  trending: { Icon: TrendingUp, text: "Trending" },
+  saved: { Icon: Bookmark, text: "Saved by readers" },
+  useful: { Icon: ThumbsUp, text: "Useful to readers" },
+};
+const NO_SIGNALS = { pages: {}, reels: {}, issues: {} };
+const signalsCache = new Map(); // slug -> promise, fetched once per visit
+function useSignals(slug) {
+  const [sig, setSig] = useState(NO_SIGNALS);
+  useEffect(() => {
+    if (!slug) return undefined;
+    let live = true;
+    if (!signalsCache.has(slug)) signalsCache.set(slug, publicApi.get(`/public/libraries/${slug}/signals`).then((r) => ({ ...NO_SIGNALS, ...r.data })).catch(() => NO_SIGNALS));
+    signalsCache.get(slug).then((d) => { if (live) setSig(d); });
+    return () => { live = false; };
+  }, [slug]);
+  return sig;
+}
+function Signal({ kind, className = "" }) {
+  const s = SIGNAL[kind];
+  if (!s) return null;
+  return <span className={`lib-cond inline-flex items-center gap-1 whitespace-nowrap ${className}`} data-testid={`signal-${kind}`}><s.Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />{s.text}</span>;
+}
+
 /* Video Spots: clips the team adds from the dashboard. Fetched once per visit. */
 const reelsCache = new Map();
 function useReels(slug) {
@@ -1873,7 +1898,8 @@ function mixReels(belt, reels, meta, lead = "") {
   return [...out, ...rest];
 }
 
-function VideoSpot({ x, active, muted, wide, onOpen, onProgress, onBlocked = () => {}, onWake = () => false }) {
+function VideoSpot({ slug, x, active, muted, wide, onOpen, onProgress, onBlocked = () => {}, onWake = () => false }) {
+  const sig = useSignals(slug);
   const ref = useRef(null);
   const [paused, setPaused] = useState(false);
   const [t, setT] = useState(0);
@@ -1901,7 +1927,7 @@ function VideoSpot({ x, active, muted, wide, onOpen, onProgress, onBlocked = () 
         onClick={toggle} className={`absolute inset-0 w-full h-full ${upright ? "object-cover" : "object-contain"}`} />
       {paused && <span aria-hidden="true" className="absolute inset-0 grid place-items-center pointer-events-none"><span className="w-16 h-16 rounded-full bg-black/45 grid place-items-center"><Play className="w-7 h-7 text-white ml-1" fill="currentColor" /></span></span>}
       <div className={`absolute inset-x-0 bottom-0 pt-24 pb-5 pl-5 pr-[76px] bg-gradient-to-t ${full ? "from-black/95 via-black/75" : "from-black/85 via-black/45"} to-transparent pointer-events-none transition-colors`}>
-        <div className="flex items-center gap-2"><SpotMark lib={x.lib || {}} light /></div>
+        <div className="flex items-center gap-3"><SpotMark lib={x.lib || {}} light /><Signal kind={sig.reels[v.id]} className="text-[13px] text-white" /></div>
         <p className="mt-2 text-[19px] leading-snug font-medium text-white">{v.title}</p>
         {v.caption && (
           // tap the caption to read all of it, as on reels; tap again to fold it
@@ -1918,12 +1944,13 @@ function VideoSpot({ x, active, muted, wide, onOpen, onProgress, onBlocked = () 
 }
 
 function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide, active = false, muted = true, sound = null }) {
-  if (x.kind === "video") return <VideoSpot x={{ ...x, lib }} active={active} muted={muted} wide={wide} onOpen={onOpen} onBlocked={sound?.onBlocked} onWake={sound?.onWake} />;
+  if (x.kind === "video") return <VideoSpot slug={slug} x={{ ...x, lib }} active={active} muted={muted} wide={wide} onOpen={onOpen} onBlocked={sound?.onBlocked} onWake={sound?.onWake} />;
   return <SpotCardText slug={slug} lib={lib} x={x} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide={wide} />;
 }
 
 function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
   const t = useSpotText(slug, x);
+  const sig = useSignals(slug);
   const shell = "h-full rounded-[24px] overflow-hidden shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]";
   if (x.kind === "station") {
     return (
@@ -1964,6 +1991,7 @@ function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
   const chips = (
     <div className="lib-cond flex flex-wrap items-center gap-2 text-[13px]">
       {tags.map((tg, j) => <span key={tg} className={`px-3 py-1 rounded-full ${j === 0 ? "bg-[color:var(--navy)] text-white" : "border border-[color:var(--navy)] text-[color:var(--navy)]"}`}>{tg}</span>)}
+      <Signal kind={sig.pages[`${it?.flipbook_id}:${c.page}`]} className="px-1 text-[color:var(--navy)]" />
     </div>
   );
   const body = c.locked ? (
@@ -2088,6 +2116,14 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
   const vcard = x?.kind === "video" && x.it ? { it: x.it, c: { page: x.v.page || 0, headline: x.v.title }, v: x.v } : null;
   const tgt = card || vcard;
   const clip = x?.kind === "video" ? x.v : null;
+  // a Spot the reader stayed on, not one they swiped past
+  const pulseFid = card?.it?.flipbook_id; const pulsePage = card?.c.page;
+  useEffect(() => {
+    const what = clip ? { reel: clip.id } : pulseFid && pulsePage > 0 ? { flipbook_id: pulseFid, page: pulsePage } : null;
+    if (!what) return undefined;
+    const t = setTimeout(() => pulse(slug, [what]), 3000);
+    return () => clearTimeout(t);
+  }, [slug, clip, pulseFid, pulsePage]);
   const comments = useComments(slug, card ? card.it : null, desk.ok, clip?.id);
   const said = (comments.comments || []).filter((m) => !m.parent && (clip ? m.reel === clip.id : card && !m.reel && m.page === (card.c.page ?? 0))).length;
   // a notification about a video's conversation opens it
@@ -4424,11 +4460,12 @@ const wheelLabel = (it) => (undated(it) ? it.label : it.special ? (it.kind || "S
 
 /* Past issues, a year at a time: a month and year dial (the clock from the earlier phone
    version) to jump anywhere, beside that year's covers, six to a row on a laptop. */
-function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false, pinAt = null }) {
+function IssueGrid({ slug, rows, locked, featured, onFocus, onOpen, compact = false, pinAt = null }) {
   const [year, setYear] = useState("");
   const [month, setMonth] = useState(0);
   const pad = compact ? "px-4" : "px-4 sm:px-8 lg:px-12";
   const grid = useRef(null);
+  const sig = useSignals(slug);
   if (!rows.length) return <p className={`${pad} pt-4 text-white/60`}>No issues under this topic yet.</p>;
   const yi = Math.max(0, rows.findIndex((r) => r.key === year));
   const row = rows[yi];
@@ -4470,6 +4507,7 @@ function IssueGrid({ rows, locked, featured, onFocus, onOpen, compact = false, p
               {it.audio && <span className="absolute z-[2] bottom-1.5 left-1.5 h-6 px-2 rounded-full bg-[#0a1626]/85 border border-white/20 flex items-center gap-1 text-[11px] lib-cond text-white/85" title="You can listen to this issue" data-testid={`audio-mark-${it.flipbook_id}`}><Headphones className="w-3 h-3" />{Math.max(1, Math.round((it.audio.duration || 0) / 60))} min</span>}
               <span className={`block mt-2 ${compact ? "text-[13px]" : "text-[14.5px]"} leading-tight text-white/85 group-hover:text-white truncate`}>{it.special ? it.kind : monthOf(it)}</span>
               {!compact && <span className="lib-cond block text-[12px] text-white/45 mt-0.5 truncate">{it.special ? it.label : `${it.page_count} pages`}</span>}
+              <Signal kind={sig.issues[it.flipbook_id]} className={`mt-0.5 ${compact ? "text-[11.5px]" : "text-[12px]"} text-[color:var(--mist)]`} />
             </button>
           ))}
         </div>
@@ -4526,6 +4564,7 @@ function DatesToAct({ lib, item, slug, compact = false, max = 6 }) {
 
 /* ------------------------------------------------------------------ reader */
 function IssuePanel({ item, onGo, onStart, onShareHead, lib, slug }) {
+  const sig = useSignals(slug);
   const mine = useMine();
   const heads = flatHeads(item);
   const yours = lib ? heads.filter((h) => h.page != null && isMine(mine, sectionTopic(h.section))).slice(0, 2) : [];
@@ -4552,7 +4591,7 @@ function IssuePanel({ item, onGo, onStart, onShareHead, lib, slug }) {
                   return (
                     <li key={i} className="flex items-start gap-2 group/h">
                       <button disabled={h.page == null} onClick={() => onGo(h.page)} className="flex-1 text-left text-[14px] leading-snug text-white/80 hover:text-white disabled:hover:text-white/80 flex gap-2 group">
-                        <span className="flex-1">{h.title}</span>
+                        <span className="flex-1">{h.title}{" "}<Signal kind={sig.pages[`${item.flipbook_id}:${h.page}`]} className="text-[12px] text-[color:var(--mist)]" /></span>
                         {h.page != null && <span className="lib-cond text-[12px] text-white/40 group-hover:text-white/80 pt-0.5">p{h.page + 1}</span>}
                       </button>
                       {onShareHead && h.page != null && (
@@ -4869,6 +4908,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const [noteOpen, setNoteOpen] = useState(false);
   const [talk, setTalk] = useState(null); // null | { draft, focus }: the comments were asked for
   const comments = useComments(slug, embed ? null : item, desk.ok);
+  const sig = useSignals(slug);
   const [book, setBook] = useState(null);
   const [page, setPage] = useState(0);
   const [portrait, setPortrait] = useState(false);
@@ -4991,6 +5031,14 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   }, [measure, announce]);
 
   useEffect(() => { onPage?.(page); }, [page, onPage]);
+  // pages that stay open a few seconds, not ones flipped past
+  useEffect(() => {
+    if (!book) return undefined;
+    const open = (portrait || page === 0 ? [page] : [page, page + 1]).filter((p) => p > 0 && p < book.pages.length);
+    if (!open.length) return undefined;
+    const t = setTimeout(() => pulse(slug, open.map((p) => ({ flipbook_id: item.flipbook_id, page: p }))), 5000);
+    return () => clearTimeout(t);
+  }, [book, page, portrait, slug, item.flipbook_id]);
   // search terms marked on the pages the reader lands on
   useEffect(() => {
     if (!book || !highlight?.terms?.length) return undefined;
@@ -5070,6 +5118,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
   const mask = item.cover_mask;
   const coverMask = !portrait && rect && page === 0 && zoom === 1 && mask?.cut > 0;
   const shownPages = inView.filter((p) => p < n);
+  const pageSignal = shownPages.map((p) => sig.pages[`${item.flipbook_id}:${p}`]).sort((a, b) => (b === "trending") - (a === "trending")).find(Boolean);
   const atEnd = n > 1 && (portrait ? page >= n - 1 : page >= n - 2);
   const share = () => onShare(item, page);
   const shareHead = (h) => onShare(item, h.page ?? page, h);
@@ -5117,7 +5166,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
                 page is lifted, so it is already there mid-turn, then stays put when the turn ends. */}
             {sheet && !portrait && createPortal(
               <div className="fc-blank-inner">
-                <div className="fc-blank-left"><IssuePanel item={item} onGo={() => {}} onStart={() => {}} /></div>
+                <div className="fc-blank-left"><IssuePanel item={item} slug={slug} onGo={() => {}} onStart={() => {}} /></div>
                 <div className="fc-blank-right"><NextPanel next={next} onOpen={() => {}} onBack={() => {}} onSubscribe={() => {}} subscribed={subscribed} /></div>
               </div>, sheet)}
             {blankLeft && (
@@ -5154,6 +5203,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
         )}
         <Barcode count={n} active={page} done={seen} onPick={(i) => { const r = flipRef.current?.go(i); if (r != null) setPage(r); setTimeout(measure, 60); }} labels={book.pages.map((_, i) => `Page ${i + 1}`)} height={16} />
         <UsefulButton key={item.flipbook_id} slug={slug} item={item} />
+        <Signal kind={pageSignal} className="text-[13px] text-[color:var(--mist)] shrink-0" />
         {atEnd && !blankRight && (
           <button onClick={() => (next ? onOpen(next, 0) : onBack())} className="h-9 pl-1.5 pr-4 rounded-full lib-glass hover:bg-white/15 flex items-center gap-2.5 text-[13.5px] shrink-0 lib-swap" data-testid="end-next">
             {next ? <><img src={fileUrl(next.thumb)} alt="" className="h-6 rounded-[2px] shadow" /><span><span className="text-white/55">Next issue</span> {next.special ? next.kind : next.label}</span></> : <span className="pl-2">Back to all issues</span>}
@@ -5890,7 +5940,7 @@ export default function Library({ embed = false }) {
                 <div key="issues" className="lib-swap">
                   <ShelfTabs shelves={shelfList} current={curShelf} onPick={pickShelf} className="px-4 pt-4" />
                   <TopicBar topics={topics} topic={topic} onTopic={pickTopic} total={items.length} className="px-4 pt-4" />
-                  <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact pinAt={PHONE_STACK ? 0 : null} />
+                  <IssueGrid slug={slug} key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={null} onFocus={() => {}} onOpen={(x, el) => fly(x, el)} compact pinAt={PHONE_STACK ? 0 : null} />
                 </div>
               )}
             </main>
@@ -5966,7 +6016,7 @@ export default function Library({ embed = false }) {
                   <SpotsTab key={spotsRun} slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} start={spotsFrom} onAt={(j) => { spotsLast.current = j; }} onOpen={(x, p) => openIssue(x, p)} onAsk={openSpot} onJoin={() => desk.need("lens")} onTune={tuneIt} />
                 </div>
               ) : (
-                <IssueGrid key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
+                <IssueGrid slug={slug} key={`${curShelf}-${topic}`} rows={shelves} locked={isLocked} featured={featured} onFocus={onFocus} onOpen={(x, el) => fly(x, el)} />
               )}
 
               <footer className={`px-4 sm:px-8 lg:px-12 pb-10 pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45 ${view === "home" && curShelf === "monthly" ? "md:hidden" : ""} ${view === "spots" ? "hidden" : ""}`}>

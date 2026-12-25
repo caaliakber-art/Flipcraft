@@ -25,6 +25,7 @@ import ask as ask_mod
 import lens as lens_mod
 import personal
 import push
+import signals
 from covermask import cover_mask
 from readtext import paragraphs
 import bcrypt
@@ -931,6 +932,7 @@ async def track(fid: str, body: TrackEvent, authorization: Optional[str] = Heade
     if not fb:
         raise HTTPException(status_code=404, detail="Flipbook not found")
     if optional_owner(authorization) == fb["owner_hash"]:
+        await note_team_device(fb["owner_hash"], body.visitor)
         return {"ok": True, "skipped": "owner"}
     pages = [p for p in body.pages if 0 <= p < fb.get("page_count", 0)]
     inc = {f"pages.{p}": 1 for p in pages}
@@ -1689,7 +1691,7 @@ async def team_alerts_seen(authorization: Optional[str] = Header(None)):
 # storage, which is listed in files.json but not copied.
 BACKUP_SKIP = {"password_hash", "token", "token_hash", "k", "key", "secret"}
 BACKUP_COLLECTIONS = ("workspaces", "members", "users", "brands", "libraries", "flipbooks", "pagetext", "subscribers", "comments",
-                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks")
+                      "reactions", "desk", "asks", "lens", "lens_personal", "team_notes", "briefs", "audio", "stats", "visitors", "readlog", "campaigns", "files", "access_requests", "reels", "shortlinks", "pulse")
 
 
 @api.get("/backup")
@@ -2445,6 +2447,7 @@ async def erase_reader(lid: str, sid: str) -> None:
     await db.comments.delete_many({"library_id": lid, "sid": sid})
     await db.readlog.delete_many({"sid": sid})
     await db.asks.delete_many({"library_id": lid, "sid": sid})
+    await db.pulse.delete_many({"library_id": lid, "sid": sid})
     await db.lens_personal.delete_many({"library_id": lid, "sid": sid})
     await db.push_subs.delete_many({"kind": "reader", "library_id": lid, "sid": sid})
 
@@ -4990,6 +4993,137 @@ async def public_reels(slug: str):
     return out
 
 
+# ---------------------------------------------------------------- what readers are drawn to
+# Readers see a word on an update that earned it ("Trending", "Saved by readers"), never a
+# number; the rules are in signals.py. The numbers are for managers. One record per update per
+# reader: a Spot, or a page that stayed open a few seconds. The team's own reading is left out.
+SIGNALS_TTL = 300
+signals_cache: Dict[tuple, tuple] = {}
+
+
+class PulseItem(BaseModel):
+    flipbook_id: str = Field("", max_length=80)
+    page: int = Field(0, ge=0, le=5000)
+    reel: str = Field("", max_length=80)
+
+
+class PulseIn(BaseModel):
+    visitor: str = Field(pattern=r"^[a-f0-9]{16,64}$")
+    items: List[PulseItem] = Field(min_length=1, max_length=2)
+
+
+async def note_team_device(ohash: str, visitor: str) -> None:
+    """A browser a colleague has signed in on: its reading stays out of the labels, signed in or not."""
+    try:
+        await db.team_devices.update_one({"owner_hash": ohash, "visitor": visitor}, {"$setOnInsert": {"at": now_iso()}}, upsert=True)
+    except DuplicateKeyError:
+        pass
+
+
+@api.post("/public/libraries/{slug}/pulse")
+async def pulse(slug: str, body: PulseIn, request: Request, x_reader: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0, "id": 1, "owner_hash": 1, "items.flipbook_id": 1})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    if optional_owner(authorization) == lib["owner_hash"]:
+        await note_team_device(lib["owner_hash"], body.visitor)
+        return {"ok": True}
+    if await over_limit(f"pulse:{client_ip(request)}", 1000, 3600):
+        return {"ok": True}
+    rd = read_reader(x_reader)
+    upd = {"last": now_iso()}
+    if rd and rd.get("lib") == lib["id"]:
+        upd["sid"] = rd["sid"]
+    ours = {i["flipbook_id"] for i in lib.get("items", [])}
+    for it in body.items:
+        if it.reel:
+            if not await db.reels.find_one({"id": it.reel, "lid": lib["id"], "deleted": {"$ne": True}}, {"_id": 1}):
+                continue
+            key = f"v:{it.reel}"
+        elif it.flipbook_id in ours and it.page > 0:  # everyone sees the cover, so it says nothing
+            if not await db.flipbooks.find_one({"id": it.flipbook_id, "page_count": {"$gt": it.page}}, {"_id": 1}):
+                continue
+            key = f"{it.flipbook_id}:{it.page}"
+        else:
+            continue
+        try:
+            await db.pulse.update_one({"library_id": lib["id"], "key": key, "visitor": body.visitor}, {"$set": upd, "$setOnInsert": {"first": now_iso()}}, upsert=True)
+        except DuplicateKeyError:
+            pass
+    return {"ok": True}
+
+
+async def signal_sets(lib: dict) -> dict:
+    """The different readers behind each label, with the team taken out."""
+    lid, ids = lib["id"], [i["flipbook_id"] for i in lib.get("items", [])]
+    since = (datetime.now(timezone.utc) - timedelta(days=signals.DAYS)).isoformat()
+    team_v = {t["visitor"] async for t in db.team_devices.find({"owner_hash": lib["owner_hash"]}, {"_id": 0, "visitor": 1})}
+    uids = [m["user_id"] async for m in db.members.find({"workspace_id": lib["owner_hash"].split(":", 1)[-1]}, {"_id": 0, "user_id": 1})]
+    emails = {(u.get("email") or "").lower() async for u in db.users.find({"id": {"$in": uids}}, {"_id": 0, "email": 1})}
+    domains = tuple("@" + d for d in TEAM_DOMAINS)
+    team_s = set()
+    async for x in db.subscribers.find({"library_id": lid}, {"_id": 0, "id": 1, "email": 1}):
+        email = (x.get("email") or "").lower()
+        if email in emails or email.endswith(domains):
+            team_s.add(x["id"])
+    # a device a colleague reads on as a reader counts as the team's too
+    async for p in db.pulse.find({"library_id": lid, "sid": {"$in": list(team_s)}}, {"_id": 0, "visitor": 1}):
+        team_v.add(p["visitor"])
+    out = {k: {} for k in ("pages", "reels", "saved_pages", "saved_reels", "issues", "useful")}
+    async for p in db.pulse.find({"library_id": lid, "last": {"$gte": since}}, {"_id": 0, "key": 1, "visitor": 1, "sid": 1}):
+        if p["visitor"] in team_v or p.get("sid") in team_s:
+            continue
+        kind, key = ("reels", p["key"][2:]) if p["key"].startswith("v:") else ("pages", p["key"])
+        who = p.get("sid") or p["visitor"]  # one person on two devices is one person once signed in
+        out[kind].setdefault(key, set()).add(who)
+        if kind == "pages":
+            out["issues"].setdefault(key.rsplit(":", 1)[0], set()).add(who)
+    reels = {(r.get("flipbook_id"), r["title"]): r["id"] async for r in db.reels.find({"lid": lid, "deleted": {"$ne": True}}, {"_id": 0, "id": 1, "title": 1, "flipbook_id": 1})}
+    async for d in db.desk.find({"library_id": lid, "kind": {"$in": ["card", "page"]}}, {"_id": 0, "sid": 1, "kind": 1, "flipbook_id": 1, "page": 1, "title": 1}):
+        if d["sid"] in team_s:
+            continue
+        rid = reels.get((d.get("flipbook_id"), d.get("title"))) if d["kind"] == "card" else None
+        if rid:
+            out["saved_reels"].setdefault(rid, set()).add(d["sid"])
+        elif d.get("page"):
+            out["saved_pages"].setdefault(f"{d['flipbook_id']}:{d['page']}", set()).add(d["sid"])
+    async for r in db.reactions.find({"flipbook_id": {"$in": ids}}, {"_id": 0, "flipbook_id": 1, "visitor": 1}):
+        if r["visitor"] not in team_v:
+            out["useful"].setdefault(r["flipbook_id"], set()).add(r["visitor"])
+    return out
+
+
+@api.get("/public/libraries/{slug}/signals")
+async def public_signals(slug: str):
+    key = (id(db), slug)
+    hit = signals_cache.get(key)
+    if hit and time.monotonic() - hit[0] < SIGNALS_TTL:
+        return hit[1]
+    lib = await db.libraries.find_one({"slug": slug, "is_deleted": False}, {"_id": 0})
+    if not lib:
+        raise HTTPException(status_code=404, detail="Library not found")
+    s = await signal_sets(lib)
+    # the newest issue is always the most opened, so only an older one can be "Trending"
+    newest = await public_fid_of(lib)
+    older = {k: v for k, v in s["issues"].items() if k != newest}
+    out = {"pages": signals.labels(s["pages"], s["saved_pages"], "saved", signals.SAVED_READERS),
+           "reels": signals.labels(s["reels"], s["saved_reels"], "saved", signals.SAVED_READERS),
+           "issues": signals.labels(older, s["useful"], "useful", signals.USEFUL_READERS)}
+    signals_cache[key] = (time.monotonic(), out)
+    return out
+
+
+@api.get("/libraries/{lid}/signals")
+async def library_signals(lid: str, ohash: str = Depends(require_manager)):
+    """The numbers behind the labels, for managers. Saves show from three readers up: what
+    one person keeps on their desk is private to them."""
+    lib = await owned_library(lid, ohash)
+    s = await signal_sets(lib)
+    n = lambda d, floor=1: {k: len(v) for k, v in d.items() if len(v) >= floor}
+    return {"days": signals.DAYS, "pages": n(s["pages"]), "reels": n(s["reels"]), "issues": n(s["issues"]), "useful": n(s["useful"]),
+            "saved_pages": n(s["saved_pages"], signals.SAVED_READERS), "saved_reels": n(s["saved_reels"], signals.SAVED_READERS)}
+
+
 # Videos are large and read in many small ranges. Where the files sit in a bucket, readers
 # fetch them from the bucket directly through a short-lived signed link, so a few people
 # watching at once don't queue behind the API (which tops out near 20 requests a second).
@@ -5156,6 +5290,9 @@ async def startup():
     await db.libraries.create_index("owner_hash")
     await db.subscribers.create_index([("library_id", 1), ("email", 1)], unique=True)
     await db.reactions.create_index([("flipbook_id", 1), ("visitor", 1)], unique=True)
+    await db.pulse.create_index([("library_id", 1), ("key", 1), ("visitor", 1)], unique=True)
+    await db.pulse.create_index([("library_id", 1), ("last", 1)])
+    await db.team_devices.create_index([("owner_hash", 1), ("visitor", 1)], unique=True)
     await db.pagetext.create_index([("flipbook_id", 1), ("page", 1)], unique=True)
     await db.asks.create_index([("library_id", 1), ("created_at", -1)])
     await db.asks.create_index("sid", sparse=True)
