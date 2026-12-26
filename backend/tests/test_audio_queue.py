@@ -316,3 +316,100 @@ def test_pause_holds_after_the_current_page_and_resumes():
         c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True})
         assert get("F11")["status"] == "waiting"
     _with(server, draft, render, go)
+
+
+def test_a_reading_is_made_and_saved_end_to_end():
+    """Only Google and the file store are stand-ins. The page is encoded and saved for real:
+    tests that stubbed that part once hid that no voiced page could be saved at all."""
+    import base64
+    import json
+    import audio
+    from fastapi.testclient import TestClient
+    server, run, O = _library("audiosaved")
+    os.environ["GEMINI_API_KEY"] = "k"
+    voiced, files = [], []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a, **k):
+            return R({"voices": []})
+
+        async def post(self, url, json=None, headers=None):
+            if "speechConfig" in json["generationConfig"]:
+                voiced.append(json["contents"][0]["parts"][0]["text"])
+                if len(voiced) == 2:
+                    return R(None, 429, DAILY)
+                return R(said({"inlineData": {"data": base64.b64encode(b"\x01\x00" * audio.RATE).decode()}}))
+            if "systemInstruction" in json:
+                return R(said({"text": dumps({"sections": [{"title": "One", "page": 2, "text": "First."}, {"title": "One again", "page": 2, "text": "Second."}]})}))
+            return R(said({"text": "First."}))
+    dumps = json.dumps
+
+    class R:
+        def __init__(self, body, status_code=200, text=""):
+            self.body, self.status_code, self.text = body, status_code, text
+
+        def json(self):
+            return self.body
+
+    def said(part):
+        return {"candidates": [{"content": {"parts": [part]}}]}
+
+    async def store(data, ctype, ext, folder, ohash, name="", private=False):
+        files.append(bytes(data))
+        return f"{folder}/x.{ext}"
+
+    async def no_kick():
+        return None
+    saved = (audio.httpx.AsyncClient, audio.TTS_MODELS, audio.asyncio.sleep, server.store_file, server.audio_queue_kick)
+    real_sleep = saved[2]
+    audio.httpx.AsyncClient, audio.TTS_MODELS = lambda **k: Client(), ["tts"]
+    server.store_file, server.audio_queue_kick = store, no_kick
+    audio.asyncio.sleep = lambda s, *a: real_sleep(0)
+    db_audio = server.db.audio
+    try:
+        c = TestClient(server.app)
+        c.post("/api/libraries/L1/audio/queue", headers=O, json={"auto": True})
+        assert run(server.audio_queue_step())
+        a = run(db_audio.find_one({"flipbook_id": "F12"}))
+        assert a["status"] == "waiting" and a["progress"] == [1, 2], a.get("error")
+        assert type(run(server.db.audio_parts.find_one({"flipbook_id": "F12"}))["mp3"]) is bytes
+        run(db_audio.update_one({"flipbook_id": "F12"}, {"$set": {"resume_at": "2000-01-01"}}))
+        assert run(server.audio_queue_step())
+        a = run(db_audio.find_one({"flipbook_id": "F12"}))
+        assert a["status"] == "ready" and len(a["chapters"]) == 2 and a["duration"] > 3.5 and len(files[0]) > 10000
+        assert sum("First." in v for v in voiced) == 1  # the page made before the pause was not voiced again
+    finally:
+        audio.httpx.AsyncClient, audio.TTS_MODELS, audio.asyncio.sleep, server.store_file, server.audio_queue_kick = saved
+
+
+def test_resume_tries_faults_again_but_not_the_allowance():
+    from fastapi.testclient import TestClient
+    server, run, O = _library("audioresume", ("F11", "2026-11"))
+    for fid, tries in (("F12", 2), ("F11", 0)):
+        run(server.db.audio.insert_one({"library_id": "L1", "flipbook_id": fid, "status": "waiting", "script": WORDS, "tries": tries, "resume_at": "2999-01-01"}))
+
+    def go():
+        assert TestClient(server.app).put("/api/libraries/L1/audio/queue/pause", headers=O, json={"paused": False}).status_code == 200
+        assert "resume_at" not in run(server.db.audio.find_one({"flipbook_id": "F12"}))
+        assert run(server.db.audio.find_one({"flipbook_id": "F11"}))["resume_at"] == "2999-01-01"
+    _with(server, None, None, go)
+
+
+def test_dashboard_never_shows_raw_errors():
+    from fastapi.testclient import TestClient
+    import audio
+    server, run, O = _library("audioplain")
+    c = TestClient(server.app)
+    for raw, plain in [("Invalid document: cannot encode object: bytearray(b'\\xff')", audio.NOT_MADE),
+                       ('The reading couldn\'t be drafted just now. Please try again in a minute. (gemini-flash-latest: 503 { "error"', audio.NOT_DRAFTED),
+                       ("The voice service is busy or unavailable. tts/Charon: 503", audio.NO_VOICE),
+                       ("This issue has no readable text yet.", "This issue has no readable text yet.")]:
+        run(server.db.audio.update_one({"library_id": "L1", "flipbook_id": "F12"}, {"$set": {"status": "failed", "error": raw}}, upsert=True))
+        assert c.get("/api/libraries/L1/audio/queue", headers=O).json()["items"][0]["error"] == plain
+        assert c.get("/api/libraries/L1/items/F12/audio", headers=O).json()["error"] == plain

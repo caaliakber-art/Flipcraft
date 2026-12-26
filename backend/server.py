@@ -5677,7 +5677,11 @@ class AudioScript(BaseModel):
 
 
 async def audio_doc(lid: str, fid: str) -> dict:
-    return await db.audio.find_one({"library_id": lid, "flipbook_id": fid}, {"_id": 0}) or {"status": "none"}
+    import audio as audio_mod
+    doc = await db.audio.find_one({"library_id": lid, "flipbook_id": fid}, {"_id": 0}) or {"status": "none"}
+    if doc.get("error"):
+        doc["error"] = audio_mod.plain_reason(doc["error"])
+    return doc
 
 
 @api.get("/libraries/{lid}/items/{fid}/audio")
@@ -5793,7 +5797,7 @@ async def audio_retry(lid: str, fid: str, e: Exception, back_to: str) -> None:
     After the last try it is marked as failed, with the reason for the dashboard."""
     import audio as audio_mod
     tries = (await audio_doc(lid, fid)).get("tries", 0)
-    done = {"error": str(e)[:300], "tries": tries + 1}
+    done = {"error": audio_mod.plain_reason(str(e)), "tries": tries + 1}
     if isinstance(e, audio_mod.SetupError) or tries >= len(RETRY_HOURS):
         await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {**done, "status": "failed"}, "$unset": {"resume_at": ""}})
         return
@@ -5829,7 +5833,7 @@ async def audio_job(lid: str, fid: str, ohash: str, sections: list, queued: bool
     except AudioPaused:
         await db.audio.update_one({"library_id": lid, "flipbook_id": fid}, {"$set": {"status": "waiting", "resume_at": now_iso()}})
     except Exception as e:
-        logger.warning("Audio for %s failed: %s", fid, e)
+        logger.warning("Audio for %s failed: %s", fid, str(e)[:300])  # some errors carry the whole file
         await audio_retry(lid, fid, e, "waiting")
     finally:
         AUDIO_RUNNING.discard(fid)
@@ -5933,12 +5937,13 @@ class AudioPauseIn(BaseModel):
 
 @api.get("/libraries/{lid}/audio/queue")
 async def audio_queue_get(lid: str, ohash: str = Depends(require_owner)):
+    import audio as audio_mod
     lib = await owned_library(lid, ohash)
     docs = {a["flipbook_id"]: a async for a in db.audio.find({"library_id": lid}, {"_id": 0, "script": 0})}
     rows = []
     for it in lib.get("items", []):
         a = docs.get(it["flipbook_id"], {})
-        rows.append({"flipbook_id": it["flipbook_id"], "label": it.get("label", ""), "status": a.get("status", "none"), "kind": a.get("kind", ""), "live_kind": live_audio_kind(a) if a.get("path") else "", "error": a.get("error", ""),
+        rows.append({"flipbook_id": it["flipbook_id"], "label": it.get("label", ""), "status": a.get("status", "none"), "kind": a.get("kind", ""), "live_kind": live_audio_kind(a) if a.get("path") else "", "error": audio_mod.plain_reason(a.get("error", "")),
                      "has_audio": bool(a.get("path")), "resume_at": a.get("resume_at"), "auto": bool(a.get("auto")), "for_review": bool(a.get("for_review")),
                      "progress": a.get("progress")})
     return {"items": rows, "paused": bool(lib.get("audio_paused")), "paused_until": min([r["resume_at"] for r in rows if r["resume_at"]] or [None], key=lambda x: x or "")}
@@ -5951,6 +5956,8 @@ async def audio_queue_pause(lid: str, body: AudioPauseIn, ohash: str = Depends(r
     await owned_library(lid, ohash)
     await db.libraries.update_one({"id": lid}, {"$set": {"audio_paused": body.paused}})
     if not body.paused:
+        # an issue waiting after a fault is tried again now; one waiting for the allowance keeps waiting
+        await db.audio.update_many({"library_id": lid, "status": {"$in": ["waiting", "queued"]}, "tries": {"$gt": 0}}, {"$set": {"tries": 0}, "$unset": {"resume_at": ""}})
         asyncio.create_task(audio_queue_kick())
     return await audio_queue_get(lid, ohash)
 

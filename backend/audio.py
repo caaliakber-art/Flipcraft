@@ -36,6 +36,24 @@ class SetupError(AudioError):
     """Trying again won't help: a person has to put something right first."""
 
 
+NOT_DRAFTED = "The words couldn't be written just now: the AI writing service is busy."
+NO_VOICE = "The voice service is busy just now."
+NOT_MADE = "Something went wrong on our side while making this audio."
+PLAIN = [NOT_DRAFTED, NO_VOICE, "The AI key isn't set up on the server.", "This issue has no readable text yet.", "The reading couldn't be drafted from this issue."]
+
+
+def plain_reason(error: str) -> str:
+    """What the dashboard says about a fault. Technical details go to the server log only;
+    this also covers reasons kept from before, which had them in the text."""
+    if not error:
+        return ""
+    if error.startswith("The voice service is busy"):
+        return NO_VOICE
+    if "couldn't be drafted just now" in error:
+        return NOT_DRAFTED
+    return next((p for p in PLAIN if error.startswith(p)), NOT_MADE)
+
+
 def daily_limit(status: int, text: str) -> bool:
     t = text.lower()
     return status == 429 and ("perday" in t or "per day" in t or "per_day" in t or "daily" in t)
@@ -123,7 +141,8 @@ async def draft_reading(pages: List[dict], *, firm: str, short: str, title: str,
             if got is None and daily and daily + gone == len(TEXT_MODELS):
                 raise QuotaError("Today's writing allowance is used up. " + last[:160])
             if got is None:
-                raise AudioError("The reading couldn't be drafted just now. Please try again in a minute." + (f" ({last[:120]})" if last else ""))
+                logger.warning("Reading not drafted: %s", last)
+                raise AudioError(NOT_DRAFTED)
             pages_in = {p["page"] for p in batch}
             for s in got:
                 text = re.sub(r"\s*—\s*", ", ", str(s.get("text", ""))).strip()
@@ -165,7 +184,8 @@ async def draft_script(pages: List[dict], *, firm: str, short: str, title: str, 
                     return out
             except Exception as e:  # malformed answer: try the next model
                 last = f"{model}: {e}"
-    raise AudioError("The script couldn't be drafted just now. Please try again in a minute." + (f" ({last[:120]})" if last else ""))
+    logger.warning("Script not drafted: %s", last)
+    raise AudioError(NOT_DRAFTED)
 
 
 async def pick_voices(client: httpx.AsyncClient) -> List[str]:
@@ -268,7 +288,8 @@ async def voice(text: str, client: httpx.AsyncClient, voices: List[str] = None) 
     # were tried and couldn't help either.
     if used_up:
         raise QuotaError("Today's voice allowance is used up. " + used_up[:160])
-    raise AudioError("The voice service is busy or unavailable. " + last[:200])
+    logger.warning("No voice answered: %s", last)
+    raise AudioError(NO_VOICE)
 
 
 def to_mp3(pcm: bytes, rate: int = RATE, channels: int = 1) -> bytes:
@@ -278,7 +299,7 @@ def to_mp3(pcm: bytes, rate: int = RATE, channels: int = 1) -> bytes:
     enc.set_in_sample_rate(rate)
     enc.set_channels(channels)
     enc.set_quality(5)
-    return enc.encode(pcm) + enc.flush()
+    return bytes(enc.encode(pcm) + enc.flush())  # the encoder gives a bytearray, which MongoDB refuses to store
 
 
 async def render(sections: List[dict], on_progress=None, cache=None) -> dict:
