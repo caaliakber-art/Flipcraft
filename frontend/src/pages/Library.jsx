@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "react-router-dom";
-import { AlignLeft, List, Volume2, VolumeX, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, TrendingUp, UserPlus, X } from "lucide-react";
+import { AlignLeft, Building2, Factory, HeartPulse, Landmark, List, Monitor, Pickaxe, Volume2, VolumeX, ArrowLeft, Headphones, Pause, Play, BookOpen, Check, ChevronLeft, ChevronRight, Download, Sparkles, SlidersHorizontal, Bookmark, BookmarkCheck, StickyNote, NotebookPen, Smartphone, SquarePlay, Trash2, Highlighter, Library as LibraryIcon, MessageSquare, MessageSquarePlus, Users, Globe2, ShieldCheck, Lock as LockIcon, Reply, Repeat2, Award, Link2, ListTree, Loader2, Mail, MailPlus, Newspaper, Bell, Search, SearchCheck, Send, Share2, ThumbsUp, TrendingUp, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
 import { FlipBook } from "../components/viewer/FlipBook";
@@ -470,12 +470,52 @@ function KeepAnswer({ t }) {
 }
 
 /* Asking comes with registering: the question waits here and is answered right after. */
-function AskJoin() {
+const EMAIL_OK = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const joinDraft = { name: "", email: "" }; // what was typed in one prompt is still there in the next
+
+/* The whole of registering's first step, right where it is offered: a name and an email, so
+   nobody has to wonder how long the form is. The password follows in the usual dialog.
+   `before` closes or prepares whatever the prompt sits in. */
+function JoinInline({ reason = "desk", button = "Continue", before = null, stacked = false, off = false, className = "", testid }) {
   const desk = useDesk();
+  const [f, setF] = useState(() => ({ name: joinDraft.name || desk.known?.name || "", email: joinDraft.email }));
+  const [err, setErr] = useState("");
+  const tab = off ? -1 : undefined;
+  const next = (who) => { before?.(); desk.need(reason, who); };
+  // a reader we already know on this device only has a password to add
+  if (desk.known?.email) return <button onClick={() => next(null)} tabIndex={tab} className={`h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium ${className}`} data-testid={testid}>{button}</button>;
+  const type = (k) => (e) => { joinDraft[k] = e.target.value; setErr(""); setF((x) => ({ ...x, [k]: e.target.value })); };
+  const submit = (e) => {
+    e.preventDefault();
+    const name = f.name.trim(), email = f.email.trim();
+    if (!name) { setErr("Please tell us your name."); nudgeIn(e.currentTarget, "inline-name"); return; }
+    if (!EMAIL_OK.test(email)) { setErr("That email doesn't look complete. Please check it."); nudgeIn(e.currentTarget, "inline-email"); return; }
+    next({ name, email });
+  };
+  // typing here must not swipe, turn or drag the card underneath
+  const hold = (e) => e.stopPropagation();
+  const keys = (e) => { if (e.key !== "Escape") e.stopPropagation(); };
+  const field = "w-full min-w-0 h-11 rounded-xl bg-black/25 border border-white/20 px-3.5 text-[16px] sm:text-[14.5px] text-white placeholder:text-white/50 select-text cursor-text focus:outline-none focus:border-[color:var(--mist)]";
+  return (
+    <form onSubmit={submit} noValidate onKeyDown={keys} onPointerDown={hold} onClick={hold} className={`w-full ${className}`} data-testid={testid}>
+      <div className={`grid gap-2 ${stacked ? "" : "sm:grid-cols-2"}`}>
+        <input value={f.name} onChange={type("name")} tabIndex={tab} placeholder="Your name" aria-label="Your name" autoComplete="name" enterKeyHint="next" className={field} data-testid="inline-name" />
+        <input type="email" inputMode="email" value={f.email} onChange={type("email")} tabIndex={tab} placeholder="Work email" aria-label="Work email" autoComplete="email" enterKeyHint="go" className={field} data-testid="inline-email" />
+      </div>
+      {err && <p className="mt-2 text-[13px] text-[#ffb4a8]" role="alert" data-testid="inline-error">{err}</p>}
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <button tabIndex={tab} className="h-10 px-5 shrink-0 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium" data-testid="inline-go">{button}</button>
+        <button type="button" onClick={() => next({ email: f.email.trim(), signin: true })} tabIndex={tab} className="h-10 text-[13px] text-white/65 hover:text-white" data-testid="inline-signin">Registered? <span className="text-[color:var(--mist)] font-medium">Sign in</span></button>
+      </div>
+    </form>
+  );
+}
+
+function AskJoin() {
   return (
     <div className="rounded-xl bg-[rgba(157,184,212,0.1)] border border-[rgba(157,184,212,0.25)] p-3.5" data-testid="ask-join">
-      <p className="text-[14px] text-white/90 leading-snug">A good question. Register free, or sign in, and your answer follows right here, drawn from every issue.</p>
-      <button onClick={() => desk.need("ask")} className="mt-2.5 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="ask-join-btn">Get my answer</button>
+      <p className="text-[14px] text-white/90 leading-snug">A good question. Register free with your name and email, and your answer follows right here, drawn from every issue.</p>
+      <JoinInline reason="ask" className="mt-3" testid="ask-join-form" />
     </div>
   );
 }
@@ -503,7 +543,7 @@ function AskThread({ slug, lib, thread, current, onOpen, onReset }) {
           <p className="text-[14px] text-white/60 leading-snug pl-3 border-l-2 border-[rgba(157,184,212,0.6)]">{t.q}</p>
           {t.loading && <p className="flex items-center gap-2 text-[13.5px] text-white/55"><Loader2 className="w-4 h-4 animate-spin" /><WaitWord /></p>}
           {t.error && <p className="text-[13.5px] text-amber-200/90" data-testid="ask-error">{t.error}</p>}
-          {t.join && <AskJoin />}
+          {t.join && t === last && <AskJoin />}
           {t.answer && (
             <div className="rounded-xl bg-white/[0.05] border border-white/[0.07] p-3.5 space-y-3 lib-swap" data-testid="ask-answer">
               <AnswerText text={t.answer} sources={t.sources} lib={lib} onOpen={onOpen} />
@@ -731,7 +771,7 @@ function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onC
               </div>
             )}
             {t.error && <div className={bubbleIn}><p className="text-[14px] text-[#8a4b00]" data-testid="ask-error">{t.error}</p></div>}
-            {t.join && <div className="lib max-w-[90%] rounded-2xl bg-[color:var(--ink)] text-white p-1 [color-scheme:dark]"><AskJoin /></div>}
+            {t.join && t === thread[thread.length - 1] && <div className="lib rounded-2xl bg-[color:var(--ink)] text-white [color-scheme:dark]"><AskJoin /></div>}
             {t.answer && (
               <div className={`${bubbleIn} space-y-2.5`} data-testid="ask-answer">
                 <AnswerText text={t.answer} sources={t.sources} lib={lib} onOpen={onOpen} light />
@@ -1005,6 +1045,26 @@ function IndustrySelect({ lib, value, onChange, className }) {
       <option value="" className="text-black">Your sector (optional)</option>
       {lib.industries.map((x) => <option key={x} value={x} className="text-black">{x}</option>)}
     </select>
+  );
+}
+
+/* Every industry, narrowed as the reader types. Enter takes the first match. */
+function IndustryFind({ all, onPick, compact }) {
+  const [q, setQ] = useState("");
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = all.filter((x) => words.every((w) => x.toLowerCase().split(/[^a-z]+/).some((y) => y.startsWith(w))));
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (words.length && hits[0]) onPick(hits[0]); }} className="mt-3" role="search" aria-label="Find your industry" data-testid="lens-find">
+      <div className="relative">
+        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[color:var(--mist)]" aria-hidden="true" />
+        <input autoFocus={!compact} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type your industry" aria-label="Type your industry" autoComplete="off" enterKeyHint="search"
+          className="w-full h-11 rounded-xl bg-black/25 border border-white/15 pl-10 pr-3.5 text-[16px] placeholder:text-white/50 focus:outline-none focus:border-[color:var(--mist)]" data-testid="lens-find-input" />
+      </div>
+      <div className={`mt-3 flex flex-wrap content-start gap-2 ${compact ? "" : "max-h-[180px] overflow-y-auto lib-scroll"}`} aria-live="polite">
+        {hits.map((x) => <button type="button" key={x} onClick={() => onPick(x)} className="h-8 px-3 rounded-full border border-white/15 text-[13px] text-white/85 hover:bg-white/10" data-testid="lens-pick">{x}</button>)}
+        {!hits.length && <p className="text-[13.5px] text-white/65 py-1.5">Nothing by that name yet. Try a broader word, such as retail or energy.</p>}
+      </div>
+    </form>
   );
 }
 
@@ -1309,6 +1369,7 @@ function ForYou({ slug, lib, items, profile, onOpen, onTune, onAsk = null, onJoi
    swipeable cards. Readers who picked industries get theirs; anyone else can pick one here. */
 const LENS_KEY = (slug) => `fc_lens_${slug}`;
 const LENS_QUICK = ["Real estate and construction", "Mining and metals", "Banking and NBFC", "Manufacturing", "IT and IT-enabled services", "Healthcare and pharma"];
+const LENS_ICON = { "Real estate and construction": Building2, "Mining and metals": Pickaxe, "Banking and NBFC": Landmark, Manufacturing: Factory, "IT and IT-enabled services": Monitor, "Healthcare and pharma": HeartPulse };
 const lensShort = (x) => x.replace(/ and .*$/, "").replace(/,.*$/, "");
 
 /* The briefs as a deck of cards, full screen, the way short-news apps read: flick the top
@@ -1589,18 +1650,36 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
   if (res?.status === "off" && !options.length) return null;
 
   if (!industry) {
+    const quick = LENS_QUICK.filter((x) => all.includes(x));
     return (
       <section className={`${pad} ${compact ? "pt-4" : narrow ? "" : "pb-8"}`} data-testid="lens-invite">
         <div className="max-w-3xl rounded-2xl lib-glass px-5 py-4">
           <p className="text-[16px]">Make this your own edition</p>
           <p className="text-[13.5px] text-white/60 mt-0.5">Pick your industry and read this month's updates in a few lines each, from your side of the table.</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {(more ? all : LENS_QUICK.filter((x) => all.includes(x))).map((x) => (
-              <button key={x} onClick={() => choose(x)} className="h-8 px-3 rounded-full border border-white/15 text-[13px] text-white/85 hover:bg-white/10" data-testid="lens-pick">{more ? x : lensShort(x)}</button>
-            ))}
-            {!more && <button onClick={() => setMore(true)} className="h-8 px-3 rounded-full text-[13px] text-[color:var(--mist)] hover:bg-white/10">More industries</button>}
+          {more ? <IndustryFind all={all} onPick={choose} compact={compact} /> : compact ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {quick.map((x) => (
+                <button key={x} onClick={() => choose(x)} className="h-8 px-3 rounded-full border border-white/15 text-[13px] text-white/85 hover:bg-white/10" data-testid="lens-pick">{lensShort(x)}</button>
+              ))}
+              <button onClick={() => setMore(true)} className="h-8 px-3 rounded-full text-[13px] text-[color:var(--mist)] hover:bg-white/10" data-testid="lens-more">More industries</button>
+            </div>
+          ) : (
+            <div className="mt-4 grid grid-cols-3 gap-2.5">
+              {quick.map((x) => {
+                const Icon = LENS_ICON[x];
+                return (
+                  <button key={x} onClick={() => choose(x)} className="min-w-0 rounded-xl border border-white/15 bg-black/20 px-3.5 py-3 text-left text-[14.5px] text-white/90 hover:bg-white/10 hover:border-[color:var(--mist)] transition-colors" data-testid="lens-pick">
+                    <Icon className="w-[22px] h-[22px] text-[color:var(--mist)]" strokeWidth={1.6} aria-hidden="true" />
+                    <span className="mt-2.5 block truncate">{lensShort(x)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px]">
+            {(more || !compact) && <button onClick={() => setMore(!more)} className="text-[color:var(--mist)] hover:text-white underline-offset-4 hover:underline" data-testid={more ? "lens-fewer" : "lens-more"}>{more ? "Show fewer" : "More industries"}</button>}
+            {onTopics && <button onClick={onTopics} className="text-left text-white/60 hover:text-white underline-offset-4 hover:underline" data-testid="lens-topics">Or start a watchlist of the laws you follow</button>}
           </div>
-          {onTopics && <button onClick={onTopics} className="mt-3 text-[13px] text-white/60 hover:text-white underline-offset-4 hover:underline" data-testid="lens-topics">Or start a watchlist of the laws you follow</button>}
         </div>
       </section>
     );
@@ -2006,10 +2085,10 @@ function VideoSpot({ slug, x, active, muted, wide, onOpen, onProgress, onBlocked
 
 function SpotCard({ slug, lib, x, adviser, firm, onOpen, onJoin, wide, active = false, muted = true, sound = null }) {
   if (x.kind === "video") return <VideoSpot slug={slug} x={{ ...x, lib }} active={active} muted={muted} wide={wide} onOpen={onOpen} onBlocked={sound?.onBlocked} onWake={sound?.onWake} />;
-  return <SpotCardText slug={slug} lib={lib} x={x} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide={wide} />;
+  return <SpotCardText slug={slug} lib={lib} x={x} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide={wide} active={active} />;
 }
 
-function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
+function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide, active = false }) {
   const t = useSpotText(slug, x);
   const sig = useSignals(slug);
   const shell = "h-full rounded-[24px] overflow-hidden shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]";
@@ -2030,7 +2109,7 @@ function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
       <div className={`${shell} bg-[color:var(--navy)] text-white p-7 sm:p-10 flex flex-col justify-center gap-4`}>
         <p className={`${wide ? "text-[34px]" : "text-[27px]"} font-light leading-snug max-w-[22ch]`}>Your Spots carry on into every past issue</p>
         <p className="text-[16px] text-white/70 leading-relaxed">Register free and they keep going back, month by month.</p>
-        <button onClick={onJoin} className="self-start h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium" data-testid="spot-join">Register free</button>
+        <JoinInline reason="lens" before={onJoin} stacked off={!active} className="max-w-[400px]" testid="spot-join" />
       </div>
     );
   }
@@ -2946,10 +3025,10 @@ function joinPerks(reason, lib) {
 /* Registration as quick as it can be: name and email, then a password, and they're in.
    Everything else (industries, topics, company, issue emails) waits for the profile. A reader
    we already know on this device (from the issue email or an earlier visit) only adds a password. */
-function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: knownEmail = "", item = null, onClose, onDone }) {
-  const [mode, setMode] = useState(reason === "again" ? "signin" : "join");
-  const [f, setF] = useState({ name: knownName, email: knownEmail, password: "", website: "" });
-  const [step, setStep] = useState(knownName && knownEmail ? "secret" : "who"); // who | secret
+function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: knownEmail = "", given = null, item = null, onClose, onDone }) {
+  const [mode, setMode] = useState(reason === "again" || given?.signin ? "signin" : "join");
+  const [f, setF] = useState({ name: given?.name || knownName, email: given?.email || knownEmail, password: "", website: "" });
+  const [step, setStep] = useState((given?.name && given?.email) || (knownName && knownEmail) ? "secret" : "who"); // who | secret; `given` was typed beside the prompt
   const edition = reason === "edition";
   // an industry already picked on the "in short" cards carries over, so their briefs are ready
   const industries = useMemo(() => { try { const x = localStorage.getItem(LENS_KEY(slug)); return x && lib.industries?.includes(x) ? [x] : []; } catch { return []; } }, [slug, lib.industries]);
@@ -2963,6 +3042,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
   const first = (f.name || "").trim().split(/\s+/)[0];
   const go = (m) => { setMode(m); setErr(""); setSent(false); };
   const welcome = (data, joined) => {
+    joinDraft.name = ""; joinDraft.email = "";
     const n = (data.name || "").split(" ")[0];
     toast.success(joined ? `Welcome${n ? `, ${n}` : ""}. You're in.` : `Welcome back${n ? `, ${n}` : ""}.`, { icon: <DrawnTick className="w-5 h-5" delay={200} /> });
     onDone({ token: data.token, name: data.name }, false, joined);
@@ -2974,7 +3054,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
     if (mode === "join" && step === "who") {
       const email = f.email.trim();
       if (!f.name.trim()) { setErr("Please tell us your name."); nudgeIn(form, "join-name"); return; }
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setErr("That email doesn't look complete. Please check it."); nudgeIn(form, "join-email"); return; }
+      if (!EMAIL_OK.test(email)) { setErr("That email doesn't look complete. Please check it."); nudgeIn(form, "join-email"); return; }
       setF((x) => ({ ...x, email })); setStep("secret"); return;
     }
     setBusy(true);
@@ -3009,7 +3089,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
   const joinWho = mode === "join" && step === "who";
   const secretField = (
     <div className="relative">
-      <input ref={pwRef} required minLength={8} type={show ? "text" : "password"} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "join" ? "Choose a password (8 or more characters)" : "Password"} aria-label="Password" autoComplete={mode === "join" ? "new-password" : "current-password"} className={`${field} pr-16`} data-testid="join-password" />
+      <input ref={pwRef} required minLength={8} type={show ? "text" : "password"} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder={mode === "join" ? "Password, 8 or more characters" : "Password"} aria-label="Password" autoComplete={mode === "join" ? "new-password" : "current-password"} className={`${field} pr-16`} data-testid="join-password" />
       <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-full text-[12px] text-white/60 hover:text-white hover:bg-white/10">{show ? "Hide" : "Show"}</button>
     </div>
   );
@@ -3055,7 +3135,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
           {mode === "signin" && <div className="text-right"><button type="button" onClick={() => go("forgot")} className="text-[13px] text-[color:var(--mist)] hover:text-white" data-testid="join-forgot">Forgot password?</button></div>}
           <input tabIndex={-1} autoComplete="off" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} className="hidden" aria-hidden="true" />
           {err && <p className="text-[13px] text-[#ffb4a8]" role="alert" data-testid="join-error">{err}</p>}
-          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{joinWho ? "Continue" : mode === "join" ? (edition ? "Make it mine" : "Start reading") : mode === "forgot" ? "Email me a link" : "Sign in"}</button>
+          <button disabled={busy} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="join-submit">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{joinWho ? "Continue" : mode === "join" ? (edition ? "Make it mine" : reason === "ask" ? "Get my answer" : "Start reading") : mode === "forgot" ? "Email me a link" : "Sign in"}</button>
         </form>
         )}
         <p className="mt-3 text-center text-[13.5px] text-white/60">
@@ -3524,8 +3604,8 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
           </>) : (
             <section className="rounded-2xl lib-glass p-4">
               <p className="text-[14px]">Make this profile yours on every device</p>
-              <p className="text-[13px] text-white/60 mt-1">Register or sign in to keep your details, a desk and your questions, wherever you read.</p>
-              <button onClick={onJoin} className="mt-3 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="profile-join">Register or sign in</button>
+              <p className="text-[13px] text-white/60 mt-1">Add your name and email to keep your details, a desk and your questions, wherever you read.</p>
+              <JoinInline reason="desk" before={onJoin} className="mt-3" testid="profile-join" />
             </section>
           )}
           <section className="space-y-2.5 pt-1">
@@ -4495,11 +4575,11 @@ function AlsoInside({ item, onOpen }) {
   const rest = flatHeads(item).filter((h) => h.page != null && !shown.includes(h.title)).slice(0, 7);
   if (rest.length < 2) return null;
   return (
-    <section className="mt-6 px-5" aria-label={`Also in ${issueName(item)}`} data-testid="also-inside">
+    <section className="mt-6 px-5 [@media(max-height:720px)]:hidden" aria-label={`Also in ${issueName(item)}`} data-testid="also-inside">
       <h2 className="text-[15px] text-white/60 mb-2">Also in {undated(item) ? "this issue" : monthOf(item)}</h2>
       <ul className="border-b border-white/10">
         {rest.map((h, i) => (
-          <li key={h.idx} className={`border-t border-white/10 ${i > 4 ? "[@media(max-height:820px)]:hidden" : i > 2 ? "[@media(max-height:680px)]:hidden" : ""}`}>
+          <li key={h.idx} className={`border-t border-white/10 ${i > 4 ? "[@media(max-height:940px)]:hidden" : i > 2 ? "[@media(max-height:800px)]:hidden" : ""}`}>
             <button onClick={() => onOpen(item, h.page)} className="group w-full py-3 flex items-center gap-4 text-left text-[14.5px] text-white/80 hover:text-white">
               <span className="flex-1 min-w-0 truncate">{h.title}</span>
               <span className="lib-cond shrink-0 text-[12.5px] text-white/50">{sectionTopic(h.section) || h.section}</span>
@@ -5725,7 +5805,9 @@ export default function Library({ embed = false }) {
   // my desk: theirs once this device has their own sign-in
   const [deskItems, setDeskItems] = useState([]);
   const [deskOpen, setDeskOpen] = useState(false);
-  const [deskJoin, setDeskJoin] = useState(false);
+  const [deskJoin, setDeskJoinWhy] = useState(false);
+  const [joinGiven, setJoinGiven] = useState(null); // name and email already typed beside a prompt
+  const setDeskJoin = useCallback((why, given = null) => { setDeskJoinWhy(why); setJoinGiven(given); }, []);
   const deskOk = !!(reader?.token && profile?.own);
   useEffect(() => {
     if (!deskOk) { setDeskItems([]); return; }
@@ -5738,7 +5820,8 @@ export default function Library({ embed = false }) {
   const desk = useMemo(() => ({
     ok: deskOk, items: deskItems,
     open: () => (deskOk ? setDeskOpen(true) : setDeskJoin("desk")),
-    need: (why) => setDeskJoin(typeof why === "string" ? why : "desk"),
+    known: { name: profile?.name || reader?.name || "", email: profile?.own && !profile?.has_password ? profile?.email || "" : "" },
+    need: (why, given = null) => setDeskJoin(typeof why === "string" ? why : "desk", given),
     add: async (body, msg) => {
       if (!deskOk) { setDeskJoin(body?.kind === "answer" ? "save" : body?.kind === "highlight" ? "highlight" : "save"); return false; }
       try {
@@ -5756,7 +5839,7 @@ export default function Library({ embed = false }) {
       setDeskItems((l) => l.map((d) => (d.id === id ? { ...d, note } : d)));
       try { await publicApi.put(`/public/libraries/${slug}/desk/${id}`, { note }); } catch (e) { toast.error(errMsg(e)); }
     },
-  }), [deskOk, deskItems, slug]);
+  }), [deskOk, deskItems, slug, setDeskJoin, profile, reader]);
   const hero = useTilt(7);
   const mobile = useIsMobile();
   const focusTimer = useRef(0);
@@ -6275,7 +6358,7 @@ export default function Library({ embed = false }) {
       {profile?.own && (resetAsk || profile.must_change) && !pwLater && (
         <NewPassword slug={slug} onClose={() => { setPwLater(true); setResetAsk(false); }} onDone={() => { setResetAsk(false); setProfile((p) => ({ ...p, has_password: true, must_change: false })); }} />
       )}
-      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} name={profile?.name || reader?.name || ""} email={profile?.own && !profile?.has_password ? profile?.email || "" : ""} onClose={() => setDeskJoin(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setDeskJoin(false); if (joined && !toured(slug)) setTourWant(true); }} />}
+      {deskJoin && <DeskJoin slug={slug} lib={lib} reason={deskJoin} given={joinGiven} name={profile?.name || reader?.name || ""} email={profile?.own && !profile?.has_password ? profile?.email || "" : ""} onClose={() => setDeskJoin(false)} onDone={(r, news, joined) => { remember(r); if (news) setSubscribed(true); setDeskJoin(false); if (joined && !toured(slug)) setTourWant(true); }} />}
       {tour && <Tour lib={lib} phone={mobile} describes={profile?.describes} onDone={endTour} />}
     </div>
     </Desk.Provider>
