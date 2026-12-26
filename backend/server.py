@@ -315,9 +315,6 @@ def read_reader(token: Optional[str]) -> Optional[dict]:
         return None
 
 
-ASK_FREE = 2  # questions a day a visitor can ask before registering
-
-
 def gate_on(lib: dict) -> bool:
     return lib.get("archive_gate", True) is not False
 
@@ -330,9 +327,8 @@ async def public_fid_of(lib: dict) -> Optional[str]:
 
 
 def known_reader(lib: dict, token: Optional[str]) -> bool:
-    """A registered reader of this library (or a library that keeps nothing back)."""
-    if not gate_on(lib):
-        return True
+    """A registered reader of this library. Opening past issues to everyone (archive_gate off)
+    opens the pages only: what the AI writes still comes with registering."""
     c = read_reader(token)
     return bool(c and c.get("lib") == lib["id"])
 
@@ -398,6 +394,13 @@ async def door(request: Request) -> None:
     # the PDF is a plain link, so its reader arrives in the address instead of a header
     if hit[2] and not await is_in(hit[2], h.get("x-reader") or request.query_params.get("t"), h.get("authorization")):
         raise HTTPException(status_code=401, detail="invite_only")
+
+
+async def ai_shut(lib: dict, fid: str, reader: Optional[str], authorization: Optional[str]) -> bool:
+    """Whether a past issue's cards, written by AI on request, are kept from this visitor."""
+    if lib.get("invite_only"):
+        return bool(await gate_for(fid, reader, authorization))
+    return not known_reader(lib, reader)
 
 
 async def gate_for(fid: str, reader: Optional[str], authorization: Optional[str] = None) -> Optional[dict]:
@@ -4488,7 +4491,7 @@ async def lens_public(slug: str, industry: str, fid: Optional[str] = None, x_rea
     fid = fid or pub
     if not fid or fid not in {i["flipbook_id"] for i in lib.get("items", [])}:
         raise HTTPException(status_code=404, detail="Issue not found")
-    if fid != pub and await gate_for(fid, x_reader, authorization):
+    if fid != pub and await ai_shut(lib, fid, x_reader, authorization):
         raise HTTPException(status_code=401, detail="reader")
     plan = await workspace_plan(lib["owner_hash"])
     if not plan.get("ai_search") or not lens_mod.key():
@@ -4583,7 +4586,7 @@ async def reader_space(slug: str, fid: Optional[str] = None, industry: Optional[
     order = monthly_order(lib)
     if not fid or fid not in {i["flipbook_id"] for i in lib.get("items", [])}:
         raise HTTPException(status_code=404, detail="Issue not found")
-    if fid != pub and await gate_for(fid, x_reader, authorization):
+    if fid != pub and await ai_shut(lib, fid, x_reader, authorization):
         raise HTTPException(status_code=401, detail="reader")
     nxt = order[order.index(fid) + 1] if fid in order and order.index(fid) + 1 < len(order) else None
     item = next(i for i in lib["items"] if i["flipbook_id"] == fid)
@@ -6214,12 +6217,18 @@ async def ask_library(slug: str, body: AskIn, request: Request, background: Back
         raise HTTPException(status_code=404, detail="Library not found")
     rd = read_reader(x_reader)
     sid = rd["sid"] if rd and rd.get("lib") == lib["id"] else None
-    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "id": 1, "industry": 1, "industries": 1, "invite_role": 1, "personal": 1}) if sid else None
+    who = await db.subscribers.find_one({"library_id": lib["id"], "id": sid}, {"_id": 0, "id": 1, "industry": 1, "industries": 1, "invite_role": 1, "personal": 1,
+                                                                                      "sessions_from": 1, "proven_from": 1}) if sid else None
     plan = await workspace_plan(lib["owner_hash"])
     if not plan.get("ai_search") or not ask_mod.key():
         raise HTTPException(status_code=503, detail="Ask isn't available on this library.")
     # the leadership group (signed in themselves, not a typed address) and the owner ask freely
     free = bool(who and who.get("invite_role") == "leader" and rd.get("own", True) is not False) or await is_owner(lib, authorization)
+    # Every question costs money, so asking is for registered readers, signed in themselves (the same
+    # rule as My desk and comments), and for the team, whether or not past issues are open to all.
+    ses = session_of(rd, who)
+    if not free and not (ses and ses["own"]) and not await is_colleague(lib, authorization):
+        raise HTTPException(status_code=401, detail="ask_register")
     left = None
     if lib.get("invite_only") and who is not None and not free:
         since, opens = invites.ask_window(lib)
@@ -6228,8 +6237,6 @@ async def ask_library(slug: str, body: AskIn, request: Request, background: Back
             raise HTTPException(status_code=429, detail=f"You've asked your questions for this month. Ask again from {opens.day} {opens:%B}. Until then, search covers every issue, and our team is happy to hear from you.")
     if not free and await asked_today(lib["id"]) >= ask_total(lib) * ASK_ROOM:
         raise HTTPException(status_code=429, detail=ask_mod.RESTING)
-    if not sid and not free and gate_on(lib) and await over_limit(f"askfree:{lib['id']}:{client_ip(request)}", ASK_FREE, 86400):
-        raise HTTPException(status_code=401, detail="ask_register")
     if await over_limit(f"ask:{sid or client_ip(request)}", ASK_RUNAWAY if free else ASK_PER_HOUR, 3600):  # a whole office can share one address
         raise HTTPException(status_code=429, detail="Let's pause here for a little while. You can keep searching every issue in the meantime.")
 

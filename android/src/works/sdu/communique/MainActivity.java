@@ -31,7 +31,9 @@ import android.widget.TextView;
 public class MainActivity extends Activity {
 
     static final String HOME = "https://flipcraft.onrender.com/";
-    static final String HOST = "flipcraft.onrender.com";
+    // Both addresses stay inside the app, so it keeps working through the move to the firm's own one.
+    // On the day of the move, change HOME and build a new version.
+    static final String[] HOSTS = {"flipcraft.onrender.com", "communique.sdu.works"};
     static final int NAVY = Color.parseColor("#204262");
     static final int FILE_REQUEST = 41;
 
@@ -92,7 +94,9 @@ public class MainActivity extends Activity {
     }
 
     static boolean isOwnSite(Uri u) {
-        return u != null && "https".equals(u.getScheme()) && HOST.equalsIgnoreCase(u.getHost());
+        if (u == null || !"https".equals(u.getScheme())) return false;
+        for (String h : HOSTS) if (h.equalsIgnoreCase(u.getHost())) return true;
+        return false;
     }
 
     void setupWebView() {

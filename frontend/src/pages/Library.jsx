@@ -338,10 +338,12 @@ const looksLikeQuestion = (q) => q.trim().split(/\s+/).length >= 3 || /\?\s*$/.t
 
 // The conversation follows the reader from the home search into the reader's side panel.
 const askThreads = {};
+const askedAgain = new Set(); // questions already sent again after registering
 function useAsk(slug, current, about = null) {
   const [thread, setThreadState] = useState(() => askThreads[slug] || []);
   const setThread = useCallback((fn) => setThreadState((l) => { const next = typeof fn === "function" ? fn(l) : fn; askThreads[slug] = next; return next; }), [slug]);
   const busy = thread.some((t) => t.loading);
+  const desk = useDesk();
   const ask = useCallback(async (question) => {
     const q = question.trim();
     if (q.length < 2 || busy) return;
@@ -351,13 +353,21 @@ function useAsk(slug, current, about = null) {
     const id = Date.now();
     setThread((l) => [...l, { id, q, loading: true }]);
     try {
-      const { data } = await publicApi.post(`/public/libraries/${slug}/ask`, { question: q, history, flipbook_id: about?.it?.flipbook_id || current?.flipbook_id || "" });
+      const { data } = await publicApi.post(`/public/libraries/${slug}/ask`, { question: q, history, flipbook_id: about?.it?.flipbook_id || current?.flipbook_id || "" }, { headers: staffHeaders() });
       setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, ...data } : t)));
     } catch (e) {
       const join = e?.response?.status === 401 && e.response.data?.detail === "ask_register";
       setThread((l) => l.map((t) => (t.id === id ? { ...t, loading: false, error: join ? "" : errMsg(e), join } : t)));
     }
   }, [slug, current, about, thread, busy, setThread]);
+  // Someone who registers to get an answer gets it: their question is asked again, once.
+  const waiting = thread[thread.length - 1]?.join ? thread[thread.length - 1] : null;
+  useEffect(() => {
+    if (!desk.ok || !waiting || askedAgain.has(waiting.id)) return;
+    askedAgain.add(waiting.id);
+    setThread((l) => l.filter((t) => t.id !== waiting.id));
+    ask(waiting.q);
+  }, [desk.ok, waiting, ask, setThread]);
   return { thread, ask, busy, reset: () => setThread([]) };
 }
 
@@ -457,13 +467,13 @@ function KeepAnswer({ t }) {
   );
 }
 
-/* Ask has given a visitor a taste; registering keeps the answers coming. */
+/* Asking comes with registering: the question waits here and is answered right after. */
 function AskJoin() {
   const desk = useDesk();
   return (
     <div className="rounded-xl bg-[rgba(157,184,212,0.1)] border border-[rgba(157,184,212,0.25)] p-3.5" data-testid="ask-join">
-      <p className="text-[14px] text-white/90 leading-snug">There's more to ask. Register for free to keep asking SDU, with answers drawn from every past issue.</p>
-      <button onClick={() => desk.need("ask")} className="mt-2.5 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="ask-join-btn">Register and keep asking</button>
+      <p className="text-[14px] text-white/90 leading-snug">A good question. Register free, or sign in, and your answer follows right here, drawn from every issue.</p>
+      <button onClick={() => desk.need("ask")} className="mt-2.5 h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="ask-join-btn">Get my answer</button>
     </div>
   );
 }
@@ -1418,7 +1428,7 @@ function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin
       <div className="flex-1 flex flex-col justify-center items-start">
         <Sparkles className="w-6 h-6 text-[color:var(--mist)]" />
         <p className="mt-3 text-[26px] font-light leading-tight">{x.past ? "Keep going through past issues" : "Read every brief, free"}</p>
-        <p className="mt-3 text-[15px] text-white/65 leading-relaxed">Register once to read all the briefs for {industry.toLowerCase()}, every past issue, and your own edition of the {lib.title}.</p>
+        <p className="mt-3 text-[15px] text-white/65 leading-relaxed">Register once to read all the briefs for {industry.toLowerCase()}{lib.archive_gate ? ", every past issue," : ""} and your own edition of the {lib.title}.</p>
         <button onClick={() => { onClose(); onJoin?.(); }} className="mt-6 h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium" data-testid="reel-join">Register free</button>
       </div>
     );
@@ -1667,7 +1677,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
           {cards.some((c) => c.locked) ? (
             <div className="snap-start shrink-0 w-[260px] rounded-2xl border border-[rgba(157,184,212,0.35)] bg-[rgba(157,184,212,0.08)] p-5 flex flex-col justify-center" data-testid="lens-invite-more">
               <p className="text-[16px] leading-snug">{cards.filter((c) => c.locked).length} more {cards.filter((c) => c.locked).length === 1 ? "brief" : "briefs"} for {industry.toLowerCase()} this month</p>
-              <p className="mt-2 text-[13.5px] text-white/65 leading-relaxed">Register free and read every one, plus each past issue and your own edition of the {lib.title}.</p>
+              <p className="mt-2 text-[13.5px] text-white/65 leading-relaxed">Register free and read every one, {lib.archive_gate ? "plus each past issue and" : "with"} your own edition of the {lib.title}.</p>
               <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid="lens-join">Register free</button>
             </div>
           ) : (
@@ -2913,7 +2923,7 @@ const JOIN_COPY = {
   highlight: ["Keep this passage", "Highlight what matters and find it again, with your notes, on any device."],
   save: ["Keep this page for later", "Save pages and write private notes beside them, ready on any device."],
   note: ["Make a note of it", "Write private notes beside any page and find them again on any device."],
-  ask: ["Keep asking {firm}", "Ask anything about the {title} and get answers drawn from every issue, with the page each point comes from."],
+  ask: ["Ask {firm}", "Ask anything about the {title} and get answers drawn from every issue, with the page each point comes from."],
   desk: ["Your own desk", "Save pages, highlight passages, keep notes and answers, all in one place on every device you use."],
   welcome: ["Get more from every issue", "Registering is free and takes a moment. Here is what opens up for you."],
 };
@@ -6043,7 +6053,7 @@ export default function Library({ embed = false }) {
             )}
             {!embed && myInvites?.codes?.length > 0 && <InviteButton n={myInvites.codes.filter((c) => c.state === "open").length} onClick={() => setInvitesOpen(true)} />}
             {items.length > 0 && !embed && !reader && !lib.invite_only && (
-              <button onClick={() => setGate({ why: "welcome" })} className="h-9 rounded-full flex items-center gap-2 text-[14px] px-2.5 sm:px-3.5 hover:bg-white/10 text-[color:var(--mist)]" title="Register free: every past issue, your own edition, Ask and your desk" data-testid="join-open">
+              <button onClick={() => setGate({ why: "welcome" })} className="h-9 rounded-full flex items-center gap-2 text-[14px] px-2.5 sm:px-3.5 hover:bg-white/10 text-[color:var(--mist)]" title={`Register free: ${lib.archive_gate ? "every past issue, " : ""}your own edition, Ask and your desk`} data-testid="join-open">
                 <UserPlus className="w-4 h-4" /><span className={mobile && !open ? "" : "hidden sm:inline"}>{mobile ? "Register" : "Register free"}</span>
               </button>
             )}
