@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Award, Check, Copy, Loader2, MailOpen, Play, Share2, Ticket, X } from "lucide-react";
 import { toast } from "sonner";
 import { copyText, errMsg, fileUrl, publicApi, pulse } from "../lib/api";
+import { nudgeIn, nudgeInvalid } from "../lib/nudge";
 
 /* The welcome page of a library that is open by invitation, the one item a shared link opens,
    and the codes a colleague has to pass on. The rules live on the server (backend/invites.py). */
@@ -65,10 +66,11 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
   const domain = (lib.domain || "").toLowerCase().replace(/^@/, "");
   const toSecret = (e) => {
     e.preventDefault(); setErr("");
+    const form = e.currentTarget;
     const em = f.email.trim().toLowerCase();
-    if (!f.name.trim()) { setErr("Please tell us your name."); return; }
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { setErr("That email doesn't look complete. Please check it."); return; }
-    if (lib.colleagues_only && domain && !em.endsWith(`@${domain}`)) { setErr(`This invitation is for ${firm} colleagues. Please use your ${domain} email.`); return; }
+    if (!f.name.trim()) { setErr("Please tell us your name."); nudgeIn(form, "door-name"); return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { setErr("That email doesn't look complete. Please check it."); nudgeIn(form, "door-email"); return; }
+    if (lib.colleagues_only && domain && !em.endsWith(`@${domain}`)) { setErr(`This invitation is for ${firm} colleagues. Please use your ${domain} email.`); nudgeIn(form, "door-email"); return; }
     setF((x) => ({ ...x, email: em })); setStep("secret");
   };
   const known = !!(reader?.token && profile?.own); // has an account here, but isn't in
@@ -94,10 +96,12 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
   }, [slug, sharedCode]);
 
   const run = (fn) => async (e) => {
+    const form = e?.currentTarget;
     e?.preventDefault(); setBusy(true); setErr("");
     try { await fn(); } catch (x) {
       if (x?.response?.status === 409 && /Sign in/.test(x.response.data?.detail || "")) setMode("signin");
       setErr(x?.response ? errMsg(x) : x?.message || errMsg(x));
+      if (x?.response?.status === 401) nudgeIn(form, "door-password");
     }
     setBusy(false);
   };
@@ -146,7 +150,7 @@ export function InviteDoor({ slug, lib, firm, reader, profile, code: given = "",
       </header>
       <main className={`relative z-10 flex-1 w-full mx-auto px-5 sm:px-8 py-8 sm:py-12 grid gap-10 items-center ${shared ? "max-w-5xl lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-16" : "max-w-[440px]"}`}>
         {shared && <Shared x={shared} lib={lib} firm={firm} />}
-        <section className="w-full" aria-live="polite">
+        <section className="w-full" aria-live="polite" onInvalidCapture={(e) => nudgeInvalid({ target: e.target, currentTarget: e.target.form })}>
           {!shared && lib.pitch_title && ["code", "look"].includes(mode) && <p className="mb-3 text-[16px] text-[color:var(--mist)]">{lib.pitch_title}</p>}
           <h1 className={`font-light leading-[1.08] tracking-[-0.02em] ${shared ? "text-[30px]" : "text-[clamp(34px,8vw,46px)]"}`}>{mode === "look" ? "Opening your invitation" : title}</h1>
           {mode === "look" ? <Loader2 className="mt-6 w-6 h-6 animate-spin text-white/60" /> : <p className="mt-3 text-[16px] text-white/70 leading-relaxed">{line}</p>}

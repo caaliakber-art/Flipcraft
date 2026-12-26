@@ -18,6 +18,8 @@ import { ReaderNotify } from "../components/Notify";
 import { ReplyBox } from "../components/ReplyBox";
 import { LeaderCard, PERSONAL_NAME, ReaderHead, ReaderMark } from "../components/ReaderMark";
 import { TagBox, Tagged, tagKeys } from "../components/TagBox";
+import { DrawnTick } from "../components/DrawnTick";
+import { nudgeIn, nudgeInvalid } from "../lib/nudge";
 
 // a tiny tap of the phone's motor for a kept Spot or a changed tab (phones that support it)
 const tick = (ms = 8) => { try { if (!reduceMotion()) navigator.vibrate?.(ms); } catch { /* not supported */ } };
@@ -323,7 +325,7 @@ function HitGroup({ group, lib, terms, onOpen }) {
         <button key={r.page} onClick={() => onOpen(meta, r.page, terms)} className="w-full text-left px-3 py-2.5 hover:bg-white/[0.07] focus-visible:bg-white/[0.07] focus:outline-none transition-colors flex gap-3" data-testid={`search-hit-${r.flipbook_id}-${r.page}`}>
           <span className="lib-cond shrink-0 w-11 text-[12px] text-[color:var(--mist)] pt-0.5">Page {r.page + 1}</span>
           {r.locked
-            ? <span className="text-[13.5px] leading-relaxed text-white/60 flex items-center gap-1.5" data-testid="search-hit-locked"><Sparkles className="w-3.5 h-3.5 shrink-0 text-[color:var(--mist)]" />Found in a past issue. Register free to read it, and every other issue.</span>
+            ? <span className="text-[13.5px] leading-relaxed text-white/60 flex items-center gap-1.5" data-testid="search-hit-locked"><UserPlus className="w-3.5 h-3.5 shrink-0 text-[color:var(--mist)]" />Found in a past issue. Register free to read it, and every other issue.</span>
             : <span className="text-[13.5px] leading-relaxed text-white/80 line-clamp-3">{highlight(r.snippet, terms)}</span>}
         </button>
       ))}
@@ -426,13 +428,13 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
   if (state === "done") {
     return (
       <div className="rounded-xl bg-white/[0.06] border border-white/10 p-4 lib-swap" data-testid="handover-done">
-        <div className="flex items-center gap-2 text-[14.5px] font-medium"><Check className="w-4 h-4" />Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</div>
+        <div className="flex items-center gap-2 text-[14.5px] font-medium"><DrawnTick className="w-5 h-5 text-[color:var(--mist)]" />Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</div>
         <p className="mt-1 text-[13.5px] text-white/65 leading-relaxed">Someone from our team will write to you within two working days to find a convenient time.{lib.brand?.contact ? <> If it is urgent, write to <a href={`mailto:${lib.brand.contact}`} className="underline">{lib.brand.contact}</a>.</> : null}</p>
       </div>
     );
   }
   return (
-    <form onSubmit={submit} className="rounded-xl bg-white/[0.06] border border-white/10 p-4 space-y-2.5 lib-swap" data-testid="handover-form">
+    <form onSubmit={submit} onInvalidCapture={nudgeInvalid} className="rounded-xl bg-white/[0.06] border border-white/10 p-4 space-y-2.5 lib-swap" data-testid="handover-form">
       <div>
         <p className="text-[14.5px] font-medium">Discuss this with {brand}</p>
         <p className="text-[12.5px] text-white/55 leading-relaxed mt-0.5">A member of our team will read your question and get back to you personally.</p>
@@ -445,7 +447,7 @@ function HandoverForm({ slug, lib, thread, issue, onDone, onCancel }) {
       </div>
       <input value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
       <textarea value={f.message} onChange={set("message")} rows={2} placeholder="What would you like to discuss? Please don't include confidential details." className={`${field} h-auto py-2 resize-none`} />
-      <label className="flex items-center gap-2 text-[13px] text-white/75 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />Also send me each new issue</label>
+      <label className="flex items-center gap-2 text-[13px] text-white/75 cursor-pointer"><input type="checkbox" checked={news} onChange={(e) => setNews(e.target.checked)} className="lib-check" />Also send me each new issue</label>
       <div className="flex gap-2 pt-1">
         <button disabled={state === "sending"} className="flex-1 h-10 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium disabled:opacity-60 flex items-center justify-center gap-2" data-testid="handover-submit">
           {state === "sending" && <Loader2 className="w-4 h-4 animate-spin" />}Request a conversation
@@ -625,7 +627,7 @@ function SearchPanel({ slug, lib, current, readPage, onOpen, onClose, autoFocus 
                   <button key={r.flipbook_id + r.page} onClick={() => onOpen(meta, r.page, r.terms)} className="w-full text-left rounded-xl px-2.5 py-2.5 hover:bg-white/[0.07] focus-visible:bg-white/[0.07] focus:outline-none transition-colors flex gap-3 lib-swap" data-testid={`related-${r.flipbook_id}-${r.page}`}>
                     <img src={fileUrl(r.thumb)} alt="" className="w-9 shrink-0 self-start rounded-[2px] shadow-md bg-white" />
                     <span className="min-w-0">
-                      <span className="block text-[13.5px] font-medium">{issueName(meta)}<span className="lib-cond font-normal text-[12px] text-[color:var(--mist)] ml-2">Page {r.page + 1}</span>{r.locked && <Sparkles className="inline w-3 h-3 ml-1.5 -mt-0.5 text-[color:var(--mist)]" aria-label="Free for registered readers" />}</span>
+                      <span className="block text-[13.5px] font-medium">{issueName(meta)}<span className="lib-cond font-normal text-[12px] text-[color:var(--mist)] ml-2">Page {r.page + 1}</span>{r.locked && <UserPlus className="inline w-3 h-3 ml-1.5 -mt-0.5 text-[color:var(--mist)]" aria-label="Free for registered readers" />}</span>
                       <span className="block text-[13px] leading-snug text-white/70 line-clamp-2 mt-0.5">{there ? there.title : highlight(r.snippet, r.terms)}</span>
                       {r.terms?.length > 0 && <span className="lib-cond block text-[11.5px] text-white/40 mt-1 truncate">Shared terms: {r.terms.slice(0, 3).join(", ")}</span>}
                     </span>
@@ -692,7 +694,7 @@ function AskChat({ slug, lib, about = null, onClearAbout = () => {}, onOpen, onC
     } else { el.style.transition = "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)"; el.style.transform = ""; }
   };
   return createPortal(
-    <div ref={pane} onTouchStart={tStart} onTouchMove={tMove} onTouchEnd={tEnd} onTouchCancel={tEnd} className="fixed inset-x-0 top-0 z-[45] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ bottom: "calc(56px + env(safe-area-inset-bottom))", "--ink": "#0a1626", "--mist": "#9db8d4", "--navy": "#204262" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
+    <div ref={pane} onTouchStart={tStart} onTouchMove={tMove} onTouchEnd={tEnd} onTouchCancel={tEnd} className="fixed inset-x-0 top-0 z-[45] flex flex-col bg-[#eef3f8] text-[#1b2a3a] lib-fade" style={{ fontFamily: "Roboto, system-ui, sans-serif", bottom: "calc(56px + env(safe-area-inset-bottom))", "--ink": "#0a1626", "--mist": "#9db8d4", "--navy": "#204262" }} role="dialog" aria-label={`Ask ${firm}`} data-testid="ask-chat">
       <header className="shrink-0 flex items-center gap-3 px-2 h-14 bg-white border-b border-[#dfe8f1]" style={{ paddingTop: "env(safe-area-inset-top)" }}>
         <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full hover:bg-[#eef3f8]" aria-label="Back" data-testid="ask-chat-close"><ArrowLeft className="w-5 h-5" /></button>
         <div className="w-9 h-9 rounded-full bg-[#1d4f7c] text-white grid place-items-center text-[12px] font-semibold tracking-wide shrink-0">{firm.slice(0, 3).toUpperCase()}</div>
@@ -1118,7 +1120,7 @@ function PrefsDialog({ slug, lib, topics, profile, onClose, onSaved }) {
       <form onSubmit={save} className="lib-solid lib-spot relative w-[min(520px,100%)] max-h-full overflow-y-auto lib-scroll rounded-3xl p-6 sm:p-8 space-y-5">
         <button type="button" onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
         <div>
-          <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" />Your edition</p>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)]">Your edition</p>
           <h2 className="mt-1 text-[26px] font-light leading-tight">{first ? `${first}, what should come first?` : "What should come first?"}</h2>
           <p className="mt-2 text-[14px] text-white/60 leading-relaxed">Pick the subjects you watch, and add words of your own. They lead every visit, the dates to act on, and your short audio briefing.</p>
         </div>
@@ -1256,7 +1258,6 @@ function ForYou({ slug, lib, items, profile, onOpen, onTune, onAsk = null, onJoi
     return (
       <section className={`${pad} ${compact ? "pt-4" : "pt-2 pb-8"}`} data-testid="for-you-invite">
         <button onClick={onTune} className="w-full max-w-3xl text-left rounded-2xl lib-glass px-5 py-4 flex items-center gap-4 hover:bg-white/[0.12] transition-colors">
-          <span className="w-10 h-10 rounded-full bg-white/10 grid place-items-center shrink-0"><Sparkles className="w-[18px] h-[18px] text-[color:var(--mist)]" /></span>
           <span className="flex-1 min-w-0">
             <span className="block text-[16px]">Start your watchlist</span>
             <span className="block text-[13.5px] text-white/60 mt-0.5">Add the laws and words you keep an eye on, such as GST, FEMA or "TDS on rent". Each issue opens with what moved on them.</span>
@@ -1419,14 +1420,13 @@ function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin
   const face = (x) => {
     if (x.kind === "issue") return (
       <div className="flex-1 flex flex-col justify-center items-start">
-        <p className="lib-cond uppercase tracking-[0.18em] text-[12px] text-[color:var(--mist)]">Earlier</p>
+        <p className="lib-cond text-[13px] text-[color:var(--mist)]">Earlier</p>
         <p className="mt-2 text-[40px] font-light leading-none tracking-[-0.02em]">{issueName(x.issue)}</p>
         <p className="mt-4 text-[15px] text-white/65 leading-relaxed">{x.n} {x.n === 1 ? "brief" : "briefs"} for {industry.toLowerCase()} from this issue. Keep swiping.</p>
       </div>
     );
     if (x.kind === "join") return (
       <div className="flex-1 flex flex-col justify-center items-start">
-        <Sparkles className="w-6 h-6 text-[color:var(--mist)]" />
         <p className="mt-3 text-[26px] font-light leading-tight">{x.past ? "Keep going through past issues" : "Read every brief, free"}</p>
         <p className="mt-3 text-[15px] text-white/65 leading-relaxed">Register once to read all the briefs for {industry.toLowerCase()}{lib.archive_gate ? ", every past issue," : ""} and your own edition of the {lib.title}.</p>
         <button onClick={() => { onClose(); onJoin?.(); }} className="mt-6 h-11 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium" data-testid="reel-join">Register free</button>
@@ -1445,7 +1445,7 @@ function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin
       ) : <p className="mt-4 text-[16.5px] sm:text-[17px] leading-[1.6] text-white/80 flex-1">{c.brief}</p>}
       <div className="mt-6 flex items-center justify-between gap-3">
         {x.kind === "locked"
-          ? <button onClick={() => { onClose(); onJoin?.(); }} className="h-10 px-4 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium flex items-center gap-2"><Sparkles className="w-4 h-4" />Read it free</button>
+          ? <button onClick={() => { onClose(); onJoin?.(); }} className="h-10 px-4 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium">Read it free</button>
           : <button onClick={() => { onClose(); onOpen(x.issue, c.page); }} className="lib-cond text-[14px] text-[color:var(--mist)] hover:text-white" data-testid="reel-open">Read the full update, page {(c.page ?? 0) + 1} →</button>}
       </div>
     </>);
@@ -1454,7 +1454,7 @@ function LensReel({ slug, lib, items, industry, first, start = 0, onOpen, onJoin
     <div className="lib fixed inset-0 z-[90] flex flex-col text-white lib-spot-in select-none" style={{ background: "radial-gradient(120% 80% at 50% 0%, #16304d 0%, #0a1626 55%, #060d18 100%)" }} role="dialog" aria-modal="true" aria-label={`In short, for ${industry}`} data-testid="lens-reel">
       <div className="shrink-0 flex items-center gap-3 px-4 sm:px-6 pt-[max(14px,env(safe-area-inset-top))] pb-2">
         <div className="min-w-0 flex-1">
-          <p className="lib-cond uppercase tracking-[0.16em] text-[11.5px] text-[color:var(--mist)] truncate">In short · {industry}</p>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)] truncate">In short · {industry}</p>
           {item && item.kind !== "issue" && item.kind !== "join" && <p className="text-[13px] text-white/55 mt-0.5 tabular-nums">{issueName(item.issue)} · {inIssue} of {ofIssue}</p>}
         </div>
         <button onClick={onClose} className="w-10 h-10 grid place-items-center rounded-full bg-white/10 hover:bg-white/20" aria-label="Close" data-testid="reel-close"><X className="w-5 h-5" /></button>
@@ -1592,7 +1592,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
     return (
       <section className={`${pad} ${compact ? "pt-4" : narrow ? "" : "pb-8"}`} data-testid="lens-invite">
         <div className="max-w-3xl rounded-2xl lib-glass px-5 py-4">
-          <p className="text-[16px] flex items-center gap-2"><Sparkles className="w-4 h-4 text-[color:var(--mist)]" />Make this your own edition</p>
+          <p className="text-[16px]">Make this your own edition</p>
           <p className="text-[13.5px] text-white/60 mt-0.5">Pick your industry and read this month's updates in a few lines each, from your side of the table.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {(more ? all : LENS_QUICK.filter((x) => all.includes(x))).map((x) => (
@@ -1612,7 +1612,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
     <section className={`${compact ? "pt-4" : narrow ? "" : "pb-8"}`} aria-label={`In short, for ${industry}`} data-testid="lens">
       <div className={`${pad} flex ${narrow || compact ? "flex-col items-start gap-2" : "items-end justify-between gap-4"} mb-3`}>
         <div className="min-w-0">
-          <p className="lib-cond uppercase tracking-[0.16em] text-[12px] text-[color:var(--mist)] flex items-center gap-2"><AlignLeft className="w-3.5 h-3.5" />{issueName(issue)}, in short</p>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)] flex items-center gap-2"><AlignLeft className="w-3.5 h-3.5" />{issueName(issue)}, in short</p>
           <h2 className={`${compact || narrow ? "text-[20px]" : "text-[26px]"} font-light leading-tight mt-1 truncate`}>For {industry.toLowerCase()}</h2>
         </div>
         <div className="shrink-0 flex items-center gap-1">
@@ -1660,7 +1660,7 @@ function LensStrip({ slug, lib, items, profile, who = "", onOpen, onTune, onJoin
                 {[92, 100, 84, 60].map((w, k) => <span key={k} className="block h-2.5 rounded-full bg-white/[0.09]" style={{ width: `${w}%` }} />)}
               </div>
               {i === cards.findIndex((k) => k.locked)
-                ? <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium flex items-center gap-2" data-testid={`lens-join-${i}`}><Sparkles className="w-3.5 h-3.5" />Read it free</button>
+                ? <button onClick={onJoin} className="mt-4 self-start h-9 px-4 rounded-full bg-white text-[color:var(--ink)] text-[13.5px] font-medium" data-testid={`lens-join-${i}`}>Read it free</button>
                 : <button onClick={onJoin} className="mt-4 self-start lib-cond text-[13px] text-[color:var(--mist)] hover:text-white" data-testid={`lens-join-${i}`}>Free for registered readers</button>}
             </article>
           ) : (
@@ -1986,23 +1986,20 @@ function VideoSpot({ slug, x, active, muted, wide, onOpen, onProgress, onBlocked
       </div>
     );
   }
+  // Laptop: the reel stands alone, and what it is about sits beside it, never over its own words.
   return (
-    <div className="h-full mx-auto aspect-[9/16] max-w-full relative rounded-[24px] overflow-hidden bg-black shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]" data-testid="spot-video">
-      {clipEl("inset-0 w-full h-full")}
-      {pausedMark}
-      <div className={`absolute inset-x-0 bottom-0 pt-24 pb-5 pl-5 pr-[76px] bg-gradient-to-t ${full ? "from-black/95 via-black/75" : "from-black/85 via-black/45"} to-transparent pointer-events-none transition-colors`}>
-        <div className="flex items-center gap-3"><SpotMark lib={x.lib || {}} light /><Signal kind={sig.reels[v.id]} className="text-[13px] text-white" /></div>
-        <p className="mt-2 text-[19px] leading-snug font-medium text-white">{v.title}</p>
-        {v.caption && (
-          // tap the caption to read all of it, as on reels; tap again to fold it
-          <button onClick={(e) => { e.stopPropagation(); setFull((f) => !f); }} aria-expanded={full} className="pointer-events-auto block w-full mt-1 text-left text-[14.5px] leading-snug text-white/85" data-testid="video-caption">
-            <span className={full ? "block max-h-[38vh] overflow-y-auto lib-scroll pr-1" : "line-clamp-2"}>{v.caption}</span>
-            {!full && v.caption.length > 80 && <span className="text-white/60 font-medium">more</span>}
-          </button>
-        )}
-        {it && <button onClick={() => onOpen(it, v.page || 0)} className="pointer-events-auto mt-2.5 text-[14px] font-medium text-[color:var(--mist)] flex items-center gap-1" data-testid="video-read">{issueName(it)}{v.page ? `, page ${v.page + 1}` : ""} <ChevronRight className="w-4 h-4" /></button>}
+    <div className="h-full min-w-0 flex items-end justify-center gap-6 lg:gap-8" data-testid="spot-video">
+      <div className="flex-1 min-w-0 max-w-[300px] max-h-full overflow-y-auto lib-scroll pb-6" data-testid="video-about">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><SpotMark lib={x.lib || {}} light /><Signal kind={sig.reels[v.id]} className="text-[13px] text-white" /></div>
+        <h3 className="mt-3 text-[22px] leading-snug font-medium text-white">{v.title}</h3>
+        {v.caption && <p className="mt-2 text-[15px] leading-relaxed text-white/75 whitespace-pre-line">{v.caption}</p>}
+        {it && <button onClick={() => onOpen(it, v.page || 0)} className="mt-4 text-[14px] font-medium text-[color:var(--mist)] hover:text-white flex items-center gap-1 text-left" data-testid="video-read">{issueName(it)}{v.page ? `, page ${v.page + 1}` : ""} <ChevronRight className="w-4 h-4 shrink-0" /></button>}
       </div>
-      <span aria-hidden="true" className="absolute left-0 bottom-0 h-[3px] bg-white/80" style={{ width: `${t * 100}%` }} />
+      <div className="h-full aspect-[9/16] shrink-0 relative rounded-[24px] overflow-hidden bg-black shadow-[0_30px_60px_-30px_rgba(0,0,0,0.9)]" data-testid="video-stage">
+        {clipEl("inset-0 w-full h-full")}
+        {pausedMark}
+        <span aria-hidden="true" className="absolute left-0 bottom-0 h-[3px] bg-white/80" style={{ width: `${t * 100}%` }} />
+      </div>
     </div>
   );
 }
@@ -2031,7 +2028,6 @@ function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
   if (x.kind === "join") {
     return (
       <div className={`${shell} bg-[color:var(--navy)] text-white p-7 sm:p-10 flex flex-col justify-center gap-4`}>
-        <Sparkles className="w-6 h-6 text-[color:var(--mist)]" />
         <p className={`${wide ? "text-[34px]" : "text-[27px]"} font-light leading-snug max-w-[22ch]`}>Your Spots carry on into every past issue</p>
         <p className="text-[16px] text-white/70 leading-relaxed">Register free and they keep going back, month by month.</p>
         <button onClick={onJoin} className="self-start h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium" data-testid="spot-join">Register free</button>
@@ -2061,7 +2057,7 @@ function SpotCardText({ slug, lib, x, adviser, firm, onOpen, onJoin, wide }) {
   const body = c.locked ? (
     <>
       <div className="mt-5 space-y-3" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-3 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
-      <button onClick={onJoin} className="mt-6 self-start h-11 px-5 rounded-full bg-[color:var(--navy)] text-white text-[15px] font-medium flex items-center gap-2" data-testid="spot-unlock"><Sparkles className="w-4 h-4" />Read it free</button>
+      <button onClick={onJoin} className="mt-6 self-start h-11 px-5 rounded-full bg-[color:var(--navy)] text-white text-[15px] font-medium" data-testid="spot-unlock">Read it free</button>
     </>
   ) : (
     <>
@@ -2351,7 +2347,7 @@ function Spots({ slug, lib, spots, start = 0, adviser = false, inline = false, o
                 transform: `translateY(calc(${(k - i) * 100}% + ${dy}px))`, transition: anim ? "transform 600ms cubic-bezier(0.16, 1.18, 0.3, 1)" : "none" }}>
               {wide ? (
                 <div className="h-full mx-auto px-8 flex items-center justify-center gap-6 max-w-[1040px]">
-                  <div className={s.kind === "video" ? "h-full max-h-[600px] aspect-[9/16]" : "flex-1 min-w-0 h-full max-h-[600px]"}>
+                  <div className={s.kind === "video" ? "min-w-0 h-full max-h-[600px]" : "flex-1 min-w-0 h-full max-h-[600px]"}>
                     {s.kind === "end" ? endCard : <SpotCard slug={slug} lib={lib} x={s} adviser={adviser} firm={firm} onOpen={onOpen} onJoin={onJoin} wide active={k === i} muted={muted} sound={sound} />}
                   </div>
                   <div className="w-[64px] shrink-0 flex flex-col justify-end items-center gap-5 h-full max-h-[600px] pb-6">{tools && rail}{vtools && vrail}</div>
@@ -2412,7 +2408,7 @@ function PreparedPiece({ p, firm, issue, onPage, compact, slug }) {
   return (
     <>
       <button onClick={() => setOpen(true)} className="mt-3 w-full max-w-[62ch] text-left rounded-2xl bg-[#fbf8f2] text-[#1b2f45] px-4 py-3 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.6)] hover:bg-white transition-colors group" data-testid="space-prepared">
-        <span className="lib-cond text-[11px] uppercase tracking-[0.14em] text-[#8a6d2f] flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#b8913f]" />Prepared for you</span>
+        <span className="lib-cond text-[13px] text-[#8a6d2f] flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-[#b8913f]" />Prepared for you</span>
         <span className="mt-1 block text-[15.5px] font-medium leading-snug">{p.title}</span>
         <span className="mt-1.5 flex items-center justify-between gap-3 text-[12.5px] text-[#44546a]">
           <span className="truncate">{p.points.length} {p.points.length === 1 ? "point" : "points"} from {p.by || firm}</span>
@@ -2423,7 +2419,7 @@ function PreparedPiece({ p, firm, issue, onPage, compact, slug }) {
         <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center bg-black/55 backdrop-blur-sm" style={{ fontFamily: "Roboto, system-ui, sans-serif" }} onClick={() => setOpen(false)} role="dialog" aria-modal="true" aria-label={p.title} data-testid="prepared-sheet">
           <article onClick={(e) => e.stopPropagation()} className={`relative w-full md:max-w-[620px] max-h-[88vh] overflow-y-auto bg-[#fbf8f2] text-[#1b2f45] ${compact ? "rounded-t-3xl" : "rounded-t-3xl md:rounded-3xl"} px-6 pt-6 pb-[max(24px,env(safe-area-inset-bottom))] md:px-9 md:pt-8 lib-swap`}>
             <button onClick={() => setOpen(false)} aria-label="Close" className="absolute right-3 top-3 w-9 h-9 rounded-full hover:bg-black/5 flex items-center justify-center"><X className="w-4.5 h-4.5" /></button>
-            <p className="lib-cond text-[11px] uppercase tracking-[0.16em] text-[#8a6d2f]">Prepared for you · {issue}</p>
+            <p className="lib-cond text-[13px] text-[#8a6d2f]">Prepared for you · {issue}</p>
             <h3 className="mt-2 text-[23px] md:text-[26px] font-light leading-tight pr-8">{p.title}</h3>
             {p.intro && <p className="mt-3 text-[15px] leading-relaxed text-[#2c4158]">{p.intro}</p>}
             <ol className="mt-5 space-y-4">
@@ -2491,7 +2487,7 @@ function Space({ slug, lib, items, profile, who, picked, onOpen, onJoin, onTune,
       <h2 className={`${compact ? "text-[22px]" : "text-[24px]"} font-light leading-tight mt-1`} data-testid="space-title">{compact && name ? `Here is ${month} for ${whoFor}` : title}</h2>
       {first?.team_note ? (
         <figure className="mt-3 max-w-[62ch] rounded-2xl bg-[#fbf8f2] text-[#1b2f45] px-4 py-3.5 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.6)]" data-testid="space-team-note">
-          <p className="lib-cond text-[11px] uppercase tracking-[0.14em] text-[#5b6b7d]">A note for you this month</p>
+          <p className="lib-cond text-[13px] text-[#5b6b7d]">A note for you this month</p>
           <blockquote className="mt-1.5 text-[14.5px] leading-relaxed whitespace-pre-line">{first.team_note.text}</blockquote>
           <figcaption className="mt-2.5 text-[12.5px] text-[#44546a]"><span className="font-medium text-[#1b2f45]">{first.team_note.by}</span>{first.team_note.title ? `, ${first.team_note.title}` : ""} · {firm}</figcaption>
         </figure>
@@ -2736,7 +2732,6 @@ function CardBelt({ slug, lib, items, belt, groups, compact = false, adviser = f
     if (x.kind === "join") {
       return (
         <div className="h-full flex flex-col gap-3 text-white">
-          <Sparkles className="w-5 h-5 text-[color:var(--mist)]" />
           <p className="text-[21px] font-light leading-snug">Your space carries on into every past issue</p>
           <p className="text-[14px] text-white/70 leading-relaxed">Register free and the belt keeps going back, month by month. Cards you keep stack up here, and every card opens in full.</p>
           <button onClick={onJoin} tabIndex={front ? 0 : -1} className="mt-auto self-start h-10 px-5 rounded-full bg-white text-[color:var(--ink)] text-[14px] font-medium" data-testid="space-join">Register free</button>
@@ -2765,7 +2760,7 @@ function CardBelt({ slug, lib, items, belt, groups, compact = false, adviser = f
         {c.locked ? (
           <>
             <div className="mt-3 space-y-2 flex-1" aria-hidden="true">{[92, 100, 84, 60].map((w, i) => <span key={i} className="block h-2.5 rounded-full bg-[rgba(10,22,38,0.08)]" style={{ width: `${w}%` }} />)}</div>
-            <button onClick={onJoin} tabIndex={front ? 0 : -1} className="mt-4 self-start h-9 px-4 rounded-full bg-[color:var(--navy)] text-white text-[13.5px] font-medium flex items-center gap-2" data-testid="space-unlock"><Sparkles className="w-3.5 h-3.5" />Read it free</button>
+            <button onClick={onJoin} tabIndex={front ? 0 : -1} className="mt-4 self-start h-9 px-4 rounded-full bg-[color:var(--navy)] text-white text-[13.5px] font-medium" data-testid="space-unlock">Read it free</button>
           </>
         ) : (
           <>
@@ -2969,16 +2964,17 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
   const go = (m) => { setMode(m); setErr(""); setSent(false); };
   const welcome = (data, joined) => {
     const n = (data.name || "").split(" ")[0];
-    toast.success(joined ? `Welcome${n ? `, ${n}` : ""}. You're in.` : `Welcome back${n ? `, ${n}` : ""}.`);
+    toast.success(joined ? `Welcome${n ? `, ${n}` : ""}. You're in.` : `Welcome back${n ? `, ${n}` : ""}.`, { icon: <DrawnTick className="w-5 h-5" delay={200} /> });
     onDone({ token: data.token, name: data.name }, false, joined);
   };
   const post = (body) => publicApi.post(`/public/libraries/${slug}/register`, { website: f.website, ...body }, { headers: staffHeaders() });
   const submit = async (e) => {
     e.preventDefault(); setErr("");
+    const form = e.currentTarget;
     if (mode === "join" && step === "who") {
       const email = f.email.trim();
-      if (!f.name.trim()) { setErr("Please tell us your name."); return; }
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setErr("That email doesn't look complete. Please check it."); return; }
+      if (!f.name.trim()) { setErr("Please tell us your name."); nudgeIn(form, "join-name"); return; }
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setErr("That email doesn't look complete. Please check it."); nudgeIn(form, "join-email"); return; }
       setF((x) => ({ ...x, email })); setStep("secret"); return;
     }
     setBusy(true);
@@ -2997,7 +2993,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
         try { const { data } = await post({ mode: "signin", email: f.email, password: f.password }); welcome(data, false); setBusy(false); return; } catch { /* fall through to sign in */ }
         setMode("signin"); setF((v) => ({ ...v, password: "" }));
         setErr("You're already registered with this email. Enter your password to sign in.");
-      } else setErr(errMsg(x));
+      } else { setErr(errMsg(x)); if (st === 401) nudgeIn(form, "join-password"); }
     }
     setBusy(false);
   };
@@ -3009,7 +3005,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
     : [fill(copy[0], lib), fill(copy[1], lib)];
   const perks = joinPerks(reason, lib);
   const brand = lib.brand?.name || "The firm";
-  const Icon = reason === "comment" ? MessageSquarePlus : reason === "highlight" ? Highlighter : ["issue", "pdf", "edition", "lens", "welcome"].includes(reason) ? Sparkles : NotebookPen;
+  const Icon = reason === "comment" ? MessageSquarePlus : reason === "highlight" ? Highlighter : ["issue", "pdf", "edition", "lens", "welcome"].includes(reason) ? UserPlus : NotebookPen;
   const joinWho = mode === "join" && step === "who";
   const secretField = (
     <div className="relative">
@@ -3041,7 +3037,7 @@ function DeskJoin({ slug, lib, reason = "desk", name: knownName = "", email: kno
             <button onClick={() => go("signin")} className="w-full h-12 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">Back to sign in</button>
           </div>
         ) : (
-        <form onSubmit={submit} noValidate={joinWho} className="mt-5 space-y-2.5" data-testid="join-form">
+        <form onSubmit={submit} onInvalidCapture={nudgeInvalid} noValidate={joinWho} className="mt-5 space-y-2.5" data-testid="join-form">
           {joinWho && <>
             <input autoFocus value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" aria-label="Your name" autoComplete="name" enterKeyHint="next" className={field} data-testid="join-name" />
             <input type="email" inputMode="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="Work email" aria-label="Email" autoComplete="email" enterKeyHint="next" className={field} data-testid="join-email" />
@@ -3157,7 +3153,7 @@ function Tour({ lib, phone, describes, onDone }) {
       <div className="fixed rounded-2xl ring-2 ring-[color:var(--mist)] shadow-[0_0_0_6px_rgba(157,184,212,0.18)] pointer-events-none transition-all duration-300" style={{ left: x, top: y, width: w, height: h }} />
       <div className="fixed lib-solid rounded-2xl p-5 shadow-2xl transition-all duration-300" style={{ left, top, bottom, width: cw }} data-testid="tour-card">
         <div className="flex items-center gap-2">
-          <p className="lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)]">{i + 1} of {live.length}</p>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)]">{i + 1} of {live.length}</p>
           <button onClick={onDone} className="ml-auto h-8 px-3 rounded-full text-[13px] text-white/70 hover:text-white hover:bg-white/10" data-testid="tour-skip">Skip tour</button>
         </div>
         <h3 className="mt-1 text-[20px] font-light leading-tight">{stop[1]}</h3>
@@ -3181,7 +3177,7 @@ function NewPassword({ slug, onDone, onClose }) {
   const [err, setErr] = useState("");
   const save = async (e) => {
     e.preventDefault(); setErr("");
-    if (pw.a !== pw.b) { setErr("The two passwords don't match."); return; }
+    if (pw.a !== pw.b) { setErr("The two passwords don't match."); nudgeIn(e.currentTarget, "new-password-b"); return; }
     setBusy(true);
     try { await publicApi.put(`/public/libraries/${slug}/password`, { password: pw.a }); toast.success("Your new password is set. Use it to sign in on any device."); onDone(); }
     catch (x) { setErr(errMsg(x)); }
@@ -3191,7 +3187,7 @@ function NewPassword({ slug, onDone, onClose }) {
   return createPortal(
     <div className="lib fixed inset-0 z-[95] grid place-items-center p-3 sm:p-6 text-white" role="dialog" aria-modal="true" aria-label="Choose a new password" data-testid="new-password">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/80 backdrop-blur-sm cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
-      <form onSubmit={save} className="lib-solid relative w-[min(420px,100%)] rounded-3xl p-6 sm:p-8 space-y-2.5">
+      <form onSubmit={save} onInvalidCapture={nudgeInvalid} className="lib-solid relative w-[min(420px,100%)] rounded-3xl p-6 sm:p-8 space-y-2.5">
         <h2 className="text-[24px] font-light leading-tight">Choose a new password</h2>
         <p className="text-[14px] text-white/65 leading-relaxed pb-1">You're signed in. Pick a password of your own, 8 or more characters, to open your desk on any device.</p>
         <input autoFocus required minLength={8} type="password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} placeholder="New password" autoComplete="new-password" className={field} data-testid="new-password-a" />
@@ -3469,7 +3465,7 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
     setBusy(false);
   };
   const field = "w-full h-10 rounded-xl bg-black/25 border border-white/15 px-3.5 text-[14px] placeholder:text-white/35 focus:outline-none focus:border-[color:var(--mist)]";
-  const label = "lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)] mb-2";
+  const label = "lib-cond text-[13px] text-[color:var(--mist)] mb-2";
   return (
     <div className="absolute inset-0 z-50 flex justify-end lib-spot-in" role="dialog" aria-modal="true" aria-label="Your profile" data-testid="profile-panel">
       <button className="absolute inset-0 w-full h-full bg-[#081320]/70 backdrop-blur-[2px] cursor-default" onClick={onClose} aria-label="Close" tabIndex={-1} />
@@ -3518,12 +3514,12 @@ function ProfilePanel({ slug, lib, profile, topics = [], onSaved, onClose, onSig
               <input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Your name" maxLength={120} className={field} data-testid="profile-name" />
               <input value={f.designation} onChange={(e) => setF({ ...f, designation: e.target.value })} placeholder="Designation, e.g. CFO" maxLength={80} className={field} data-testid="profile-designation" />
               <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Company" maxLength={160} className={field} data-testid="profile-organisation" />
-              <label className="flex items-center gap-2.5 pt-1 text-[13.5px] text-white/80 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} className="w-4 h-4 accent-[#9db8d4]" />Show my company with my comments</label>
+              <label className="flex items-center gap-2.5 pt-1 text-[13.5px] text-white/80 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} className="lib-check" />Show my company with my comments</label>
               <p className="text-[12px] text-white/40">Other readers see your first name and initial. Your company stays private unless you tick this.</p>
             </section>
             <section>
               <p className={label}>Issue emails</p>
-              <label className="flex items-center gap-2.5 text-[14px] text-white/85 cursor-pointer"><input type="checkbox" checked={f.newsletter} onChange={(e) => setF({ ...f, newsletter: e.target.checked })} className="w-4 h-4 accent-[#9db8d4]" data-testid="profile-news" />Send me each new issue as it's published</label>
+              <label className="flex items-center gap-2.5 text-[14px] text-white/85 cursor-pointer"><input type="checkbox" checked={f.newsletter} onChange={(e) => setF({ ...f, newsletter: e.target.checked })} className="lib-check" data-testid="profile-news" />Send me each new issue as it's published</label>
             </section>
           </>) : (
             <section className="rounded-2xl lib-glass p-4">
@@ -3674,7 +3670,7 @@ function ShownAs({ slug, lib, publicView }) {
         </select>
       </div>
       <input value={f.organisation} onChange={(e) => setF({ ...f, organisation: e.target.value })} placeholder="Company" maxLength={160} className={field} />
-      <label className="flex items-center gap-2 text-[12.5px] text-white/70 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} />Show my company with my comments</label>
+      <label className="flex items-center gap-2 text-[12.5px] text-white/70 cursor-pointer"><input type="checkbox" checked={f.show_company} onChange={(e) => setF({ ...f, show_company: e.target.checked })} className="lib-check" />Show my company with my comments</label>
       <p className="text-[11.5px] text-white/40">Your company stays private unless you tick this. Other readers see your first name and initial.</p>
       <div className="flex justify-end gap-2">
         <button type="button" onClick={() => setEdit(false)} className="h-8 px-3 rounded-full text-[12.5px] text-white/70 hover:bg-white/10">Cancel</button>
@@ -3800,7 +3796,7 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
         await desk.add({ kind: "note", flipbook_id: item.flipbook_id, page, quote, spot, note: body, title: headlineAt(item, page)?.title || "" }, "Saved to your desk");
       } else {
         const { data } = await publicApi.post(`/public/libraries/${slug}/comments`, { flipbook_id: item?.flipbook_id || "", page, reel: reel?.id || "", about: topic.slice(0, 300), quote, spot, body, audience: aud, feature_ok: feature, mentions: tagKeys(body, tags) }, { headers: staffHeaders() });
-        if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.");
+        if (data.status === "pending") toast.success("Thanks. SDU will look it over, then every reader can see it.", { icon: <DrawnTick className="w-5 h-5" delay={200} /> });
         if (!reel && !pages.includes(page) && data.status !== "pending") toast.success(`Added on page ${page + 1}, where that update is`);
         reload();
       }
@@ -3872,7 +3868,7 @@ function CommentsPanel({ slug, lib, item, pages, reel = null, about = "", commen
           )}
           {viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && <ShownAs slug={slug} lib={lib} publicView={aud === "public"} />}
           {viewer?.kind === "reader" && viewer.can_post && aud !== "mine" && (
-            <label className="flex items-start gap-2 text-[12px] text-white/55 cursor-pointer"><input type="checkbox" checked={feature} onChange={(e) => setFeature(e.target.checked)} className="mt-0.5" data-testid="comment-feature" />SDU may feature this question in a future issue, with my name and company.</label>
+            <label className="flex items-start gap-2 text-[12px] text-white/55 cursor-pointer"><input type="checkbox" checked={feature} onChange={(e) => setFeature(e.target.checked)} className="lib-check" data-testid="comment-feature" />SDU may feature this question in a future issue, with my name and company.</label>
           )}
           <button disabled={busy || !body.trim()} className="w-full h-11 rounded-full bg-white text-[color:var(--ink)] text-[14.5px] font-medium disabled:opacity-50 flex items-center justify-center gap-2" data-testid="comment-send">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{aud === "mine" ? (viewer?.kind === "staff" ? "Save my note" : "Save to my desk") : aud === "public" && viewer?.kind !== "staff" ? "Send for review" : "Post"}</button>
           {viewer?.kind === "reader" && viewer.can_post && list.some((c) => c.mine) && <ReaderNotify slug={slug} />}
@@ -3936,13 +3932,13 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
         <button onClick={onClose} className="absolute right-4 top-4 w-9 h-9 grid place-items-center rounded-full hover:bg-white/10" aria-label="Close"><X className="w-4 h-4" /></button>
         {state === "done" ? (
           <div className="py-6 text-center lib-swap">
-            <div className="mx-auto w-12 h-12 rounded-full bg-white text-[color:var(--ink)] grid place-items-center"><Check className="w-6 h-6" /></div>
+            <div className="mx-auto w-12 h-12 rounded-full bg-white text-[color:var(--ink)] grid place-items-center"><DrawnTick className="w-7 h-7" delay={160} /></div>
             <h2 className="mt-5 text-[26px] font-light">Thank you{f.name ? `, ${f.name.split(" ")[0]}` : ""}.</h2>
             <p className="mt-2 text-[15px] text-white/65 leading-relaxed">Each new issue of the {lib.title} will reach your inbox as soon as it's out.{creds && lib.offer_credentials ? ` We'll also send you ${brand}'s credentials.` : ""}</p>
             <button onClick={onClose} className="mt-7 h-11 px-6 rounded-full bg-white text-[color:var(--ink)] text-[15px] font-medium">Back to the library</button>
           </div>
         ) : (
-          <form onSubmit={submit} className="space-y-4">
+          <form onSubmit={submit} onInvalidCapture={nudgeInvalid} className="space-y-4">
             <div className="flex items-center gap-3"><Barcode count={7} active={3} height={18} /><span className="lib-cond text-[13px] text-[color:var(--mist)]">{lib.pitch_title || lib.title}</span></div>
             <div>
               <h2 className="text-[28px] font-light leading-tight tracking-[-0.01em]">Join {brand}'s network</h2>
@@ -3964,7 +3960,7 @@ function SubscribeDialog({ slug, lib, topics, issue, credentials = false, onClos
             )}
             {lib.offer_credentials && (
               <label className="flex items-center gap-3 rounded-xl border border-white/12 bg-black/20 px-3.5 py-3 cursor-pointer hover:bg-black/30" data-testid="sub-credentials">
-                <input type="checkbox" checked={creds} onChange={(e) => setCreds(e.target.checked)} className="w-4 h-4 accent-[#9db8d4]" />
+                <input type="checkbox" checked={creds} onChange={(e) => setCreds(e.target.checked)} className="lib-check" />
                 <span className="text-[14px] text-white/85">Also send me {brand}'s credentials<span className="block text-[12px] text-white/50">Our services, team and sectors, shared with you directly.</span></span>
               </label>
             )}
@@ -4491,6 +4487,31 @@ function LatestCard({ item, latest, shelf, locked, onRead, onListen, onShare }) 
 }
 
 /* For you and the industry briefs share one place, with a two-way switch once a reader has both. */
+/* First visit on a laptop: the rest of this month's updates, one line each, each opening its page.
+   The three already named beside the cover are left out. */
+const heroHeads = (it) => (it?.toc || []).flatMap((s) => s.items.slice(0, 1)).slice(0, 3);
+function AlsoInside({ item, onOpen }) {
+  const shown = heroHeads(item).map((h) => h.title);
+  const rest = flatHeads(item).filter((h) => h.page != null && !shown.includes(h.title)).slice(0, 7);
+  if (rest.length < 2) return null;
+  return (
+    <section className="mt-6 px-5" aria-label={`Also in ${issueName(item)}`} data-testid="also-inside">
+      <h2 className="text-[15px] text-white/60 mb-2">Also in {undated(item) ? "this issue" : monthOf(item)}</h2>
+      <ul className="border-b border-white/10">
+        {rest.map((h, i) => (
+          <li key={h.idx} className={`border-t border-white/10 ${i > 4 ? "[@media(max-height:820px)]:hidden" : i > 2 ? "[@media(max-height:680px)]:hidden" : ""}`}>
+            <button onClick={() => onOpen(item, h.page)} className="group w-full py-3 flex items-center gap-4 text-left text-[14.5px] text-white/80 hover:text-white">
+              <span className="flex-1 min-w-0 truncate">{h.title}</span>
+              <span className="lib-cond shrink-0 text-[12.5px] text-white/50">{sectionTopic(h.section) || h.section}</span>
+              <ChevronRight className="w-4 h-4 shrink-0 text-white/50 group-hover:text-white" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onAsk = null, onSpots = () => {}, compact = false, narrow = false }) {
   const mine = useMine();
   const theirs = (profile?.industries?.length ? profile.industries : profile?.industry ? [profile.industry] : []).filter((x) => x && x !== "Other");
@@ -4527,10 +4548,13 @@ function TodayDeck({ slug, lib, items, profile, who, onOpen, onTune, onJoin, onA
         ? <ForYou slug={slug} lib={lib} items={items} profile={profile} onOpen={onOpen} onTune={onTune} onAsk={onAsk} onJoin={onJoin} compact={compact} narrow={narrow} switcher={inside ? sw : null} boxed={!!onLine} />
         : hasInd
           ? <Space slug={slug} lib={lib} items={items} profile={profile} who={who} picked={theirs.length ? "" : picked} onOpen={onOpen} onJoin={onJoin} onTune={onTune} onAsk={onAsk} onSpots={onSpots} compact={compact} switcher={inside ? sw : null} />
-          : <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />}
+          : <>
+              <LensStrip slug={slug} lib={lib} items={items} profile={profile} who={who} onJoin={onJoin} onOpen={onOpen} onTune={onTune} onPicked={setPicked} onTopics={hasTopics ? null : onTune} compact={compact} narrow={narrow} />
+              {narrow && <AlsoInside item={items.find((i) => i.flipbook_id === lib.public_fid)} onOpen={onOpen} />}
+            </>}
       {!hasTopics && hasInd && !onLine && (
         <div className={`${pad} pt-3`}>
-          <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white flex items-center gap-2" data-testid="deck-add-topics"><Sparkles className="w-4 h-4" />Start a watchlist of the laws and words you follow</button>
+          <button onClick={onTune} className="text-[13.5px] text-[color:var(--mist)] hover:text-white" data-testid="deck-add-topics">Start a watchlist of the laws and words you follow</button>
         </div>
       )}
     </div>
@@ -4637,9 +4661,11 @@ function IssueGrid({ slug, rows, locked, featured, onFocus, onOpen, compact = fa
               onMouseEnter={() => { onFocus(it); prefetch(it); }} onFocus={() => onFocus(it)} aria-label={`Open ${issueName(it)}`}
               className={`lib-card group relative text-left min-w-0 focus:outline-none rounded-md transition-shadow ${i === mi ? "ring-2 ring-white/70 ring-offset-4 ring-offset-transparent" : ""}`}
               data-focus={featured?.flipbook_id === it.flipbook_id ? "1" : "0"} data-testid={`shelf-${it.flipbook_id}`}>
-              <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
-              {locked(it) && <span className="absolute z-[2] top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers"><Sparkles className="w-3 h-3 text-[color:var(--mist)]" /></span>}
-              {it.audio && <span className="absolute z-[2] bottom-1.5 left-1.5 h-6 px-2 rounded-full bg-[#0a1626]/85 border border-white/20 flex items-center gap-1 text-[11px] lib-cond text-white/85" title="You can listen to this issue" data-testid={`audio-mark-${it.flipbook_id}`}><Headphones className="w-3 h-3" />{Math.max(1, Math.round((it.audio.duration || 0) / 60))} min</span>}
+              <span className="block relative">
+                <Cover src={it.thumb || it.cover} aspect={it.aspect} width="100%" />
+                {locked(it) && <span className="absolute z-[2] top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#0a1626]/85 border border-white/20 grid place-items-center" title="Free for registered readers"><UserPlus className="w-3 h-3 text-[color:var(--mist)]" /></span>}
+                {it.audio && <span className="absolute z-[2] bottom-1.5 left-1.5 h-6 px-2 rounded-full bg-[#0a1626]/85 border border-white/20 flex items-center gap-1 text-[11px] lib-cond text-white/85" title="You can listen to this issue" data-testid={`audio-mark-${it.flipbook_id}`}><Headphones className="w-3 h-3" />{Math.max(1, Math.round((it.audio.duration || 0) / 60))} min</span>}
+              </span>
               <span className={`block mt-2 ${compact ? "text-[13px]" : "text-[14.5px]"} leading-tight text-white/85 group-hover:text-white truncate`}>{it.special ? it.kind : monthOf(it)}</span>
               {!compact && <span className="lib-cond block text-[12px] text-white/45 mt-0.5 truncate">{it.special ? it.label : `${it.page_count} pages`}</span>}
               <Signal kind={sig.issues[it.flipbook_id]} className={`mt-0.5 ${compact ? "text-[11.5px]" : "text-[12px]"} text-[color:var(--mist)]`} />
@@ -4681,7 +4707,7 @@ function DatesToAct({ lib, item, slug, compact = false, max = 6 }) {
   return (
     <div className={compact ? "" : "rounded-2xl bg-white/[0.06] border border-white/10 p-4"} data-testid="dates-to-act">
       <div className="flex items-center justify-between gap-3 mb-2">
-        <p className="lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)]">Dates to act on</p>
+        <p className="lib-cond text-[13px] text-[color:var(--mist)]">Dates to act on</p>
         {list.length > 1 && !compact && <CalendarMenu events={list.map((d) => ({ ...d, note }))} file={file("dates")} link={link} label="Add all to calendar" className="lib-cond text-[12px] text-white/60 hover:text-white" />}
       </div>
       <ul className="space-y-1.5">
@@ -4710,7 +4736,7 @@ function IssuePanel({ item, onGo, onStart, onShareHead, lib, slug }) {
       <h2 className="text-[clamp(28px,3.2vw,44px)] font-light leading-[1.05] mt-1">{item.label}</h2>
       {yours.length > 0 && (
         <div className="mt-4 rounded-2xl border border-[rgba(157,184,212,0.25)] bg-[rgba(157,184,212,0.07)] p-3.5" data-testid="issue-for-you">
-          <p className="lib-cond uppercase tracking-[0.14em] text-[11.5px] text-[color:var(--mist)] flex items-center gap-1.5 mb-1.5"><Sparkles className="w-3 h-3" />For you in this issue</p>
+          <p className="lib-cond text-[13px] text-[color:var(--mist)] mb-1.5">For you in this issue</p>
           <ul className="space-y-1">{yours.map((h) => <li key={h.idx}><button onClick={() => onGo(h.page)} className="w-full text-left text-[14px] leading-snug text-white/90 hover:text-white flex gap-2"><span className="flex-1">{h.title}</span><span className="lib-cond text-[12px] text-white/45 pt-0.5">p{h.page + 1}</span></button></li>)}</ul>
         </div>
       )}
@@ -5272,7 +5298,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
         <div className="absolute z-20 inset-x-0 mx-auto top-2 w-[min(640px,calc(100%-24px))] lib-swap" data-testid="shared-banner">
           <div className="lib-glass bg-[#0f1f33]/90 rounded-2xl pl-4 pr-2 py-2.5 flex items-center gap-3 shadow-2xl">
             <div className="min-w-0 flex-1">
-              <p className="lib-cond text-[11.5px] uppercase tracking-[0.14em] text-[color:var(--mist)]">Shared with you</p>
+              <p className="lib-cond text-[13px] text-[color:var(--mist)]">Shared with you</p>
               <p className="text-[14px] leading-snug truncate">{sharedHead.title}</p>
             </div>
             <button onClick={() => { goTo(0); onClearShared(); }} className="shrink-0 h-9 px-3.5 rounded-full bg-white text-[color:var(--ink)] text-[13px] font-medium" data-testid="shared-full">Read the whole issue</button>
@@ -5308,7 +5334,7 @@ function Reader({ slug, lib, item, items, startPage, embed, onOpen, onBack, onPa
               <div className={`absolute z-[4] fc-cover-mask pointer-events-none transition-opacity duration-300 ${moving ? "opacity-0" : "opacity-100"}`} aria-hidden="true" data-testid="cover-mask"
                 style={{ left: rect.left + rect.pageWidth * 1.04, top: rect.top + rect.height * mask.cut, width: rect.pageWidth * 0.96 - 2, height: rect.height * (1 - mask.cut) - 2,
                   background: `linear-gradient(180deg, ${mask.top}, ${mask.mid} 55%, ${mask.bottom})` }}>
-                <div className="absolute left-[11%] bottom-[7%] flex items-end gap-3 opacity-70"><BrandBars /><span className="lib-cond text-[12px] tracking-[0.12em] uppercase text-white/60">{n} pages</span></div>
+                <div className="absolute left-[11%] bottom-[7%] flex items-end gap-3 opacity-70"><BrandBars /><span className="lib-cond text-[13px] text-white/60">{n} pages</span></div>
               </div>
             )}
             {blankRight && (
@@ -5519,17 +5545,6 @@ function DockRail({ items, current, onOpen, switcher = null }) {
         </div>, document.body
       )}
     </>
-  );
-}
-
-/* A quiet credit in the corner; firms on a paid plan can switch it off (white-label). */
-function PoweredBy({ slug, className = "" }) {
-  return (
-    <a href={`${window.location.origin}/signup?ref=${encodeURIComponent(slug)}`} target="_blank" rel="noopener noreferrer"
-      className={`lib-powered items-center gap-1.5 text-[11px] tracking-[0.02em] text-white/35 hover:text-white/80 transition-colors ${className}`} data-testid="powered-by">
-      <svg viewBox="0 0 16 16" className="w-3 h-3" aria-hidden="true"><path d="M2 3.5 8 2l6 1.5v9L8 14l-6-1.5z" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M8 2v12" stroke="currentColor" strokeWidth="1.3" /></svg>
-      Powered by <span className="font-medium">FlipCraft</span>
-    </a>
   );
 }
 
@@ -6012,7 +6027,6 @@ export default function Library({ embed = false }) {
   const ask = `Ask ${shortName(brand.name) || "the archive"}`;
   const logo = brand.logo ? <img src={fileUrl(brand.logo)} alt={brand.name || "Home"} className="h-6 sm:h-7 w-auto max-w-[140px] object-contain brightness-0 invert" /> : <BookOpen className="w-5 h-5" />;
   const backdrop = (open || featured)?.cover;
-  const browsing = !open && items.length > 0;
 
   return (
     <Mine.Provider value={mine}>
@@ -6020,7 +6034,6 @@ export default function Library({ embed = false }) {
     <div className="lib relative h-screen w-full overflow-hidden flex flex-col" data-testid="library-root">
       {backdrop && <div key={backdrop} className="lib-backdrop lib-swap" style={{ backgroundImage: `url(${fileUrl(backdrop)})` }} aria-hidden="true" />}
       <div className="lib-veil" aria-hidden="true" />
-      <div className={`lib-floor-wrap ${browsing && !leaving ? "opacity-100" : "opacity-0"}`} aria-hidden="true"><div className="lib-floor" /><div className="lib-horizon" /></div>
 
       {/* header */}
       {/* Spots on a phone have the whole screen; the other tabs bring the header back */}
@@ -6110,7 +6123,6 @@ export default function Library({ embed = false }) {
                   {curShelf === "monthly" && <TodayDeck slug={slug} lib={lib} items={items} profile={profile} who={reader?.token || ""} onJoin={() => desk.need("lens")} onOpen={(x, p) => openIssue(x, p)} onTune={tuneIt} onAsk={openSpot} onSpots={toSpots} compact />}
                   {upcoming(latest).length > 0 && <div className="px-4 pt-6"><DatesToAct lib={lib} item={latest} slug={slug} compact max={3} /></div>}
                   {careersOf(lib) && <div className="px-4 pt-8"><a href={careersOf(lib)} target="_blank" rel="noopener noreferrer" className="block rounded-2xl border border-white/10 px-4 py-3.5 text-[14px] text-white/65 hover:text-white" data-testid="careers-link">Enjoy how {shortName(brand.name) || "we"} {shortName(brand.name) ? "thinks" : "think"}? <span className="text-[color:var(--mist)]">Careers at {shortName(brand.name) || "the firm"} →</span></a></div>}
-                  {lib.show_badge && <div className="flex justify-center pt-8"><PoweredBy slug={slug} className="flex" /></div>}
                 </div>
               ) : (
                 <div key="issues" className="lib-swap">
@@ -6134,15 +6146,15 @@ export default function Library({ embed = false }) {
               <div className={curShelf === "monthly" ? "md:grid md:grid-cols-2 md:gap-6 lg:gap-8 md:pr-8 lg:pr-12" : ""} data-testid="home-view">
               <div className="min-w-0">
               {/* hero: the one bold moment. Laptop: words beside the cover. Tablet: cover above, in its own column. */}
-              <section className={`px-4 sm:px-8 lg:px-12 pt-6 pb-8 grid gap-8 items-center ${curShelf === "monthly" ? "xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-10" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
+              <section className={`px-4 sm:px-8 lg:px-12 pt-6 pb-8 grid gap-8 items-center [--hero-w:clamp(150px,14vw,250px)] xl:[--hero-w:clamp(200px,min(19.5vw,46vh),400px)] ${curShelf === "monthly" ? "xl:pr-0 xl:grid-cols-[minmax(0,1fr)_auto] xl:gap-9" : "md:grid-cols-[minmax(0,1fr)_auto] md:gap-10"}`} {...hero.bind}>
                 <div key={featured?.flipbook_id} className={`lib-swap max-w-xl order-2 ${curShelf === "monthly" ? "xl:order-1" : "md:order-1"}`}>
                   <p className="text-[15px] text-white/60">{featured?.special ? featured.kind : featured?.flipbook_id === latest?.flipbook_id ? "Latest issue" : "From the archive"}</p>
                   <h1 className="mt-2 leading-[0.92] tracking-[-0.035em]">
                     {undated(featured) || curShelf === "articles" || curShelf === "presentations" ? <>
                       <span className="block text-[clamp(36px,4.6vw,64px)] font-light leading-[1.05] tracking-[-0.02em]">{featured.label}</span>
                       {!undated(featured) && <span className="block mt-3 text-[clamp(18px,1.8vw,24px)] font-light tracking-normal text-[color:var(--mist)]">{new Date(featured.date + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</span>}</> : <>
-                    <span className="block text-[52px] xl:text-[clamp(56px,5.6vw,92px)] font-light">{monthOf(featured)}</span>
-                    <span className="block text-[28px] xl:text-[clamp(26px,2.8vw,42px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
+                    <span className="block text-[52px] xl:text-[clamp(50px,4vw,84px)] font-light">{monthOf(featured)}</span>
+                    <span className="block text-[28px] xl:text-[clamp(26px,2.2vw,42px)] font-light text-[color:var(--mist)]">{yearOf(featured)}</span></>}
                   </h1>
                   {featured?.toc?.length > 0 && (
                     <div className="mt-5 xl:mt-7 space-y-3">
@@ -6152,7 +6164,7 @@ export default function Library({ embed = false }) {
                         ))}
                       </div>
                       <ul className="space-y-1.5 text-[15px] text-white/75 leading-snug max-w-lg">
-                        {featured.toc.flatMap((s) => s.items.slice(0, 1)).slice(0, 3).map((h, i) => <li key={i} className="line-clamp-1">{h.title}</li>)}
+                        {heroHeads(featured).map((h, i) => <li key={i} className="line-clamp-1">{h.title}</li>)}
                       </ul>
                     </div>
                   )}
@@ -6166,12 +6178,12 @@ export default function Library({ embed = false }) {
                 </div>
                 <div className={`lib-tilt order-1 justify-self-center lib-enter ${curShelf === "monthly" ? "xl:order-2 xl:justify-self-end" : "md:order-2 md:justify-self-end"}`}>
                   <button onClick={(e) => fly(featured, e.currentTarget.querySelector(".lib-cover"))} aria-label={`Open ${featured?.label}`} className="block focus:outline-none">
-                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="clamp(150px, 14vw, 250px)" reflect coverRef={hero.target} eager />
+                    <Cover key={featured?.flipbook_id} src={featured?.cover} aspect={featured?.aspect} width="var(--hero-w)" coverRef={hero.target} eager />
                   </button>
                 </div>
               </section>
               {curShelf === "monthly" && (
-                <footer className="hidden md:flex px-8 lg:px-12 pb-10 lg:pb-4 lg:fixed lg:z-10 lg:bottom-0 lg:left-0 lg:w-[46vw] flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
+                <footer className="hidden md:flex px-8 lg:px-12 pb-10 xl:pb-4 xl:fixed xl:z-10 xl:bottom-0 xl:left-0 xl:w-[46vw] flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-white/45" data-testid="home-footer">
                 {brand.footer && <span>{brand.footer}</span>}
                 {brand.website && <a href={brand.website} target="_blank" rel="noopener noreferrer" className="hover:text-white">{brand.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
                 {!subscribed && <button onClick={() => setSubOpen("subscribe")} className="hover:text-white underline-offset-4 hover:underline">Subscribe to updates</button>}
@@ -6224,7 +6236,6 @@ export default function Library({ embed = false }) {
       </div>
 
       {open && <BrandBars className="hidden md:block absolute right-6 bottom-3 z-20" />}
-      {open && lib.show_badge && <PoweredBy slug={slug} className="hidden md:flex absolute right-[188px] bottom-[7px] z-20" />}
 
       {spot && !open && (phone && lib.ask_ai
         ? <AskChat slug={slug} lib={lib} about={askAbout} onClearAbout={() => setAskAbout(null)} onOpen={(it, p, t) => openIssue(it, p, t)} onClose={() => setSpot(null)} />

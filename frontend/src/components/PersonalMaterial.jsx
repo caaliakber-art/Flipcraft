@@ -313,7 +313,7 @@ export function ClientPreview({ p, name, by, onClose }) {
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={onClose} role="dialog" aria-modal="true" style={{ fontFamily: "Roboto, system-ui, sans-serif" }} data-testid="client-preview">
       <article onClick={(e) => e.stopPropagation()} className="relative w-full max-w-[620px] max-h-[88vh] overflow-y-auto rounded-3xl bg-[#fbf8f2] text-[#1b2f45] px-8 pt-7 pb-7">
-        <p className="text-[11px] uppercase tracking-[0.16em] text-[#8a6d2f]">Preview: what {name} sees</p>
+        <p className="text-[13px] text-[#8a6d2f]">Preview: what {name} sees</p>
         <h3 className="mt-2 text-[24px] font-light leading-tight">{p.title || "Title"}</h3>
         {p.intro && <p className="mt-3 text-[15px] leading-relaxed text-[#2c4158]">{p.intro}</p>}
         <ol className="mt-5 space-y-4">
